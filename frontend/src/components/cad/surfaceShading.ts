@@ -59,10 +59,29 @@ export interface ZebraSettings {
    * （1 で帯の真ん中まで移り変わる。幅 0.5 なら正弦波に近い明暗）。
    */
   softness: number;
+  /**
+   * true なら縞の投影を固定する（オンにしたときの視線の向きで反射を計算し続けるので、視点を回しても縞が面に貼り付いたまま動かない。
+   * 視点に固定した照明も、そのときの向きのまま止まる）。
+   */
+  frozen: boolean;
+  /** true なら画面分割で ② ③ ④ を映す画面に、① の縞の白と黒の境界線を重ねる。 */
+  baseLines: boolean;
+  /** ① の境界線の色（CSS の色）。 */
+  baseLineColor: string;
+  /** 境界線（① の境界線の重ね描き・カラーマップに重ねる境界線）の太さ（CSS のピクセル。MIN_LINE_WIDTH〜MAX_LINE_WIDTH）。 */
+  lineWidth: number;
 }
 
 /** 縞（蛍光灯）の数の上限。 */
 export const MAX_ZEBRA_STRIPES = 1000;
+/** 境界線の太さの範囲（CSS のピクセル）。 */
+export const MIN_LINE_WIDTH = 0.5;
+export const MAX_LINE_WIDTH = 10;
+
+/** 境界線の太さを範囲に丸める（数でなければ既定値）。 */
+export function clampLineWidth(px: number): number {
+  return Number.isFinite(px) ? Math.max(MIN_LINE_WIDTH, Math.min(MAX_LINE_WIDTH, px)) : 2;
+}
 
 export const DEFAULT_ZEBRA: ZebraSettings = {
   light: 'dome',
@@ -79,7 +98,11 @@ export const DEFAULT_ZEBRA: ZebraSettings = {
   showLights: false,
   gloss: true,
   soft: false,
-  softness: 0.6
+  softness: 0.6,
+  frozen: false,
+  baseLines: false,
+  baseLineColor: '#ff2d55',
+  lineWidth: 2
 };
 
 /**
@@ -135,9 +158,27 @@ export interface ScalarDisplay {
   scheme: ScalarScheme;
   /** 範囲外の値をこの色で塗る（null・省略なら範囲の端の色のまま）。 */
   outOfRange?: OutOfRangeColors | null;
+  /** カラーマップにゼブラを重ねる（null・省略なら重ねない）。照明・縞の設定はゼブラの表示と同じ物。 */
+  zebraOverlay?: ZebraOverlay | null;
+}
+
+/** カラーマップに重ねるゼブラの描き方。stripes = 暗い帯を暗くする、lines = 白と黒の境界線を引く。 */
+export type ZebraOverlayKind = 'stripes' | 'lines';
+export const ZEBRA_OVERLAY_KINDS: ZebraOverlayKind[] = ['stripes', 'lines'];
+
+export interface ZebraOverlay {
+  kind: ZebraOverlayKind;
+  zebra: ZebraSettings;
 }
 
 export type SurfaceDisplay = { mode: 'normal' } | { mode: 'zebra'; zebra: ZebraSettings } | { mode: 'scalar'; scalar: ScalarDisplay };
+
+/** 表示が使うゼブラの設定（ゼブラの表示か、カラーマップに重ねるゼブラ。無ければ null）。 */
+export function displayZebra(display: SurfaceDisplay | null | undefined): ZebraSettings | null {
+  if (display?.mode === 'zebra') return display.zebra;
+  if (display?.mode === 'scalar') return display.scalar.zebraOverlay?.zebra ?? null;
+  return null;
+}
 
 /** 曲率の値（頂点ごと）。 */
 export function curvatureValues(k1: Float32Array, k2: Float32Array, kind: CurvatureKind): Float32Array {
@@ -238,6 +279,8 @@ uniform vec3 uCenter;
 uniform float uRadius;
 uniform vec3 uPlanePos;   // 平面の光源（パネルの中心）の、モデルの中心からの位置（ワールド）
 uniform float uSoft;      // 境界のぼかし（0 = くっきり。0〜1 は明るい帯と暗い帯の狭い方の幅に対する、移り変わりの幅の割合）
+uniform int uEdgeMode;    // 1 = 縞の代わりに白と黒の境界線（カラーマップに境界線を重ねるとき）
+uniform float uLineWidth; // 境界線の太さ（デバイスのピクセル）
 
 // 縞の値 s（整数ごとに 1 本）を、幅 uWidth の明るい帯（中心は fract(s) = uWidth / 2）にする。境界は画面上で 1 ピクセル
 // 程度ぼかしてギザギザを抑え、uSoft が 0 より大きければ、その割合の幅でなだらかに移り変わらせる。
@@ -259,12 +302,27 @@ float centerLine(float s) {
   return (1.0 - smoothstep(0.6 * w, 1.4 * w, d)) * (1.0 - smoothstep(0.15, 0.4, w));
 }
 
-// 縞の値 s の明るさ。光源の表示（ZEBRA_LINES を定義したシェーダー）では帯の中心線だけ、モデルでは幅のある帯。
+// 縞の値 s の明るい帯と暗い帯の境界（fract(s) = 0 と uWidth。ぼかしたときは移り変わりの真ん中）に、画面上で uLineWidth
+// ピクセル（デバイスのピクセル）の線を引く（① の境界線の重ね描き・カラーマップに境界線を重ねる用）。縁は 1 ピクセルでぼかす。
+// 線が詰まりすぎるところ（線の太さが、明るい帯と暗い帯の狭い方の幅の半分を超えるところ）は消す。
+float edgeLine(float s) {
+  float w = max(fwidth(s), 1e-5);
+  float d = abs(fract(s - 0.5 * uWidth + 0.5) - 0.5);
+  float e = abs(d - 0.5 * uWidth);
+  float hw = 0.5 * uLineWidth;
+  float dense = w * max(uLineWidth, 1.0) / min(uWidth, 1.0 - uWidth);
+  return (1.0 - smoothstep((hw - 0.5) * w, (hw + 0.5) * w, e)) * (1.0 - smoothstep(0.5, 1.0, dense));
+}
+
+// 縞の値 s の明るさ。光源の表示（ZEBRA_LINES を定義したシェーダー）では帯の中心線だけ、① の境界線（ZEBRA_EDGES）では
+// 白と黒の境界だけ、モデルでは幅のある帯。
 float stripe(float s) {
-#ifdef ZEBRA_LINES
+#if defined(ZEBRA_LINES)
   return centerLine(s);
+#elif defined(ZEBRA_EDGES)
+  return edgeLine(s);
 #else
-  return band(s);
+  return uEdgeMode == 1 ? edgeLine(s) : band(s);
 #endif
 }
 
@@ -331,23 +389,34 @@ float plane(vec3 p, vec3 r) {
   if (t <= 0.0) return 0.0;
   return panelAt(p + t * r - uPlanePos);
 }
+
+// 点 p（中心からの位置）で、反射の向き r の光線が照明に当たるところの明るさ（モデルの縞と ① の境界線で共通）。
+float zebraLit(vec3 p, vec3 r) {
+  vec3 axis = lightAxis();
+  if (uLight == 0) return domeAt(r, axis);
+  if (uLight == 2) return plane(p, r);
+  vec3 e1 = tubeRef(axis);
+  return tunnel(p, r, axis, e1, uVertical == 0 ? -e1 : vec3(0.0));
+}
 `;
 
 const FRAGMENT = /* glsl */ `
 uniform int uMode;        // 1 = ゼブラ, 2 = スカラー
 uniform vec3 uToEye;      // 面からカメラへの向き（平行投影なので一定）
-uniform int uScheme;      // 0 = 虹色, 1 = 偏差
+uniform vec3 uReflEye;    // 縞の反射を計算する視線の向き（ふつうは uToEye。投影を固定したときは固定したときの向き）
+uniform vec3 uReflUp;     // 映り込みの上下の明暗に使う上向き（ふつうは画面の上。投影を固定したときは固定したときの向き）
+uniform int uScheme;     // 0 = 虹色, 1 = 偏差
 uniform float uMin;
 uniform float uMax;
 uniform float uTol;
 uniform int uOutOn;       // 1 = 範囲外の値を uOver / uUnder で塗る
+uniform int uZebraOver;   // カラーマップに重ねるゼブラ（0 = なし、1 = 縞、2 = 境界線）
 uniform vec3 uOver;
 uniform vec3 uUnder;
 uniform vec3 uHover;
 uniform vec3 uSelected;
 uniform float uGloss;     // 1 = 艶あり
 uniform vec3 uKeyLight;   // 艶のハイライトを作るキーライトの向き（視点に固定、左上手前）
-uniform vec3 uCamUp;      // 画面の上向き（映り込みの上下の明暗に使う）
 varying vec3 vNormalW;
 varying vec3 vPosW;
 varying float vHl;
@@ -365,21 +434,11 @@ void main() {
   float facing = abs(dot(n, uToEye));
   vec3 col;
   if (uMode == 1) {
-    vec3 r = reflect(-uToEye, n);
-    vec3 p = vPosW - uCenter;
-    vec3 axis = lightAxis();
-    float lit = 0.0;
-    if (uLight == 0) {
-      lit = domeAt(r, axis);
-    } else if (uLight == 2) {
-      lit = plane(p, r);
-    } else {
-      vec3 e1 = tubeRef(axis);
-      lit = tunnel(p, r, axis, e1, uVertical == 0 ? -e1 : vec3(0.0));
-    }
+    vec3 r = reflect(-uReflEye, n);
+    float lit = zebraLit(vPosW - uCenter, r);
     if (uGloss > 0.5) {
       // 塗装面のような艶。暗い部分には上が明るく下が暗い周りの映り込み、明るい縞は中心ほど白く飛ぶ光にする。
-      float sky = 0.5 + 0.5 * dot(r, uCamUp);
+      float sky = 0.5 + 0.5 * dot(r, uReflUp);
       vec3 dark = mix(vec3(0.012, 0.013, 0.016), vec3(0.10, 0.105, 0.115), sky * sky);
       vec3 light = mix(vec3(0.80, 0.81, 0.83), vec3(1.0), sky);
       col = mix(dark, light, lit);
@@ -413,7 +472,15 @@ void main() {
     } else {
       col = rainbow((v - uMin) / max(uMax - uMin, 1e-12));
     }
+    if (uZebraOver == 1) {
+      // ゼブラを重ねる: 暗い帯を暗くする（色は明るい帯で読める）。
+      col *= mix(0.28, 1.0, zebraLit(vPosW - uCenter, reflect(-uReflEye, n)));
+    }
     col *= 0.5 + 0.5 * facing;
+    if (uZebraOver == 2) {
+      // ゼブラの白と黒の境界線を引く（uEdgeMode = 1 なので zebraLit は境界線の濃さ）。
+      col = mix(col, vec3(0.02), zebraLit(vPosW - uCenter, reflect(-uReflEye, n)));
+    }
   }
   if (vHl > 1.5) col = mix(col, uSelected, 0.55);
   else if (vHl > 0.5) col = mix(col, uHover, 0.5);
@@ -437,10 +504,15 @@ export function createSurfaceMaterial(): THREE.ShaderMaterial {
       uStripes: { value: DEFAULT_ZEBRA.stripes },
       uWidth: { value: DEFAULT_ZEBRA.width },
       uSoft: { value: 0 },
+      uEdgeMode: { value: 0 },
+      uLineWidth: { value: DEFAULT_ZEBRA.lineWidth },
+      uZebraOver: { value: 0 },
       uUp: { value: new THREE.Vector3(0, 0, 1) },
       uFront: { value: new THREE.Vector3(0, -1, 0) },
       uRight: { value: new THREE.Vector3(1, 0, 0) },
       uToEye: { value: new THREE.Vector3(0, 0, 1) },
+      uReflEye: { value: new THREE.Vector3(0, 0, 1) },
+      uReflUp: { value: new THREE.Vector3(0, 1, 0) },
       uCenter: { value: new THREE.Vector3() },
       uRadius: { value: 1 },
       uPlanePos: { value: new THREE.Vector3(0, -3, 0) },
@@ -454,8 +526,7 @@ export function createSurfaceMaterial(): THREE.ShaderMaterial {
       uHover: { value: new THREE.Color('#1fb6d4') },
       uSelected: { value: new THREE.Color('#ff7a00') },
       uGloss: { value: DEFAULT_ZEBRA.gloss ? 1 : 0 },
-      uKeyLight: { value: new THREE.Vector3(0, 0, 1) },
-      uCamUp: { value: new THREE.Vector3(0, 1, 0) }
+      uKeyLight: { value: new THREE.Vector3(0, 0, 1) }
     }
   });
 }
@@ -470,13 +541,22 @@ const DEG = Math.PI / 180;
  * 上・手前・右にする。モデルに固定する照明は、ワールドの +Z を上、−Y を手前（正面から +Y の向きに見る）、+X を右にする。
  * そのうえで X・Y・Z 軸（視点に固定なら画面の右・上・手前、モデルに固定ならワールドの X・Y・Z）の周りに X → Y → Z の順に回す。
  * 平面の光源の位置は、基準点から回転と同じ X・Y・Z の軸に沿って測る（パネルはその位置を中心に回る）。
+ * frozenQ（投影を固定したときのカメラの姿勢）があれば、縞の反射と視点に固定した照明はその姿勢で計算する（縞が動かない）。
+ * 陰影・艶のハイライトは今のカメラのまま。
  */
-export function updateSurfaceUniforms(material: THREE.ShaderMaterial, camera: THREE.Camera, zebra: ZebraSettings | null): void {
+export function updateSurfaceUniforms(
+  material: THREE.ShaderMaterial,
+  camera: THREE.Camera,
+  zebra: ZebraSettings | null,
+  frozenQ: THREE.Quaternion | null = null
+): void {
   const u = material.uniforms;
-  const q = camera.quaternion;
-  (u.uToEye.value as THREE.Vector3).set(0, 0, 1).applyQuaternion(q);
-  (u.uKeyLight.value as THREE.Vector3).set(-0.45, 0.6, 0.66).normalize().applyQuaternion(q);
-  (u.uCamUp.value as THREE.Vector3).set(0, 1, 0).applyQuaternion(q);
+  const camQ = camera.quaternion;
+  const q = zebra && frozenQ ? frozenQ : camQ;
+  (u.uToEye.value as THREE.Vector3).set(0, 0, 1).applyQuaternion(camQ);
+  (u.uKeyLight.value as THREE.Vector3).set(-0.45, 0.6, 0.66).normalize().applyQuaternion(camQ);
+  (u.uReflEye.value as THREE.Vector3).set(0, 0, 1).applyQuaternion(q);
+  (u.uReflUp.value as THREE.Vector3).set(0, 1, 0).applyQuaternion(q);
   if (!zebra) return;
   if (zebra.viewFixed) _base.copy(q);
   else _base.identity();
@@ -558,10 +638,12 @@ export function dragZebraLight(
   pivot: THREE.Vector3,
   dx: number,
   dy: number,
-  worldPerPixel: number
+  worldPerPixel: number,
+  /** 回転・位置の欄の軸に使うカメラの姿勢（投影を固定しているときは固定したときの姿勢。省略なら camQ）。 */
+  axesCamQ: THREE.Quaternion = camQ
 ): ZebraSettings {
   const s = Math.max(worldPerPixel, 1e-12);
-  const base = zebraAxesQuaternion(start, camQ);
+  const base = zebraAxesQuaternion(start, axesCamQ);
   const axis = new THREE.Vector3(handle.axis === 0 ? 1 : 0, handle.axis === 1 ? 1 : 0, handle.axis === 2 ? 1 : 0).applyQuaternion(base);
   const camRight = new THREE.Vector3(1, 0, 0).applyQuaternion(camQ);
   const camUp = new THREE.Vector3(0, 1, 0).applyQuaternion(camQ);
@@ -590,21 +672,131 @@ export function dragZebraLight(
   return { ...start, rotXDeg: deg(e.x), rotYDeg: deg(e.y), rotZDeg: deg(e.z) };
 }
 
+// ① の縞の白と黒の境界線だけを描く（ほかは捨てる）。縞はモデルと同じ式（zebraLit）。
+const EDGE_FRAGMENT = /* glsl */ `
+#define ZEBRA_EDGES
+uniform vec3 uReflEye;
+uniform vec3 uLineColor;
+varying vec3 vNormalW;
+varying vec3 vPosW;
+${ZEBRA_LIGHTS_GLSL}
+void main() {
+  vec3 n = normalize(vNormalW);
+  if (!gl_FrontFacing) n = -n;
+  float a = zebraLit(vPosW - uCenter, reflect(-uReflEye, n));
+  if (a < 0.02) discard;
+  gl_FragColor = vec4(uLineColor, a);
+}
+`;
+
+/**
+ * 画面分割で ② ③ ④ を映す画面に、① の縞の白と黒の境界線を重ねる。その画面を描いた後に奥行きを消し、① の面の奥行きだけを
+ * 描いてから、その奥行きと同じところに境界線を描く（① の面が ② の面の奥にあっても手前にあっても、① の見える面の線が出る）。
+ * ① の面の形（geometry）と縞の uniform（解析表示の材質と同じ物）を共有するので、① の縞の設定がそのまま映る。
+ */
+export class ZebraBaseLines {
+  private readonly scene = new THREE.Scene();
+  private readonly depthMaterial: THREE.ShaderMaterial;
+  private readonly lineMaterial: THREE.ShaderMaterial;
+  private readonly depthMesh: THREE.Mesh;
+  private readonly lineMesh: THREE.Mesh;
+  /** 共有している ① の解析表示の材質（変わったら作り直す）。 */
+  readonly surface: THREE.ShaderMaterial;
+
+  constructor(surface: THREE.ShaderMaterial) {
+    this.surface = surface;
+    const su = surface.uniforms;
+    // 奥行きの計算を境界線と同じ頂点シェーダー・同じ polygonOffset にして、同じ奥行きの点だけ（LessEqual）線を描く。
+    const common = { vertexShader: VERTEX, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 };
+    this.depthMaterial = new THREE.ShaderMaterial({ ...common, fragmentShader: 'void main() { gl_FragColor = vec4(0.0); }', colorWrite: false });
+    this.lineMaterial = new THREE.ShaderMaterial({
+      ...common,
+      fragmentShader: EDGE_FRAGMENT,
+      transparent: true,
+      depthWrite: false,
+      depthFunc: THREE.LessEqualDepth,
+      uniforms: {
+        uLight: su.uLight,
+        uVertical: su.uVertical,
+        uStripes: su.uStripes,
+        uWidth: su.uWidth,
+        uSoft: su.uSoft,
+        uUp: su.uUp,
+        uFront: su.uFront,
+        uRight: su.uRight,
+        uCenter: su.uCenter,
+        uRadius: su.uRadius,
+        uPlanePos: su.uPlanePos,
+        uReflEye: su.uReflEye,
+        uLineWidth: su.uLineWidth,
+        uLineColor: { value: new THREE.Color(DEFAULT_ZEBRA.baseLineColor) }
+      }
+    });
+    this.depthMesh = new THREE.Mesh(new THREE.BufferGeometry(), this.depthMaterial);
+    this.lineMesh = new THREE.Mesh(new THREE.BufferGeometry(), this.lineMaterial);
+    for (const m of [this.depthMesh, this.lineMesh]) {
+      m.matrixAutoUpdate = false;
+      m.frustumCulled = false;
+    }
+    this.lineMesh.renderOrder = 1;
+    this.scene.add(this.depthMesh, this.lineMesh);
+  }
+
+  /**
+   * 今の画面（viewport・scissor を合わせた後）に、① の面 base の境界線を重ねて描く。画面の色は消さず、奥行きだけ消す。
+   */
+  render(renderer: THREE.WebGLRenderer, camera: THREE.Camera, base: THREE.Mesh, color: string): void {
+    for (const m of [this.depthMesh, this.lineMesh]) {
+      m.geometry = base.geometry;
+      m.matrix.copy(base.matrixWorld);
+      m.matrixWorld.copy(base.matrixWorld);
+    }
+    (this.lineMaterial.uniforms.uLineColor.value as THREE.Color).set(color);
+    const autoClear = renderer.autoClear;
+    const layers = camera.layers.mask;
+    renderer.autoClear = false;
+    camera.layers.enableAll();
+    try {
+      renderer.clearDepth();
+      renderer.render(this.scene, camera);
+    } finally {
+      renderer.autoClear = autoClear;
+      camera.layers.mask = layers;
+    }
+  }
+
+  dispose(): void {
+    // geometry は ① の面の物なので消さない。
+    this.depthMaterial.dispose();
+    this.lineMaterial.dispose();
+  }
+}
+
 /** 表示の設定を材質に入れる。 */
 export function applySurfaceDisplay(material: THREE.ShaderMaterial, display: SurfaceDisplay): void {
   const u = material.uniforms;
-  if (display.mode === 'zebra') {
-    const z = display.zebra;
-    u.uMode.value = 1;
+  const z = displayZebra(display);
+  if (z) {
     u.uLight.value = z.light === 'cylinder' ? 1 : z.light === 'plane' ? 2 : 0;
     u.uVertical.value = z.orientation === 'vertical' ? 1 : 0;
     u.uStripes.value = Math.max(1, Math.min(MAX_ZEBRA_STRIPES, z.stripes));
     u.uWidth.value = Math.max(0.05, Math.min(0.95, z.width));
     u.uGloss.value = z.gloss ? 1 : 0;
     u.uSoft.value = z.soft ? Math.max(0.05, Math.min(1, z.softness)) : 0;
+    // 太さは CSS のピクセルで持ち、シェーダーにはデバイスのピクセルで渡す（fwidth はデバイスのピクセル）。
+    const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+    u.uLineWidth.value = clampLineWidth(z.lineWidth) * dpr;
+  }
+  if (display.mode === 'zebra') {
+    u.uMode.value = 1;
+    u.uEdgeMode.value = 0;
+    u.uZebraOver.value = 0;
   } else if (display.mode === 'scalar') {
     const s = display.scalar;
+    const over = s.zebraOverlay?.kind;
     u.uMode.value = 2;
+    u.uZebraOver.value = over === 'stripes' ? 1 : over === 'lines' ? 2 : 0;
+    u.uEdgeMode.value = over === 'lines' ? 1 : 0;
     u.uScheme.value = s.scheme === 'deviation' ? 1 : 0;
     u.uMin.value = s.min;
     u.uMax.value = s.max;

@@ -42,8 +42,11 @@ import {
   ZebraLightGuide,
   applySurfaceDisplay,
   createSurfaceMaterial,
+  displayZebra,
   dragZebraLight,
   updateSurfaceUniforms,
+  ZebraBaseLines,
+  type ZebraOverlay,
   type OutOfRangeColors,
   type SurfaceDisplay,
   zebraAxesQuaternion,
@@ -439,7 +442,17 @@ export class CadScene {
   // 変換で動かして重ねる（① の座標は動かさない）。レイヤー i + 1 に置き、画面分割ではそのモデルを映す画面だけに描く。
   private comparisons: (ComparisonLayer | null)[] = [];
   // 比較モデルを偏差の色で描く範囲・公差（null ならそれぞれの色の半透明で描く）。
-  private deviationDisplay: { min: number; max: number; tolerance: number; outOfRange?: OutOfRangeColors | null } | null = null;
+  private deviationDisplay: {
+    min: number;
+    max: number;
+    tolerance: number;
+    outOfRange?: OutOfRangeColors | null;
+    zebraOverlay?: ZebraOverlay | null;
+  } | null = null;
+  // ゼブラの投影を固定したときのカメラの姿勢（固定していなければ null）。縞の反射と視点に固定した照明はこの姿勢で計算する。
+  private zebraFrozenQ: THREE.Quaternion | null = null;
+  // 画面分割で ② ③ ④ の画面に重ねる ① の縞の境界線（使うときに作る）。
+  private baseLines: ZebraBaseLines | null = null;
   // 画面分割（single は分けない）と、画面ごとに映すモデル（0 = ①、1〜3 = ② ③ ④）。
   private split: SplitLayout = 'single';
   private paneModels: number[] = [0];
@@ -836,7 +849,18 @@ export class CadScene {
     const d = this.deviationDisplay;
     let display: SurfaceDisplay = { mode: 'normal' };
     if (d && l.values)
-      display = { mode: 'scalar', scalar: { values: l.values, min: d.min, max: d.max, tolerance: d.tolerance, scheme: 'deviation', outOfRange: d.outOfRange ?? null } };
+      display = {
+        mode: 'scalar',
+        scalar: {
+          values: l.values,
+          min: d.min,
+          max: d.max,
+          tolerance: d.tolerance,
+          scheme: 'deviation',
+          outOfRange: d.outOfRange ?? null,
+          zebraOverlay: d.zebraOverlay ?? null
+        }
+      };
     else if (base.mode === 'zebra') display = base;
     else if (base.mode === 'scalar' && l.curv) display = { mode: 'scalar', scalar: { ...base.scalar, values: l.curv } };
     this.withModel(i + 1, () => {
@@ -850,7 +874,8 @@ export class CadScene {
             cur.scalar.max === display.scalar.max &&
             cur.scalar.tolerance === display.scalar.tolerance &&
             cur.scalar.scheme === display.scalar.scheme &&
-            (cur.scalar.outOfRange ?? null) === (display.scalar.outOfRange ?? null))) &&
+            (cur.scalar.outOfRange ?? null) === (display.scalar.outOfRange ?? null) &&
+            (cur.scalar.zebraOverlay ?? null) === (display.scalar.zebraOverlay ?? null))) &&
         (cur.mode !== 'zebra' || (display.mode === 'zebra' && cur.zebra === display.zebra));
       if (!same) this.applySurface(display);
       const m = this.standardMaterial as THREE.MeshStandardMaterial | null;
@@ -906,8 +931,11 @@ export class CadScene {
   }
 
   /** 比較モデルを偏差の色で描く（null でそれぞれの色に戻す）。範囲と公差はすべての比較モデルで共通。 */
-  setDeviationDisplay(display: { min: number; max: number; tolerance: number; outOfRange?: OutOfRangeColors | null } | null): void {
+  setDeviationDisplay(
+    display: { min: number; max: number; tolerance: number; outOfRange?: OutOfRangeColors | null; zebraOverlay?: ZebraOverlay | null } | null
+  ): void {
     this.deviationDisplay = display;
+    this.updateFrozen();
     this.comparisons.forEach((l, i) => l && this.applyComparisonLook(i));
     this.requestRender();
   }
@@ -1035,8 +1063,23 @@ export class CadScene {
    */
   setSurfaceDisplay(display: SurfaceDisplay): void {
     this.withModel(0, () => this.applySurface(display));
+    this.updateFrozen();
     // 比較モデルにもゼブラ・曲率を映す（applyComparisonLook）。
     this.comparisons.forEach((l, i) => l && this.applyComparisonLook(i));
+  }
+
+  /** ゼブラの投影の固定を設定に合わせる（固定をオンにした瞬間のカメラの姿勢を覚え、オフで忘れる）。 */
+  private updateFrozen(): void {
+    // ① の表示（ゼブラ・カラーマップに重ねるゼブラ）か、比較モデルの偏差に重ねるゼブラ。
+    const zebra =
+      displayZebra(this.stateOfModel(0)?.surfaceDisplay as SurfaceDisplay | undefined) ?? this.deviationDisplay?.zebraOverlay?.zebra ?? null;
+    if (!zebra?.frozen) this.zebraFrozenQ = null;
+    else if (!this.zebraFrozenQ) this.zebraFrozenQ = this.camera.quaternion.clone();
+  }
+
+  /** ゼブラの照明・反射の計算に使うカメラの姿勢（投影を固定していれば固定したときの姿勢）。 */
+  private zebraCamQ(): THREE.Quaternion {
+    return this.zebraFrozenQ ?? this.camera.quaternion;
   }
 
   /** 今のモデル（withModel）の表面の表示を変える。 */
@@ -2623,7 +2666,7 @@ export class CadScene {
       start: display.zebra,
       handle: hit.handle,
       grab: hit.point,
-      pivot: zebraPivot(display.zebra, this.camera.quaternion, this.center),
+      pivot: zebraPivot(display.zebra, this.zebraCamQ(), this.center),
       worldPerPixel: this.worldPerPixel()
     };
     this.setGizmoActive(hit.handle);
@@ -2639,7 +2682,7 @@ export class CadScene {
     }
     if (e.pointerId !== d.pointerId) return;
     e.stopPropagation();
-    const next = dragZebraLight(d.start, this.camera.quaternion, d.handle, d.grab, d.pivot, e.clientX - d.x, e.clientY - d.y, d.worldPerPixel);
+    const next = dragZebraLight(d.start, this.camera.quaternion, d.handle, d.grab, d.pivot, e.clientX - d.x, e.clientY - d.y, d.worldPerPixel, this.zebraCamQ());
     this.callbacks.onZebraLightDrag?.(next);
   };
 
@@ -2842,6 +2885,7 @@ export class CadScene {
     // 面の材質は解析表示との切り替えで片方だけが付いているので、両方とも捨てる（2 回目の dispose は何もしない）。
     this.standardMaterial?.dispose();
     this.surfaceMaterial?.dispose();
+    this.baseLines?.dispose();
     for (const st of this.models.slice(1)) {
       (st?.standardMaterial as THREE.Material | null | undefined)?.dispose();
       (st?.surfaceMaterial as THREE.Material | null | undefined)?.dispose();
@@ -3731,10 +3775,28 @@ export class CadScene {
     });
   }
 
+  /**
+   * 画面分割で ② ③ ④ の画面に重ねる ① の縞の境界線（① がゼブラの表示で「① の境界線を重ねる」がオン、① の面が見えているとき）。
+   * ① の解析表示の材質と uniform を共有するので、その材質が変わったら作り直す。
+   */
+  private baseLinesSource(): { lines: ZebraBaseLines; mesh: THREE.Mesh; color: string } | null {
+    if (this.split === 'single') return null;
+    const st = this.stateOfModel(0);
+    const display = st?.surfaceDisplay as SurfaceDisplay | undefined;
+    const mesh = st?.mesh as THREE.Mesh | null | undefined;
+    const material = st?.surfaceMaterial as THREE.ShaderMaterial | null | undefined;
+    if (display?.mode !== 'zebra' || !display.zebra.baseLines || !mesh?.visible || !material || mesh.material !== material) return null;
+    if (this.baseLines?.surface !== material) {
+      this.baseLines?.dispose();
+      this.baseLines = new ZebraBaseLines(material);
+    }
+    return { lines: this.baseLines, mesh, color: display.zebra.baseLineColor };
+  }
+
   private render(): void {
     if (this.surfaceMaterial && this.mesh?.material === this.surfaceMaterial) {
       // 視点に固定した照明・陰影の向きは、カメラが動くたびに合わせる。
-      updateSurfaceUniforms(this.surfaceMaterial, this.camera, this.surfaceDisplay.mode === 'zebra' ? this.surfaceDisplay.zebra : null);
+      updateSurfaceUniforms(this.surfaceMaterial, this.camera, displayZebra(this.surfaceDisplay), this.zebraFrozenQ);
       if (this.lightGuide?.group.visible && this.surfaceDisplay.mode === 'zebra') {
         this.lightGuide.update(this.surfaceDisplay.zebra, this.center, this.radius);
       }
@@ -3746,7 +3808,7 @@ export class CadScene {
       const display = this.stateOfModel(0)?.surfaceDisplay as SurfaceDisplay | undefined;
       if (shown && display?.mode === 'zebra') {
         const z = display.zebra;
-        const q = this.camera.quaternion;
+        const q = this.zebraCamQ();
         this.zebraGizmo.update(zebraPivot(z, q, this.center), zebraAxesQuaternion(z, q), GIZMO_PIXELS * this.worldPerPixel(), z.light === 'plane');
       }
     }
@@ -3754,8 +3816,9 @@ export class CadScene {
       const st = l ? this.stateOfModel(i + 1) : undefined;
       const m = st?.surfaceMaterial as THREE.ShaderMaterial | null | undefined;
       const disp = st?.surfaceDisplay as SurfaceDisplay | undefined;
-      if (m && (st?.mesh as THREE.Mesh | null)?.material === m) updateSurfaceUniforms(m, this.camera, disp?.mode === 'zebra' ? disp.zebra : null);
+      if (m && (st?.mesh as THREE.Mesh | null)?.material === m) updateSurfaceUniforms(m, this.camera, displayZebra(disp), this.zebraFrozenQ);
     });
+    const baseLines = this.baseLinesSource();
     if (this.split === 'single') {
       // 偏差の色で比較モデルを重ねているときは、① の面を描かない（① の内側に入った部分 = 負の偏差が隠れないように。
       // エッジは描く。当たり判定は面を描かなくても効く）。
@@ -3785,6 +3848,8 @@ export class CadScene {
         if (l) {
           l.group.visible = shown;
           this.applyComparisonLook(model - 1);
+          // ② ③ ④ の画面に ① の縞の白と黒の境界線を重ねる。
+          if (baseLines) baseLines.lines.render(this.renderer, this.camera, baseLines.mesh, baseLines.color);
         }
       });
       this.renderer.setScissorTest(false);

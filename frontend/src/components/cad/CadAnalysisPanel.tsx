@@ -19,7 +19,7 @@ import {
 import { fmtNum, fmtScalar } from './measure';
 import { NumberInput } from './NumberInput';
 import { PANEL_DIRECTIONS, STONING_SIDES, effectiveSpacing, type PanelCheckSettings } from './panelInspection';
-import { CURVATURE_KINDS, MAX_ZEBRA_STRIPES, legendGradient, type CurvatureKind, type OutOfRangeColors, type ScalarScheme, type ZebraLight, type ZebraOrientation, type ZebraPlaneAnchor, type ZebraSettings } from './surfaceShading';
+import { CURVATURE_KINDS, MAX_LINE_WIDTH, MAX_ZEBRA_STRIPES, MIN_LINE_WIDTH, ZEBRA_OVERLAY_KINDS, clampLineWidth, legendGradient, type ZebraOverlayKind, type CurvatureKind, type OutOfRangeColors, type ScalarScheme, type ZebraLight, type ZebraOrientation, type ZebraPlaneAnchor, type ZebraSettings } from './surfaceShading';
 
 export type AnalysisMode = 'normal' | 'zebra' | 'curvature' | 'deviation' | 'gauge' | 'stoning';
 /** 外板の面ひずみの解析（3 点ゲージ・砥石。panelInspection.ts）か。 */
@@ -130,6 +130,11 @@ interface SettingsProps {
   /** 範囲外の値を別の色で塗るか・その色（すべてのカラーマップで共通）。 */
   outOfRange: OutOfRangeState;
   onOutOfRange: (s: OutOfRangeState) => void;
+  /** 画面分割で ② ③ ④ のどれかを映しているか（「① の境界線を重ねる」を出す）。 */
+  splitCompare: boolean;
+  /** カラーマップに重ねるゼブラ（off なら重ねない）。 */
+  zebraOverlay: ZebraOverlayKind | 'off';
+  onZebraOverlay: (k: ZebraOverlayKind | 'off') => void;
 }
 
 /** 範囲外の色の設定（on なら最大を超える値を over、最小を下回る値を under で塗る）。 */
@@ -322,6 +327,35 @@ export function AnalysisSettingsRow(p: SettingsProps) {
         >
           {t('cad.zebra.gloss')}
         </button>
+        <FreezeButton zebra={z} onZebra={p.onZebra} />
+        {p.splitCompare && (
+          <>
+            <span className="cad-viewer-sep" />
+            <button
+              type="button"
+              className={`cad-viewer-chip${z.baseLines ? ' active' : ''}`}
+              aria-pressed={z.baseLines}
+              title={t('cad.zebra.baseLinesTitle')}
+              onClick={() => p.onZebra({ ...z, baseLines: !z.baseLines })}
+            >
+              {t('cad.zebra.baseLines')}
+            </button>
+            {z.baseLines && (
+              <>
+                <label className="cad-viewer-chip cad-viewer-num" title={t('cad.zebra.baseLineColorTitle')}>
+                  {t('cad.zebra.baseLineColor')}
+                  <input
+                    type="color"
+                    value={z.baseLineColor}
+                    aria-label={t('cad.zebra.baseLineColorTitle')}
+                    onChange={(e) => p.onZebra({ ...z, baseLineColor: e.target.value })}
+                  />
+                </label>
+                <LineWidthField zebra={z} onZebra={p.onZebra} />
+              </>
+            )}
+          </>
+        )}
       </div>
     );
   }
@@ -418,7 +452,60 @@ export function AnalysisSettingsRow(p: SettingsProps) {
       <button type="button" className="cad-viewer-chip" disabled={!p.valueLabelCount} title={t('cad.valueLabel.clearTitle')} onClick={p.onClearValueLabels}>
         {t('cad.valueLabel.clear', { count: p.valueLabelCount })}
       </button>
+      <span className="cad-viewer-sep" />
+      <span className="cad-viewer-row-label" title={t('cad.zebraOverlay.title')}>
+        {t('cad.zebraOverlay')}
+      </span>
+      <span role="radiogroup" aria-label={t('cad.zebraOverlay')} title={t('cad.zebraOverlay.title')} style={{ display: 'contents' }}>
+        {(['off', ...ZEBRA_OVERLAY_KINDS] as const).map((k) => (
+          <button
+            key={k}
+            type="button"
+            role="radio"
+            aria-checked={p.zebraOverlay === k}
+            title={t(`cad.zebraOverlay.${k}Title` as MessageKey)}
+            className={`cad-viewer-chip${p.zebraOverlay === k ? ' active' : ''}`}
+            onClick={() => p.onZebraOverlay(k)}
+          >
+            {t(`cad.zebraOverlay.${k}` as MessageKey)}
+          </button>
+        ))}
+      </span>
+      {p.zebraOverlay === 'lines' && <LineWidthField zebra={p.zebra} onZebra={p.onZebra} />}
+      {p.zebraOverlay !== 'off' && <FreezeButton zebra={p.zebra} onZebra={p.onZebra} />}
     </div>
+  );
+}
+
+/** 境界線の太さ（px）の欄（① の境界線の重ね描きと、カラーマップに重ねる境界線で共通）。 */
+function LineWidthField({ zebra, onZebra }: { zebra: ZebraSettings; onZebra: (z: ZebraSettings) => void }) {
+  const { t } = useI18n();
+  return (
+    <NumberField
+      label={t('cad.zebra.lineWidth')}
+      title={t('cad.zebra.lineWidthTitle')}
+      value={zebra.lineWidth}
+      step={0.5}
+      min={MIN_LINE_WIDTH}
+      max={MAX_LINE_WIDTH}
+      onChange={(v) => onZebra({ ...zebra, lineWidth: clampLineWidth(v) })}
+    />
+  );
+}
+
+/** ゼブラの投影を固定するボタン（ゼブラの表示と、カラーマップに重ねたゼブラで共通）。 */
+function FreezeButton({ zebra, onZebra }: { zebra: ZebraSettings; onZebra: (z: ZebraSettings) => void }) {
+  const { t } = useI18n();
+  return (
+    <button
+      type="button"
+      className={`cad-viewer-chip${zebra.frozen ? ' active' : ''}`}
+      aria-pressed={zebra.frozen}
+      title={t('cad.zebra.frozenTitle')}
+      onClick={() => onZebra({ ...zebra, frozen: !zebra.frozen })}
+    >
+      {t('cad.zebra.frozen')}
+    </button>
   );
 }
 

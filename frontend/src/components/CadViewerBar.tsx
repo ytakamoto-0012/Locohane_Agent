@@ -86,7 +86,7 @@ import {
   type RangeState
 } from './cad/CadAnalysisPanel';
 import { computePanelCheck, normalsFromInt16, type PanelCheckKind, type PanelCheckSettings, type PanelMeshInput } from './cad/panelInspection';
-import { autoRange, defaultZebra, defaultZebraLightPlacement,curvatureValues, DEFAULT_OUT_OF_RANGE, type CurvatureKind, type SurfaceDisplay, type ZebraSettings } from './cad/surfaceShading';
+import { autoRange, defaultZebra, defaultZebraLightPlacement,curvatureValues, DEFAULT_OUT_OF_RANGE, type CurvatureKind, type SurfaceDisplay, type ZebraOverlay, type ZebraOverlayKind, type ZebraSettings } from './cad/surfaceShading';
 
 const KIND_LABEL: Record<CadKind, MessageKey> = {
   face: 'cad.kind.face',
@@ -679,6 +679,9 @@ function CadViewerPanel({
   // 範囲外の値の色（曲率・偏差・3 点ゲージ・砥石で共通）。既定でオン。
   const [outRange, setOutRange] = useState<OutOfRangeState>({ on: true, ...DEFAULT_OUT_OF_RANGE });
   const outOfRange = useMemo(() => (outRange.on ? { over: outRange.over, under: outRange.under } : null), [outRange]);
+  // カラーマップ（曲率・偏差・3 点ゲージ・砥石）に重ねるゼブラ（off なら重ねない）。照明・縞の設定はゼブラの表示と同じ zebra。
+  const [zebraOverlayKind, setZebraOverlayKind] = useState<ZebraOverlayKind | 'off'>('off');
+  const zebraOverlay = useMemo<ZebraOverlay | null>(() => (zebraOverlayKind === 'off' ? null : { kind: zebraOverlayKind, zebra }), [zebraOverlayKind, zebra]);
   const [devRange, setDevRange] = useState<RangeState | null>(null);
   // 範囲の最小・最大を 0 を挟んで連動させるか（曲率の大きさ以外の曲率・偏差）。
   const [rangeLinked, setRangeLinked] = useState(true);
@@ -891,18 +894,27 @@ function CadViewerPanel({
           max: effPanelRange.max,
           tolerance: panelThreshold,
           scheme: 'deviation',
-          outOfRange
+          outOfRange,
+          zebraOverlay
         }
       };
     // ① に曲率が無く ②③④ にだけあるときも、②③④ に映すため曲率の表示にする（① は値が無いので灰色）。
     if (analysisMode === 'curvature' && (curvValues || compareCurvValues.some(Boolean)))
       return {
         mode: 'scalar',
-        scalar: { values: curvValues ?? new Float32Array(0), min: effCurvRange.min, max: effCurvRange.max, tolerance: 0, scheme: 'rainbow', outOfRange }
+        scalar: {
+          values: curvValues ?? new Float32Array(0),
+          min: effCurvRange.min,
+          max: effCurvRange.max,
+          tolerance: 0,
+          scheme: 'rainbow',
+          outOfRange,
+          zebraOverlay
+        }
       };
     // 偏差は ① でなく比較モデルの上に描く（setDeviationDisplay）。① はふつうの表示。
     return { mode: 'normal' };
-  }, [analysisMode, zebra, curvValues, compareCurvValues, effCurvRange, panelMode, panelValues, effPanelRange, panelThreshold, outOfRange]);
+  }, [analysisMode, zebra, curvValues, compareCurvValues, effCurvRange, panelMode, panelValues, effPanelRange, panelThreshold, outOfRange, zebraOverlay]);
   const deviationOn = analysisMode === 'deviation' && hasReference;
   const [kindVisible, setKindVisible] = useState({ face: true, edge: true, vertex: true, ...data.viewState?.visible });
   const [hiddenParts, setHiddenParts] = useState<Set<number>>(() => initialHiddenParts(data));
@@ -1222,9 +1234,9 @@ function CadViewerPanel({
     );
   }, [comparisons, compareVisible, compareOpacity, compareColors, status]);
   useEffect(() => {
-    sceneRef.current?.setDeviationDisplay(deviationOn ? { min: effDevRange.min, max: effDevRange.max, tolerance, outOfRange } : null);
+    sceneRef.current?.setDeviationDisplay(deviationOn ? { min: effDevRange.min, max: effDevRange.max, tolerance, outOfRange, zebraOverlay } : null);
     if (!deviationOn) setCompareHover(null);
-  }, [deviationOn, effDevRange, tolerance, outOfRange, status]);
+  }, [deviationOn, effDevRange, tolerance, outOfRange, zebraOverlay, status]);
   // カラーマップを出している間だけ、クリックで値の吹き出しを足す。カラーマップを消したら吹き出しも消す。
   const colormapOn = deviationOn || surfaceDisplay.mode === 'scalar';
   useEffect(() => {
@@ -2388,6 +2400,9 @@ function CadViewerPanel({
                   onClearValueLabels={() => sceneRef.current?.clearValueLabels()}
                   outOfRange={outRange}
                   onOutOfRange={setOutRange}
+                  splitCompare={split !== 'single' && paneModels.slice(0, splitGrid(split).cols * splitGrid(split).rows).some((m) => m > 0)}
+                  zebraOverlay={zebraOverlayKind}
+                  onZebraOverlay={setZebraOverlayKind}
                 />
               </section>
             )}

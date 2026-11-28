@@ -345,6 +345,24 @@ export const ja = {
   'cad.zebra.softness': 'ぼかし量',
   'cad.zebra.softnessTitle':
     'ぼかしの強さ（0.05〜1）。境界ごとの明暗の移り変わりの幅を、明るい帯と暗い帯の狭い方の幅に対する割合で決める。1 で帯の真ん中まで移り変わる（幅 0.5 なら正弦波に近い明暗）',
+  'cad.zebra.frozen': '投影を固定',
+  'cad.zebra.frozenTitle':
+    '今の視点で映っている縞を面に貼り付けたまま止める（視点を回しても縞が動かない。視点に固定した照明もその向きで止まる）。形の違う面どうしを向きを変えながら見比べるときに使う。切ると今の視点の映り込みに戻る',
+  'cad.zebra.baseLines': '① の境界線を重ねる',
+  'cad.zebra.baseLinesTitle':
+    '画面分割で ② ③ ④ を映す画面に、① のゼブラの白と黒の境界線を重ねる（照明・縞の設定は同じ）。① の線と ② ③ ④ の縞のずれで、面の違いが分かる',
+  'cad.zebra.baseLineColor': '線の色',
+  'cad.zebra.baseLineColorTitle': '① の境界線の色',
+  'cad.zebra.lineWidth': '線の太さ (px)',
+  'cad.zebra.lineWidthTitle': '境界線の太さ（画面のピクセル、0.5〜10）。① の境界線の重ね描きと、カラーマップに重ねる境界線で共通',
+  'cad.zebraOverlay': 'ゼブラ重ね',
+  'cad.zebraOverlay.title': 'カラーマップにゼブラの縞を重ねる。照明・縞の本数・幅・回転などはゼブラの表示の設定を使う',
+  'cad.zebraOverlay.off': 'なし',
+  'cad.zebraOverlay.offTitle': 'ゼブラを重ねない',
+  'cad.zebraOverlay.stripes': '縞',
+  'cad.zebraOverlay.stripesTitle': 'ゼブラの暗い帯の部分を暗くする（色は明るい帯の部分で読む）',
+  'cad.zebraOverlay.lines': '境界線',
+  'cad.zebraOverlay.linesTitle': 'ゼブラの白と黒の境界に黒い線を引く（カラーマップの色はそのまま）',
   'cad.analysis.gauge': '3点ゲージ',
   'cad.analysis.gaugeTitle':
     '3 点ゲージ: ピッチ（両端のピンの間隔）の定規を面に当て、真ん中の高さ − 両端の平均を色で表示する（凸 = 正、凹〔面落ち〕= 負）。向きは X・Y・Z・2 点指定・自動（最も凹）。比較モデルに ① からの偏差があれば「① との差」（設計の曲率を除いた値）も選べる',
@@ -970,6 +988,24 @@ const en: Record<MessageKey, string> = {
   'cad.zebra.softness': 'Softness',
   'cad.zebra.softnessTitle':
     'How strong the blur is (0.05–1): the width of the change from light to dark at each border, as a fraction of the narrower of the bright and dark bands. At 1 the change reaches the middle of the bands (with width 0.5, close to a sine wave)',
+  'cad.zebra.frozen': 'Freeze',
+  'cad.zebra.frozenTitle':
+    'Keep the stripes seen from the current view stuck to the surface (they no longer move when you rotate the view; lights fixed to the view also stop in that direction). Use it to compare surfaces from different angles. Turn it off to go back to the reflection from the current view',
+  'cad.zebra.baseLines': 'Overlay ① borders',
+  'cad.zebra.baseLinesTitle':
+    'In split view, draw the borders between the white and black stripes of ① over the panes showing ② ③ ④ (same lights and stripes). The offset between the lines of ① and the stripes of ② ③ ④ shows how the surfaces differ',
+  'cad.zebra.baseLineColor': 'Line color',
+  'cad.zebra.baseLineColorTitle': 'Color of the borders of ①',
+  'cad.zebra.lineWidth': 'Line width (px)',
+  'cad.zebra.lineWidthTitle': 'Width of the border lines in screen pixels (0.5–10). Shared by the ① border overlay and the borders overlaid on color maps',
+  'cad.zebraOverlay': 'Zebra overlay',
+  'cad.zebraOverlay.title': 'Overlay zebra stripes on the color map. The lights, stripe count, width, rotation and so on come from the zebra settings',
+  'cad.zebraOverlay.off': 'None',
+  'cad.zebraOverlay.offTitle': 'Do not overlay zebra stripes',
+  'cad.zebraOverlay.stripes': 'Stripes',
+  'cad.zebraOverlay.stripesTitle': 'Darken the dark bands of the zebra (read the colors in the bright bands)',
+  'cad.zebraOverlay.lines': 'Borders',
+  'cad.zebraOverlay.linesTitle': 'Draw black lines on the borders between the white and black zebra stripes (the color map stays as is)',
   'cad.analysis.gauge': '3-point gauge',
   'cad.analysis.gaugeTitle':
     '3-point gauge: rest a rule with the given pitch (distance between the end pins) on the surface and color the center height minus the mean of the ends (convex = positive, concave/low = negative). Direction: X, Y, Z, two picked points, or auto (most concave). With deviations from ① you can also choose "Diff to ①" (design curvature removed)',

@@ -2161,6 +2161,17 @@ switch the face display (press again for the normal display). Drawing is done by
   `ZEBRA_LINES` defined to draw center lines instead of bands; wide bands would hide the model), so count, width, rotation, position and the
   view / model fixing show up as they are. Zoom out to see all of it. Lines on the near side are drawn faint
   and the far wall strong so the stripes on the model stay visible.
+  "Freeze" remembers the camera orientation at that moment and keeps computing the stripe reflection (and lights fixed to the view) from it, so the
+  stripes stay stuck to the surface when you rotate the view (shading and the gloss highlight still follow the current view; `frozenQ` of
+  `updateSurfaceUniforms`, `uReflEye` in the shader). Turning it off goes back to the current view.
+  When a split pane shows ② ③ ④, "Overlay ① borders" appears. It draws that pane, clears the depth, draws only the depth of ①'s surface and then draws
+  the borders between ①'s white and black stripes at the same depth ("Line color", red by default; "Line width (px)" in CSS pixels, 0.5–10, default 2,
+  shared with the borders overlaid on color maps; `ZebraBaseLines`, with `ZEBRA_EDGES` defined in the
+  shader to draw borders instead of bands). The lines of ①'s visible surface appear whether ① is behind or in front of ② ③ ④, so the offset between
+  the lines and the stripes shows how the surfaces differ.
+- **Zebra overlay**: "Zebra overlay" on the settings row of the curvature, deviation, 3-point gauge and stoning color maps overlays zebra stripes on the
+  color map. "Stripes" darkens the dark bands (read the colors in the bright bands); "Borders" draws black lines on the borders between white and black.
+  The lights, count, width, rotation, freezing and so on come from the zebra settings (`ScalarDisplay.zebraOverlay`). "Freeze" is also shown while overlaid.
 - **Curvature**: mean, Gaussian, max / min principal curvature and curvature magnitude (max |k|) as a rainbow color map with a legend at the bottom right.
   The sign is "convex toward the outward normal = positive" (+1/R on the outside of a sphere, −1/R inside a hole). The range can be typed in Min / Max, and
   "Auto" sets it again from 2-98% of the values (centered on 0 except for the magnitude). The value and radius of curvature under the mouse are shown below.
