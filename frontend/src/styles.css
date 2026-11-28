@@ -1356,6 +1356,15 @@
 }
 
 /* 位置合わせのパネルの小見出し（データム・基準穴・合わせる）。押せるものと見分けるため枠を付けず、続くボタンの上に 1 行で置く。 */
+/* ボタンの並びの中で目立たせたい単独のチェックボックス（ゼブラの「光源を表示」）。 */
+.cad-viewer-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
 .cad-viewer-row-label {
   flex-basis: 100%;
   margin-top: 2px;

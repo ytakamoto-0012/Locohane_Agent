@@ -212,6 +212,12 @@ export function AnalysisSettingsRow(p: SettingsProps) {
           />
         )}
         <span className="cad-viewer-sep" />
+        {/* ボタンに埋もれないよう、光源の表示はチェックボックスにして「ドラッグで調整」の上の行に置く。 */}
+        <label className="cad-viewer-check" title={t('cad.zebra.showLightsTitle')}>
+          <input type="checkbox" checked={z.showLights} onChange={(e) => p.onZebra({ ...z, showLights: e.target.checked })} />
+          {t('cad.zebra.showLights')}
+        </label>
+        <span className="cad-viewer-sep" />
         <button
           type="button"
           className={`cad-viewer-chip${p.lightDrag ? ' active' : ''}`}
@@ -309,15 +315,6 @@ export function AnalysisSettingsRow(p: SettingsProps) {
             </button>
           ))}
         </span>
-        <button
-          type="button"
-          className={`cad-viewer-chip${z.showLights ? ' active' : ''}`}
-          aria-pressed={z.showLights}
-          title={t('cad.zebra.showLightsTitle')}
-          onClick={() => p.onZebra({ ...z, showLights: !z.showLights })}
-        >
-          {t('cad.zebra.showLights')}
-        </button>
         <button
           type="button"
           className={`cad-viewer-chip${z.gloss ? ' active' : ''}`}

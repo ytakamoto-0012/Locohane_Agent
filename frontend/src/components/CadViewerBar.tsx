@@ -702,6 +702,8 @@ function CadViewerPanel({
   // 比べるときはすべてを最初から見せる（① 緑・② 赤・③ 青・④ 黄。②③④ は半透明。色はサイドバーの「比較モデル」で変えられる）。
   const [compareVisible, setCompareVisible] = useState<boolean[]>(() => usable.slice());
   const [compareOpacity, setCompareOpacity] = useState(0.35);
+  // false なら ② ③ ④ のエッジを描かず、① のエッジだけにする。
+  const [compareEdges, setCompareEdges] = useState(true);
   const [compareColors, setCompareColors] = useState<string[]>(() => COMPARE_COLORS.slice(1));
   const [modelVisible, setModelVisible] = useState(true);
   const [modelColor, setModelColor] = useState(COMPARE_COLORS[0]);
@@ -1212,8 +1214,8 @@ function CadViewerPanel({
     sceneRef.current?.setLocalAxis(localAxis);
   }, [localAxis, status]);
   useEffect(() => {
-    sceneRef.current?.setVisibility({ ...kindVisible, hiddenParts, hiddenItems, swapped: hiddenSpace, model: modelVisible });
-  }, [kindVisible, hiddenParts, hiddenItems, hiddenSpace, modelVisible, status]);
+    sceneRef.current?.setVisibility({ ...kindVisible, hiddenParts, hiddenItems, swapped: hiddenSpace, model: modelVisible, compareEdges });
+  }, [kindVisible, hiddenParts, hiddenItems, hiddenSpace, modelVisible, compareEdges, status]);
   useEffect(() => {
     sceneRef.current?.setColorOverrides(colors);
   }, [colors, status]);
@@ -2163,6 +2165,8 @@ function CadViewerPanel({
                     })),
                     opacity: compareOpacity,
                     onOpacity: setCompareOpacity,
+                    edges: compareEdges,
+                    onEdges: setCompareEdges,
                     // 入れ替えは backend で作り直すので、位置合わせを受け付けるビューア（① からの偏差がある）だけ。
                     onSwap: canAlign && saveId && !closing ? swap : undefined
                   }

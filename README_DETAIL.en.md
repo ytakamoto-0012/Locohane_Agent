@@ -2155,7 +2155,7 @@ switch the face display (press again for the normal display). Drawing is done by
   The amount follows the mouse at the grabbed point. Dragging or clicking outside the gizmo moves the view or selects as usual; choosing box select,
   the rotation center or a measurement ends it (`frontend/src/components/cad/zebraGizmo.ts`, `CadScene.setZebraLightDragging`, `surfaceShading.dragZebraLight`).
   Broken stripes = a step (G0 break), kinked = a tangent break (G1), a sudden change of bend = a curvature break (G2).
-  "Show lights" draws the lights in 3D (`ZebraLightGuide`): their shape (a sphere of radius 3R for the dome, a tube of radius 3R and ±4R along the axis
+  "Show lights" (the checkbox on the line above "Drag to adjust") draws the lights in 3D (`ZebraLightGuide`): their shape (a sphere of radius 3R for the dome, a tube of radius 3R and ±4R along the axis
   for the cylinder, a panel with side 8R for the plane; R is the model radius; the shape itself is very faint), the center line of each tube (bright
   stripe) on it and the axis (arrow; for the plane, from the panel toward the model; the plane also gets a mark at the base point and a line from it to the panel center). The lines use the same shader formula as the model (with
   `ZEBRA_LINES` defined to draw center lines instead of bands; wide bands would hide the model), so count, width, rotation, position and the
@@ -2285,7 +2285,7 @@ each other. Unlike `compare_with` (B-rep booleans with the previous version), it
   recolor. At first ① green, ② red, ③ blue, ④ yellow. ①'s color replaces the file colors and the default color; per-face / per-part colors and the selection /
   hover colors still show. Hiding ① also removes it from picking and box selection. A compared model that could not be read is shown with ⚠ and the reason.
   Colors and visibility are not returned to the AI (`CompareSection` in `CadSidebar.tsx`). ② ③ ④ have only triangles, so the creases of 20° or
-  more and the boundary are drawn as their edges (with "Edges" on, also over the faces, in the theme's edge color like the edges of ①). Unchecking "Faces" shows ② ③ ④ as wireframes too (only the lines, in the model's color). "Make ①" on a compared model reopens the viewer with
+  more and the boundary are drawn as their edges (with "Edges" on, also over the faces, in the theme's edge color like the edges of ①). Unchecking "Faces" shows ② ③ ④ as wireframes too (only the lines, in the model's color). Unchecking "Show edges of ② ③ ④" (in the sidebar while a compared model is shown) hides the edges of ② ③ ④ and leaves only the edges of ① (also in every split pane; `CadVisibility.compareEdges`). "Make ①" on a compared model reopens the viewer with
   that model as the base model ① and the current ① as the compared model in its place (②, ③ or ④); deviations are recomputed against the new ①, and if the
   models had been aligned they are aligned again by best fit; selection and color changes start over. When ① has no original file (CadQuery code etc.),
   its viewer data becomes the compared model. The AI's result says that the models were swapped and gives the current ① ② ③ ④ (`swap_models` in

@@ -2403,12 +2403,11 @@ export class CadScene {
   setVisibility(visibility: CadVisibility): void {
     this.withModel(0, () => this.applyVisibility(visibility));
     // 比較モデルには、種類ごとの表示（面・エッジ・頂点）だけを当てる（隠す部品・要素は ① だけ）。
+    // compareEdges が false なら、比較モデルのエッジは描かない（① のエッジだけ）。
+    const edge = visibility.edge && visibility.compareEdges !== false;
     this.comparisons.forEach(
       (l, i) =>
-        l &&
-        this.withModel(i + 1, () =>
-          this.applyVisibility({ face: visibility.face, edge: visibility.edge, vertex: visibility.vertex, hiddenParts: new Set() })
-        )
+        l && this.withModel(i + 1, () => this.applyVisibility({ face: visibility.face, edge, vertex: visibility.vertex, hiddenParts: new Set() }))
     );
   }
 

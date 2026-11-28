@@ -67,6 +67,9 @@ export interface CompareModels {
   /** 重ねて表示するときの比較モデルの不透明度（すべての比較モデルで共通）。 */
   opacity: number;
   onOpacity: (v: number) => void;
+  /** 比較モデル（② ③ ④）のエッジも描くか（false で ① のエッジだけ）。 */
+  edges: boolean;
+  onEdges: (v: boolean) => void;
   /** i 番目（0 = ②）を ① にして開き直す。できないとき（偏差の無いビューア・閉じている途中）は省く。 */
   onSwap?: (i: number) => void;
 }
@@ -413,6 +416,12 @@ function CompareSection({ c }: { c: CompareModels }) {
             aria-label={t('cad.align.opacity')}
             onChange={(e) => c.onOpacity(Number(e.target.value))}
           />
+        </label>
+      )}
+      {c.others.some((o, i) => usable[i] && o.visible) && (
+        <label className="cad-sidebar-row" title={t('cad.side.compareEdgesTitle')}>
+          <input type="checkbox" checked={c.edges} onChange={(e) => c.onEdges(e.target.checked)} />
+          {t('cad.side.compareEdges')}
         </label>
       )}
     </section>

@@ -64,6 +64,8 @@ export interface CadVisibility {
   swapped?: boolean;
   /** false なら表示するモデル（基準モデルと比べるときの ①）を丸ごと隠す（当たり判定・範囲選択の対象にもしない）。省くと表示。 */
   model?: boolean;
+  /** false なら比較モデル（② ③ ④）のエッジを描かない（① のエッジだけにする）。省くと「エッジ」の表示に従う。 */
+  compareEdges?: boolean;
 }
 
 /**
