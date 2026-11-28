@@ -109,6 +109,9 @@ interface SettingsProps {
   /** カラーマップの上のクリックで、その点の値の吹き出しを出すか。 */
   valuePins: boolean;
   onValuePins: (on: boolean) => void;
+  /** 左ドラッグで枠を描き、その中の最大値（＋側・−側）を吹き出しで出すか。 */
+  valueRegion: boolean;
+  onValueRegion: (on: boolean) => void;
   /** 比較モデルがあり、ほかのモデルの同じ場所の値も出す（リンク）を選べるか。 */
   valueLinkable: boolean;
   valueLinked: boolean;
@@ -365,6 +368,10 @@ export function AnalysisSettingsRow(p: SettingsProps) {
       <label className="cad-viewer-chip" title={t('cad.valueLabel.pinTitle')}>
         <input type="checkbox" checked={p.valuePins} onChange={(e) => p.onValuePins(e.target.checked)} />
         {t('cad.valueLabel.pin')}
+      </label>
+      <label className="cad-viewer-chip" title={t('cad.valueLabel.regionTitle')}>
+        <input type="checkbox" checked={p.valueRegion} disabled={!p.valuePins} onChange={(e) => p.onValueRegion(e.target.checked)} />
+        {t('cad.valueLabel.region')}
       </label>
       {p.valueLinkable && (
         <label className="cad-viewer-chip" title={t('cad.valueLabel.linkTitle')}>

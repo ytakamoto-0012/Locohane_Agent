@@ -168,8 +168,22 @@ interface ProbeView {
  */
 interface ValueProbe {
   points: ProbePoint[];
+  /** 範囲の最大値の吹き出し（setValueRegion で枠を描いたとき）なら、枠に入った各モデルの頂点。points は空。 */
+  regions?: ProbeRegion[];
   linked: boolean;
   views: Map<string, ProbeView>;
+}
+
+/** 範囲の最大値の吹き出しの、1 つのモデルの枠に入った頂点（値と位置は描くたびに今のものから求める）。 */
+interface ProbeRegion {
+  model: number;
+  verts: Uint32Array;
+}
+
+/** 範囲の中の、＋側のいちばん大きい値と −側のいちばん小さい（絶対値の大きい）値の頂点。無い側は null。 */
+interface RegionExtremes {
+  pos: { v: number; vert: number } | null;
+  neg: { v: number; vert: number } | null;
 }
 
 // 値の吹き出しの、指す点から文字の左下までのずれ（ピクセル）と、重なるときに上へずらす回数。
@@ -415,6 +429,9 @@ export class CadScene {
   private valuePicking = false;
   private valueProbes: ValueProbe[] = [];
   private valueLinked = false;
+  // オンなら、値の吹き出しを出している間の左ドラッグは、枠の中の最大値の吹き出しになる（setValueRegion）。
+  private valueRegion = false;
+  private valueRegionLabels = { pos: 'max (+)', neg: 'max (−)' };
   private valueFormat: (model: number, value: number, marked: boolean) => string = (_m, v) => fmtLabel(v);
   private readonly valueLayer: HTMLDivElement;
   private readonly valueSvg: SVGSVGElement;
@@ -1057,6 +1074,27 @@ export class CadScene {
    */
   setValuePicking(on: boolean): void {
     this.valuePicking = on;
+    this.applyLeftDrag();
+  }
+
+  /**
+   * 値の吹き出しを出している間（setValuePicking）の左ドラッグを、枠を描いてその中の最大値を出す操作にするか。枠の中の
+   * 色の付いた面の頂点のうち、＋側のいちばん大きい値と −側のいちばん小さい（絶対値の大きい）値を、それぞれの場所を指す
+   * 吹き出しで出す（片側しか無ければその側だけ）。labels は吹き出しの 1 行目（＋側・−側）。
+   */
+  setValueRegion(on: boolean, labels?: { pos: string; neg: string }): void {
+    this.valueRegion = on;
+    if (labels) {
+      this.valueRegionLabels = labels;
+      for (const p of this.valueProbes) for (const v of p.views.values()) v.text = '';
+      this.requestRender();
+    }
+    this.applyLeftDrag();
+  }
+
+  /** 枠を描いて範囲の最大値を出すか（左ドラッグを範囲選択より優先する）。 */
+  private regionPicking(): boolean {
+    return this.valuePicking && this.valueRegion;
   }
 
   /**
@@ -1205,6 +1243,123 @@ export class CadScene {
     return false;
   }
 
+  /**
+   * 今のモデル（withPick）の、枠 r（その画面の中のピクセル）に入る、見えている面の頂点。奥に隠れている頂点も含む（範囲選択
+   * と同じ）。needValue なら、今値の付いている頂点が無ければ null。
+   */
+  private regionVertsIn(r: Rect, needValue: boolean): Uint32Array | null {
+    const pos = this.meshPositions;
+    if (!pos) return null;
+    const p = this.project(pos);
+    const out: number[] = [];
+    this.data.mesh.faceRanges.forEach(([, c], id) => {
+      if (!c || !this.visible('face', id)) return;
+      const [lo, hi] = this.faceVertexRanges[id];
+      for (let v = lo; v < hi; v++) {
+        const x = p[v * 2];
+        const y = p[v * 2 + 1];
+        if (x >= r.x0 && x <= r.x1 && y >= r.y0 && y <= r.y1) out.push(v);
+      }
+    });
+    const verts = Uint32Array.from(out);
+    if (!needValue) return verts.length ? verts : null;
+    const values = this.surfaceDisplay.mode === 'scalar' ? this.scalarValues : null;
+    if (!values || values.length * 3 !== pos.length) return null;
+    return verts.some((v) => Number.isFinite(values[v])) ? verts : null;
+  }
+
+  /**
+   * 枠 rect（3D 表示の左上からの CSS ピクセル）を、押した点 down（ブラウザの座標）の画面で、範囲の最大値の吹き出しにする
+   * （若い番号のモデルを優先。全モデルの値なら、読み込んだほかのすべてのモデルの同じ枠の頂点も覚える）。足せたら true。
+   */
+  private addValueRegionAt(rect: Rect, down: { x: number; y: number }): boolean {
+    const pane = this.paneRects()[this.paneIndexAt(down.x, down.y)];
+    const r = { x0: rect.x0 - pane.x, y0: rect.y0 - pane.y, x1: rect.x1 - pane.x, y1: rect.y1 - pane.y };
+    for (const k of this.pickModels(down.x, down.y)) {
+      const verts = this.withPick(k, () => this.regionVertsIn(r, true));
+      if (!verts) continue;
+      const regions: ProbeRegion[] = [{ model: k, verts }];
+      if (this.valueLinked) {
+        for (let m = 0; m <= this.comparisons.length; m++) {
+          if (m === k || (m > 0 && !this.comparisons[m - 1])) continue;
+          const v = this.withPick(m, () => this.regionVertsIn(r, false));
+          if (v) regions.push({ model: m, verts: v });
+        }
+      }
+      this.valueProbes.push({ points: [], regions, linked: this.valueLinked, views: new Map() });
+      this.callbacks.onValueLabelsChange?.(this.valueProbes.length);
+      this.requestRender();
+      return true;
+    }
+    return false;
+  }
+
+  /** 範囲の頂点の今の値の、＋側の最大と −側の最大（いちばん小さい値）。0 は＋側に数える（値がすべて 0 のときに出すため）。 */
+  private regionExtremes(g: ProbeRegion): RegionExtremes | null {
+    return this.withModel(g.model, () => {
+      const values = this.surfaceDisplay.mode === 'scalar' ? this.scalarValues : null;
+      const pos = this.meshPositions;
+      if (!values || !pos || values.length * 3 !== pos.length) return null;
+      const out: RegionExtremes = { pos: null, neg: null };
+      for (const vert of g.verts) {
+        const v = values[vert];
+        if (!Number.isFinite(v)) continue;
+        if (v >= 0) {
+          if (!out.pos || v > out.pos.v) out.pos = { v, vert };
+        } else if (!out.neg || v < out.neg.v) out.neg = { v, vert };
+      }
+      // −側があるときの 0 は「＋側の最大」として出さない（プラスとマイナスが混ざっているときだけ両方を出す）。
+      if (out.neg && out.pos && out.pos.v === 0) out.pos = null;
+      return out.pos || out.neg ? out : null;
+    });
+  }
+
+  /** モデル m の頂点 vert の今の位置（① の座標）。 */
+  private vertexAt(m: number, vert: number): THREE.Vector3 | null {
+    const at = this.withModel(m, () => {
+      const pos = this.meshPositions;
+      return pos && vert * 3 + 2 < pos.length ? new THREE.Vector3().fromArray(pos, vert * 3) : null;
+    });
+    return at ? this.toBase(m, at) : null;
+  }
+
+  /**
+   * 範囲の最大値の吹き出し（＋側・−側それぞれ、その値の頂点を指す）。1 画面に重ねているときは見えているモデルの値を側ごとに
+   * 1 つの吹き出しに並べ（若い番号のモデルの頂点を指す）、分けているときは画面ごとにそのモデルの値を出す。
+   */
+  private regionEntries(p: ValueProbe, rects: PaneRect[]): { probe: ValueProbe; key: string; pane: PaneRect; at: THREE.Vector3; text: string }[] {
+    const out: { probe: ValueProbe; key: string; pane: PaneRect; at: THREE.Vector3; text: string }[] = [];
+    const ext = (p.regions ?? []).map((g) => ({ g, e: this.regionExtremes(g) }));
+    const sides = ['pos', 'neg'] as const;
+    if (this.split === 'single') {
+      const shown = ext
+        .filter((x): x is { g: ProbeRegion; e: RegionExtremes } => !!x.e && this.modelShown(x.g.model))
+        .sort((a, b) => a.g.model - b.g.model);
+      for (const side of sides) {
+        const rows = shown.filter((x) => x.e[side]);
+        if (!rows.length) continue;
+        const first = rows[0];
+        const at = this.vertexAt(first.g.model, first.e[side]!.vert);
+        const text = [this.valueRegionLabels[side], ...rows.map((x) => this.valueFormat(x.g.model, x.e[side]!.v, p.linked))].join('\n');
+        if (at) out.push({ probe: p, key: `single-${side}`, pane: rects[0], at, text });
+      }
+      return out;
+    }
+    rects.forEach((r, i) => {
+      const x = ext.find((y) => y.g.model === this.paneModels[i]);
+      if (!x?.e) return;
+      for (const side of sides) {
+        const hit = x.e[side];
+        const at = hit ? this.vertexAt(x.g.model, hit.vert) : null;
+        if (hit && at) {
+          const text = `${this.valueRegionLabels[side]}\n${this.valueFormat(x.g.model, hit.v, false)}`;
+          out.push({ probe: p, key: `pane${i}-${side}`, pane: r, at, text });
+        }
+      }
+    });
+    return out;
+  }
+
   /** 点の今の値（値が無ければ null）。 */
   private pointValue(p: ProbePoint): number | null {
     return this.withModel(p.model, () => {
@@ -1239,6 +1394,10 @@ export class CadScene {
     const rects = this.paneRects();
     const out: { probe: ValueProbe; key: string; pane: PaneRect; at: THREE.Vector3; text: string }[] = [];
     for (const p of this.valueProbes) {
+      if (p.regions) {
+        out.push(...this.regionEntries(p, rects));
+        continue;
+      }
       if (this.split === 'single') {
         const shown = p.points
           .filter((q) => this.modelShown(q.model))
@@ -2226,6 +2385,12 @@ export class CadScene {
   /** 範囲選択のしかたを変える。'off' 以外では左ドラッグが回転でなく範囲選択になる。 */
   setBoxMode(mode: BoxMode): void {
     this.boxMode = mode;
+    this.applyLeftDrag();
+  }
+
+  /** 左ドラッグを回転にするか、枠を描く（範囲選択・範囲の最大値）かを今の設定に合わせる。 */
+  private applyLeftDrag(): void {
+    const mode = this.regionPicking() ? 'window' : this.boxMode;
     // 左ボタンを ArcballControls に渡さない（Ctrl + 左ドラッグの移動も含めて）。右ドラッグの移動・ホイールの拡大縮小はそのまま。
     if (mode === 'off') {
       this.controls.setMouseAction('ROTATE', 0);
@@ -3305,7 +3470,7 @@ export class CadScene {
 
   private readonly handlePointerDown = (e: PointerEvent) => {
     this.downAt = { x: e.clientX, y: e.clientY };
-    this.boxing = this.boxMode !== 'off' && e.button === 0;
+    this.boxing = (this.boxMode !== 'off' || this.regionPicking()) && e.button === 0;
     if (this.boxing) this.renderer.domElement.setPointerCapture(e.pointerId);
   };
 
@@ -3319,6 +3484,11 @@ export class CadScene {
     if (!down || e.button !== 0) return;
     if (Math.hypot(e.clientX - down.x, e.clientY - down.y) > CLICK_MOVE_PIXELS) {
       // 枠は押した画面の中の位置にして比べる。重ねているときは若い番号のモデルから、要素が枠に入ったモデルのものを選ぶ。
+      // 範囲の最大値を出している間は、枠は選択でなく最大値の吹き出しにする（色の無い所だけを囲んだときは何もしない）。
+      if (boxing && rect && this.regionPicking()) {
+        this.addValueRegionAt(rect, down);
+        return;
+      }
       const pane = this.paneIndexAt(down.x, down.y);
       if (boxing && rect) {
         const p = this.paneRects()[pane];

@@ -687,6 +687,8 @@ function CadViewerPanel({
   // カラーマップ（曲率・偏差）の上のクリックで、その点の値の吹き出しを出すか（オフならふつうの選択）と、出している数。
   const [valuePins, setValuePins] = useState(true);
   const [valueLabelCount, setValueLabelCount] = useState(0);
+  // 値の吹き出しを出している間、左ドラッグで枠を描いてその中の最大値（＋側・−側）を出すか（オフなら左ドラッグはふつうの操作）。
+  const [valueRegion, setValueRegion] = useState(false);
   // 比較モデルがあるとき、クリックした点と同じ場所のほかのモデルの値も出すか（分けた画面はそれぞれの画面に、重ねているときは
   // 1 つの吹き出しにまとめて）。オフならクリックしたモデルの値だけ。
   const [valueLinked, setValueLinked] = useState(false);
@@ -1216,6 +1218,9 @@ function CadViewerPanel({
     sceneRef.current?.setValuePicking(colormapOn && valuePins);
     if (!colormapOn) sceneRef.current?.clearValueLabels();
   }, [colormapOn, valuePins, status]);
+  useEffect(() => {
+    sceneRef.current?.setValueRegion(valueRegion, { pos: t('cad.valueLabel.regionPos'), neg: t('cad.valueLabel.regionNeg') });
+  }, [valueRegion, t, status]);
   const hasComparisonModel = usable.some(Boolean);
   useEffect(() => {
     sceneRef.current?.setValueLinked(hasComparisonModel && valueLinked);
@@ -1340,8 +1345,9 @@ function CadViewerPanel({
       });
       return item ? `${value}  ${item}` : value;
     }
+    if (!item && colormapOn && valuePins && valueRegion) return t('cad.valueLabel.regionHint');
     return item || t(boxMode === 'off' ? 'cad.hint' : 'cad.hintBox');
-  }, [hover, data, dataOf, describeItem, t, boxMode, pivotPicking, basePickingOn, datumPickingOn, datumPicking, datumKind, measureTool, measureError, pending, holeAngle, holeSizeTol, mode, topologyVersion, scalarHover, analysisMode, curvatureKind, compareHover, deviationOn, panelMode, panelLabel, linePickingOn, linePoints]);
+  }, [hover, data, dataOf, describeItem, t, boxMode, pivotPicking, basePickingOn, datumPickingOn, datumPicking, datumKind, measureTool, measureError, pending, holeAngle, holeSizeTol, mode, topologyVersion, scalarHover, analysisMode, curvatureKind, compareHover, deviationOn, panelMode, panelLabel, linePickingOn, linePoints, colormapOn, valuePins, valueRegion]);
 
   const selectAll = () => {
     const ids = sceneRef.current?.selectableIds(mode) ?? [];
@@ -2332,6 +2338,8 @@ function CadViewerPanel({
                   units={data.units}
                   valuePins={valuePins}
                   onValuePins={setValuePins}
+                  valueRegion={valueRegion}
+                  onValueRegion={setValueRegion}
                   valueLabelCount={valueLabelCount}
                   valueLinkable={hasComparisonModel}
                   valueLinked={valueLinked}
