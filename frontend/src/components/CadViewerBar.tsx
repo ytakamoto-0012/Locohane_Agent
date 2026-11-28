@@ -176,9 +176,24 @@ const COMPARE_COLORS = ['#2fa84f', '#e5484d', '#3e7bfa', '#e0b000'];
 /** 選んだ要素の色（3D 表示・選択中タグ・部品ツリーで共通。styles.css の --cad-selected と同じ値）。 */
 const SELECTED_COLOR = '#ff7a00';
 
-/** スマホなど幅の狭い画面か（styles.css の @media (max-width: 768px) と同じ境目）。 */
+/** スマホなど狭い画面の条件（styles.css の 3D ビューアのスマホ向け @media と同じ境目。横向きの低い画面も含む）。 */
+const NARROW_QUERY = '(max-width: 768px), (max-height: 500px) and (orientation: landscape)';
+
 function isNarrowScreen(): boolean {
-  return typeof window !== 'undefined' && window.matchMedia?.('(max-width: 768px)').matches === true;
+  return typeof window !== 'undefined' && window.matchMedia?.(NARROW_QUERY).matches === true;
+}
+
+/** 狭い画面か。画面の回転などで変わったら描き直す。 */
+function useNarrowScreen(): boolean {
+  const [narrow, setNarrow] = useState(isNarrowScreen);
+  useEffect(() => {
+    const mq = window.matchMedia?.(NARROW_QUERY);
+    if (!mq) return;
+    const onChange = () => setNarrow(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+  return narrow;
 }
 
 function fmt(n: unknown): string {
@@ -609,6 +624,10 @@ function CadViewerPanel({
   const [hover, setHover] = useState<CadSelection | null>(null);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [expanded, setExpanded] = useState(false);
+  // スマホ（縦向き・横向き）では、チャットの中に収めると 3D 表示が小さすぎるので常に全画面にする。
+  // 画面を回すと当てはまるかが変わるので、matchMedia の変化を追う。
+  const narrow = useNarrowScreen();
+  const fullScreen = expanded || narrow;
   const [boxMode, setBoxMode] = useState<BoxMode>('off');
   // 「回転中心」: 次にクリックした点を回転の中心にする（その 1 回だけ）。
   const [pivotPicking, setPivotPicking] = useState(false);
@@ -659,6 +678,8 @@ function CadViewerPanel({
   const usable = useMemo(() => comparisons.map((c) => !c.error && !!c.mesh?.indices && !!c.mesh.positions), [comparisons]);
   const hasRefModel = usable.some(Boolean);
   const [sidebarOpen, setSidebarOpen] = useState(() => !isNarrowScreen());
+  // 幅の狭い画面で開いているツールバーのまとまり（広い画面では CSS で常に全部を出すので使わない）。
+  const [menuGroup, setMenuGroup] = useState<'select' | 'view' | null>(null);
   // STEP の属性の編集（製品名 → 編集後の一覧）。
   const [attributeEdits, setAttributeEdits] = useState<CadAttributeEdits>({});
   // 前の版からの変化の重ね表示（compare_with で比べたときだけ）。
@@ -1571,7 +1592,7 @@ function CadViewerPanel({
     const bar = barRef.current;
     const target = e.target as HTMLElement | null;
     if (!bar || closing) return;
-    if (!(expanded || pointerInside.current || (target && bar.contains(target)))) return;
+    if (!(fullScreen || pointerInside.current || (target && bar.contains(target)))) return;
     if (target && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))) return;
     if (hiddenSpace) leaveHiddenSpace();
     else if (measureOpen || measureTool) {
@@ -1796,7 +1817,7 @@ function CadViewerPanel({
   return (
     <div
       ref={barRef}
-      className={`ask-form-bar cad-viewer-bar${expanded ? ' cad-viewer-expanded' : ''}${closing ? ' cad-viewer-busy' : ''}`}
+      className={`ask-form-bar cad-viewer-bar${fullScreen ? ' cad-viewer-expanded' : ''}${closing ? ' cad-viewer-busy' : ''}`}
       aria-busy={!!closing}
       onPointerEnter={() => (pointerInside.current = true)}
       onPointerLeave={() => (pointerInside.current = false)}
@@ -1805,13 +1826,32 @@ function CadViewerPanel({
       <div className="cad-viewer-toolbar">
         <div className="cad-viewer-history">
           <button type="button" className="cad-viewer-chip" title={t('cad.undoTitle')} aria-label={t('cad.undo')} disabled={!history.canUndo} onClick={history.undo}>
-            ↶ {t('cad.undo')}
+            ↶<span className="cad-viewer-chip-text"> {t('cad.undo')}</span>
           </button>
           <button type="button" className="cad-viewer-chip" title={t('cad.redoTitle')} aria-label={t('cad.redo')} disabled={!history.canRedo} onClick={history.redo}>
-            ↷ {t('cad.redo')}
+            ↷<span className="cad-viewer-chip-text"> {t('cad.redo')}</span>
           </button>
         </div>
-        <div className="cad-viewer-modes" role="radiogroup" aria-label={t('cad.selectKind')}>
+        {/* 幅の狭い画面だけ出す（styles.css）。ボタンのまとまりを 1 つずつ開いて、上のメニューを 1 段に収める。 */}
+        <div className="cad-viewer-menu">
+          {(['select', 'view'] as const).map((g) => (
+            <button
+              key={g}
+              type="button"
+              className={`cad-viewer-chip${menuGroup === g ? ' active' : ''}`}
+              aria-expanded={menuGroup === g}
+              title={t('cad.menu.title')}
+              onClick={() => setMenuGroup((cur) => (cur === g ? null : g))}
+            >
+              {t(g === 'select' ? 'cad.menu.select' : 'cad.menu.view')} {menuGroup === g ? '▴' : '▾'}
+            </button>
+          ))}
+        </div>
+        <div
+          className={`cad-viewer-modes${menuGroup === 'select' ? ' cad-viewer-group-open' : ''}`}
+          role="radiogroup"
+          aria-label={t('cad.selectKind')}
+        >
           {kinds.map((k) => (
             <button
               key={k}
@@ -1979,7 +2019,7 @@ function CadViewerPanel({
             </span>
           )}
         </div>
-        <div className="cad-viewer-views">
+        <div className={`cad-viewer-views${menuGroup === 'view' ? ' cad-viewer-group-open' : ''}`}>
           {localAxes.length > 0 && (
             <label className="cad-viewer-chip cad-viewer-coords" title={t('cad.coordsTitle')}>
               {t('cad.coords')}
@@ -2117,6 +2157,8 @@ function CadViewerPanel({
               ))}
             </select>
           )}
+        </div>
+        <div className="cad-viewer-panels">
           <button
             type="button"
             className={`cad-viewer-chip${sidebarOpen ? ' active' : ''}`}
@@ -2125,7 +2167,7 @@ function CadViewerPanel({
           >
             {t('cad.sidebar')}
           </button>
-          <button type="button" className="cad-viewer-chip" onClick={() => setExpanded((x) => !x)}>
+          <button type="button" className="cad-viewer-chip cad-viewer-expand-toggle" onClick={() => setExpanded((x) => !x)}>
             {expanded ? t('cad.shrink') : t('cad.expand')}
           </button>
         </div>

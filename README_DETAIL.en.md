@@ -1992,8 +1992,10 @@ and does not stop at the top or bottom; in exchange, the up direction is not kep
   `measurements` (up to 50; per type the values, center, axis, points, the `{kind, id}` of the elements used, and `approximate`), and the chat answer
   only says "N measurement(s)". Measurements are not part of undo / redo.
 - **Colors**: selected elements are orange (`#ff7a00`; the selection tags and the part tree use the same color), and the element under the pointer is light blue.
-- **Phones (width 768px or less)**: to leave room for the 3D view, the viewer uses the screen height, the buttons are smaller and wrap onto several rows,
-  and the side panel starts closed ("Panel" opens it) and appears below the 3D view. Rotate, pan and zoom with one- and two-finger touch.
+- **Phones (width 768px or less, or landscape with height 500px or less)**: to leave room for the 3D view, the viewer always opens full screen (no "Expand" button).
+  The top menu fits on one row (undo / redo, "Select" and "View / analysis", Panel); tapping "Select" or "View / analysis" shows only that group's buttons below it.
+  The side panel starts closed ("Panel" opens it). In portrait the side panels are stacked below the 3D view (scroll inside the viewer); in landscape they sit
+  to the left and right of the 3D view. Rotating the phone switches between the two. Rotate, pan and zoom with one- and two-finger touch.
 - **Origin axes**: draws XYZ axes (X red, Y green, Z blue, labeled) at the origin (0, 0, 0) of the space (shown by default; the button shows / hides them).
   They are half the model size long and drawn on top so that the shape does not hide them. The small axes at the bottom left show only the direction; these show where the origin is.
 - **Holes (open surfaces / meshes)**: for a shape whose faces are not closed (an open shell, an IGES of faces only, DXF faces, an open STL), the viewer looks for

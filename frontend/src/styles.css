@@ -780,10 +780,16 @@
 
 .cad-viewer-history,
 .cad-viewer-modes,
-.cad-viewer-views {
+.cad-viewer-views,
+.cad-viewer-panels {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
+}
+
+/* まとまりを開くボタン（幅の狭い画面だけ。下の @media で出す）。 */
+.cad-viewer-menu {
+  display: none;
 }
 
 /* 元に戻す・選択は左、視点の操作は右に寄せる。 */
@@ -3197,62 +3203,6 @@
     padding: 12px;
   }
 
-  /* 3D ビューア: 共通の高さ上限（60vh）では 3D 表示がほぼ残らないため、画面の高さまで使う。
-     ボタンは全部が見えて押せるよう折り返して並べ（横スクロールだと続きがあることに気づけない）、
-     その分ボタンを小さくする。サイドバーは 3D 表示の下に置く。 */
-  .cad-viewer-bar {
-    max-height: calc(100dvh - 80px);
-  }
-
-  .cad-viewer-toolbar {
-    gap: 4px;
-  }
-
-  .cad-viewer-history,
-  .cad-viewer-modes,
-  .cad-viewer-views {
-    gap: 3px;
-  }
-
-  .cad-viewer-chip {
-    padding: 3px 8px;
-    white-space: nowrap;
-  }
-
-  .cad-viewer-view {
-    padding: 3px 6px;
-  }
-
-  .cad-viewer-body {
-    flex-direction: column;
-    height: 55dvh;
-  }
-
-  .cad-viewer-bar > .cad-viewer-body {
-    min-height: 240px;
-  }
-
-  .cad-viewer-host {
-    order: -1;
-    flex: 1 1 auto;
-    min-height: 200px;
-  }
-
-  .cad-sidebar,
-  .cad-tools-panel {
-    width: auto;
-    max-height: 40%;
-  }
-
-  .cad-viewer-bar.cad-viewer-expanded {
-    inset: 0;
-    border-radius: 0;
-  }
-
-  .cad-viewer-message {
-    font-size: 16px;
-  }
-
   .composer {
     padding: 8px 10px calc(10px + env(safe-area-inset-bottom));
   }
@@ -3265,9 +3215,9 @@
     font-size: 16px;
   }
 
-  /* rows=4 のままだとキーボード表示中に会話がほとんど見えなくなるため */
+  /* rows=4 のままだとキーボード表示中に会話がほとんど見えなくなるため、1 行にする（長い文は欄の中でスクロール） */
   .composer-textarea {
-    height: calc(1.5em * 2 + 16px);
+    height: calc(1.5em + 16px);
   }
 
   .composer-toolbar-right {
@@ -3292,6 +3242,184 @@
 
   .thread-list-item {
     padding: 10px;
+  }
+}
+
+/* 3D ビューア（スマホ）: 幅の狭い画面（縦向き）と、高さの低い画面（横向き）で共通。
+   上のメニューは 1 段（元に戻す・やり直し／まとまりを開くボタン／パネル・拡大）に収め、「選択」「表示・解析」の
+   ボタンは開いたまとまりだけを下に折り返して出す（全部を並べると 8 段ほどになり 3D 表示が潰れる）。
+   回転すると当てはまる @media が切り替わり、3D 表示は CadScene の ResizeObserver が大きさを合わせ直す。 */
+@media (max-width: 768px), (max-height: 500px) and (orientation: landscape) {
+  .cad-viewer-bar {
+    max-height: calc(100dvh - 80px);
+    padding: 8px 10px;
+    gap: 6px;
+  }
+
+  .cad-viewer-toolbar {
+    gap: 4px;
+    align-items: center;
+  }
+
+  .cad-viewer-history,
+  .cad-viewer-modes,
+  .cad-viewer-views,
+  .cad-viewer-panels {
+    gap: 3px;
+  }
+
+  .cad-viewer-menu {
+    display: flex;
+    gap: 3px;
+  }
+
+  .cad-viewer-panels {
+    margin-left: auto;
+  }
+
+  /* 開いていないまとまりは隠す。開いたまとまりは 1 段目の下に幅いっぱいで出す。 */
+  .cad-viewer-modes:not(.cad-viewer-group-open),
+  .cad-viewer-views:not(.cad-viewer-group-open) {
+    display: none;
+  }
+
+  .cad-viewer-group-open {
+    order: 1;
+    flex-basis: 100%;
+    margin-left: 0;
+    padding-top: 4px;
+    border-top: 1px solid var(--border);
+  }
+
+  /* 元に戻す・やり直しは記号だけにする（読み上げは aria-label）。 */
+  .cad-viewer-chip-text {
+    display: none;
+  }
+
+  .cad-viewer-chip {
+    padding: 3px 8px;
+    white-space: nowrap;
+  }
+
+  .cad-viewer-view {
+    padding: 3px 6px;
+  }
+
+  /* スマホでは常に全画面（CadViewerBar.tsx の useNarrowScreen）。ノッチ・ホームバーの分は内側に空ける。 */
+  .cad-viewer-bar.cad-viewer-expanded {
+    inset: 0;
+    border: none;
+    border-radius: 0;
+    padding: max(8px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right))
+      max(8px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
+  }
+
+  /* 常に全画面なので「拡大／縮小」は出さない。 */
+  .cad-viewer-expand-toggle {
+    display: none;
+  }
+
+  /* iOS Safari は 16px 未満の入力欄にフォーカスすると画面を拡大するため */
+  .cad-viewer-message {
+    font-size: 16px;
+  }
+}
+
+/* 縦向き: 3D 表示を上に一定の高さで置き、左右のパネルはその下に縦に並べる（横に並べると幅が足りず潰れる）。
+   パネルが入りきらない分はこの部分だけをスクロールする（上のメニューと下のボタン列は動かさない）。 */
+@media (max-width: 768px) and (orientation: portrait) {
+  .cad-viewer-body {
+    flex-direction: column;
+    height: auto;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .cad-viewer-bar > .cad-viewer-body {
+    min-height: 240px;
+  }
+
+  .cad-viewer-expanded .cad-viewer-body {
+    flex: 1 1 auto;
+  }
+
+  .cad-viewer-host {
+    order: -1;
+    flex: 1 0 auto;
+    height: 50dvh;
+    min-height: 220px;
+  }
+
+  .cad-sidebar,
+  .cad-tools-panel {
+    width: auto;
+    max-height: none;
+    flex: 0 0 auto;
+    overflow: visible;
+  }
+
+  /* サイドバーのタブは、本体をスクロールしてもサイドバーの上端に残す。 */
+  .cad-sidebar-tabs {
+    top: 0;
+  }
+}
+
+/* 横向きのスマホ（幅は 768px を超えることが多い）: 縦向きと同じくヘッダーと入力欄を詰める。 */
+@media (max-height: 500px) and (orientation: landscape) {
+  .app-header {
+    padding: 4px 10px;
+  }
+
+  .app-header-icon {
+    width: min(var(--header-icon-size), 24px);
+    height: min(var(--header-icon-size), 24px);
+  }
+
+  .app-header-title {
+    font-size: min(var(--header-title-font-size), 16px);
+  }
+
+  .composer {
+    padding: 4px 10px calc(4px + env(safe-area-inset-bottom));
+  }
+
+  .composer-box {
+    padding: 4px 8px;
+    gap: 2px;
+  }
+
+  /* iOS Safari は 16px 未満の入力欄にフォーカスすると画面を拡大するため */
+  .composer-textarea {
+    font-size: 16px;
+    height: calc(1.5em + 12px);
+    padding: 6px;
+  }
+}
+
+/* 横向き（高さが低い）: 幅はあるので左右のパネルは 3D 表示の横に置く（ビューアは全画面なので、高さは
+   メニュー・説明欄・入力欄・ボタン列を除いた残りいっぱい）。パネルは細めにし、中身は各パネルの中でスクロールする。 */
+@media (max-height: 500px) and (orientation: landscape) {
+  .cad-viewer-bar > .cad-viewer-body {
+    min-height: 120px;
+  }
+
+  .cad-viewer-host {
+    min-height: 0;
+  }
+
+  .cad-sidebar,
+  .cad-tools-panel {
+    width: min(220px, 30vw);
+    max-height: none;
+  }
+
+  /* 下の説明欄・入力欄・ボタン列の高さを詰め、3D 表示に回す。 */
+  .cad-viewer-status {
+    font-size: 11px;
+  }
+
+  .cad-viewer-message {
+    padding: 4px 8px;
   }
 }
 
