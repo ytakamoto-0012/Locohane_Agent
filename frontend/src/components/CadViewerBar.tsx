@@ -86,7 +86,7 @@ import {
   type RangeState
 } from './cad/CadAnalysisPanel';
 import { computePanelCheck, normalsFromInt16, type PanelCheckKind, type PanelCheckSettings, type PanelMeshInput } from './cad/panelInspection';
-import { autoRange, defaultZebra, defaultZebraLightPlacement,curvatureValues, DEFAULT_OUT_OF_RANGE, type CurvatureKind, type SurfaceDisplay, type ZebraOverlay, type ZebraOverlayKind, type ZebraSettings } from './cad/surfaceShading';
+import { autoRange, defaultZebra, defaultZebraLightPlacement, defaultZebraLightSize, curvatureValues, DEFAULT_OUT_OF_RANGE, type CurvatureKind, type SurfaceDisplay, type ZebraOverlay, type ZebraOverlayKind, type ZebraSettings } from './cad/surfaceShading';
 
 const KIND_LABEL: Record<CadKind, MessageKey> = {
   face: 'cad.kind.face',
@@ -2355,10 +2355,16 @@ function CadViewerPanel({
                       setBoxMode('off');
                     }
                   }}
-                  onResetLight={() => setZebra((z) => ({ ...z, ...defaultZebraLightPlacement(data.bbox, z.viewFixed) }))}
+                  onResetLight={() =>
+                    setZebra((z) => ({ ...z, ...defaultZebraLightPlacement(data.bbox, z.viewFixed), ...defaultZebraLightSize(data.bbox) }))
+                  }
                   lightAtDefault={(() => {
                     const d = defaultZebraLightPlacement(data.bbox, zebra.viewFixed);
+                    const s = defaultZebraLightSize(data.bbox);
                     return (
+                      zebra.tubeLength === s.tubeLength &&
+                      zebra.planeWidth === s.planeWidth &&
+                      zebra.planeHeight === s.planeHeight &&
                       zebra.rotXDeg === d.rotXDeg &&
                       zebra.rotYDeg === d.rotYDeg &&
                       zebra.rotZDeg === d.rotZDeg &&

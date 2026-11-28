@@ -179,6 +179,26 @@ export function AnalysisSettingsRow(p: SettingsProps) {
                 {t(`cad.zebra.orient.${o}` as MessageKey)}
               </button>
             ))}
+            {/* 光源の大きさ（円筒は軸に沿った長さ、平面はパネルの幅・高さ。モデルの単位。正の数だけ受け付ける）。 */}
+            {(z.light === 'cylinder'
+              ? ([['tubeLength', 'cad.zebra.tubeLength', 'cad.zebra.tubeLengthTitle']] as const)
+              : ([
+                  ['planeWidth', 'cad.zebra.planeWidth', 'cad.zebra.planeWidthTitle'],
+                  ['planeHeight', 'cad.zebra.planeHeight', 'cad.zebra.planeHeightTitle']
+                ] as const)
+            ).map(([key, label, title]) => (
+              <NumberField
+                key={key}
+                label={t(label)}
+                title={t(title)}
+                value={z[key]}
+                step={offsetStep([z[key]])}
+                onChange={(v) => {
+                  if (v > 0) p.onZebra({ ...z, [key]: v });
+                }}
+              />
+            ))}
+            {p.units !== 'unknown' && <span className="cad-viewer-unit">{p.units}</span>}
           </>
         )}
         <span className="cad-viewer-sep" />

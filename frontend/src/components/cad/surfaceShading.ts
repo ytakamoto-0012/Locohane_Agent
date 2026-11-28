@@ -46,6 +46,14 @@ export interface ZebraSettings {
    * 蛍光灯の下端 = パネルの下辺の中央）。床からの高さで置きたいときは bottom。回転もこの点の周りに回す。
    */
   planeAnchor: ZebraPlaneAnchor;
+  /**
+   * 円筒の光源の長さ（軸に沿った全長、モデルの単位。筒はモデルの中心から ±長さ / 2）。範囲の外へ抜ける反射は暗い。
+   * 0 以下なら 2 × LIGHT_GUIDE_HALF_LENGTH × モデル半径。
+   */
+  tubeLength: number;
+  /** 平面の光源（長方形のパネル）の幅（照明の右の向き）と高さ（照明の上の向き。モデルの単位）。0 以下なら 2 × LIGHT_PLANE_HALF_SIZE × モデル半径。 */
+  planeWidth: number;
+  planeHeight: number;
   /** true なら照明を視点に固定（回すと縞が流れる）、false ならモデル（ワールド）に固定。 */
   viewFixed: boolean;
   /** true なら照明（ドーム・トンネル・筒と、その中の明るい縞）の形と向きを 3D 空間に重ねて描く。 */
@@ -94,6 +102,9 @@ export const DEFAULT_ZEBRA: ZebraSettings = {
   planeBase: [0, 0, 0],
   planeOffset: [0, -300, 0],
   planeAnchor: 'center',
+  tubeLength: 0,
+  planeWidth: 0,
+  planeHeight: 0,
   viewFixed: false,
   showLights: false,
   gloss: true,
@@ -110,7 +121,31 @@ export const DEFAULT_ZEBRA: ZebraSettings = {
  * モデル半径の 3 倍に置く。
  */
 export function defaultZebra(bbox: { min: number[]; max: number[] }): ZebraSettings {
-  return { ...DEFAULT_ZEBRA, ...defaultZebraLightPlacement(bbox, DEFAULT_ZEBRA.viewFixed) };
+  return { ...DEFAULT_ZEBRA, ...defaultZebraLightPlacement(bbox, DEFAULT_ZEBRA.viewFixed), ...defaultZebraLightSize(bbox) };
+}
+
+/** モデルの半径（外接箱の対角線の半分。無ければ 100）。 */
+function bboxRadius(bbox: { min: number[]; max: number[] }): number {
+  const d = Math.hypot(...bbox.max.map((v, i) => v - (bbox.min[i] ?? 0)));
+  return Number.isFinite(d) && d > 0 ? d / 2 : 100;
+}
+
+/** 光源の大きさの既定値（円筒の長さ・平面の幅と高さ。どれもモデル半径の 8 倍を 2 桁に丸めた値。ガイドの形と同じ）。 */
+export function defaultZebraLightSize(bbox: { min: number[]; max: number[] }): Pick<ZebraSettings, 'tubeLength' | 'planeWidth' | 'planeHeight'> {
+  const r = bboxRadius(bbox);
+  const len = Number((2 * LIGHT_GUIDE_HALF_LENGTH * r).toPrecision(2));
+  const side = Number((2 * LIGHT_PLANE_HALF_SIZE * r).toPrecision(2));
+  return { tubeLength: len, planeWidth: side, planeHeight: side };
+}
+
+/** 光源の大きさの半分（ワールド。円筒の軸に沿った半分の長さ、平面の幅・高さの半分）。0 以下・数でない値はモデル半径からの既定。 */
+export function zebraLightHalfSizes(zebra: ZebraSettings, radius: number): { tube: number; planeW: number; planeH: number } {
+  const half = (v: number | undefined, fallback: number) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v / 2 : fallback * radius);
+  return {
+    tube: half(zebra.tubeLength, LIGHT_GUIDE_HALF_LENGTH),
+    planeW: half(zebra.planeWidth, LIGHT_PLANE_HALF_SIZE),
+    planeH: half(zebra.planeHeight, LIGHT_PLANE_HALF_SIZE)
+  };
 }
 
 /**
@@ -121,16 +156,18 @@ export function defaultZebraLightPlacement(
   bbox: { min: number[]; max: number[] },
   viewFixed: boolean
 ): Pick<ZebraSettings, 'rotXDeg' | 'rotYDeg' | 'rotZDeg' | 'planeBase' | 'planeOffset'> {
-  const d = Math.hypot(...bbox.max.map((v, i) => v - (bbox.min[i] ?? 0)));
-  const r = Number.isFinite(d) && d > 0 ? d / 2 : 100;
+  const r = bboxRadius(bbox);
   const dist = Number((3 * r).toPrecision(2));
   return { rotXDeg: 0, rotYDeg: 0, rotZDeg: 0, planeBase: [0, 0, 0], planeOffset: viewFixed ? [0, 0, dist] : [0, -dist, 0] };
 }
 
-/** 照明の形の大きさ（モデル半径の倍数）。トンネル・筒の半径はシェーダーの tunnel と同じ 3、筒の長さは軸に沿って ±LIGHT_GUIDE_HALF_LENGTH。 */
+/**
+ * 照明の形の大きさ（モデル半径の倍数）。トンネル・筒の半径はシェーダーの tunnel と同じ 3。筒の長さの既定は軸に沿って
+ * ±LIGHT_GUIDE_HALF_LENGTH（ZebraSettings の tubeLength で変えられる）。
+ */
 export const LIGHT_GUIDE_RADIUS = 3;
 export const LIGHT_GUIDE_HALF_LENGTH = 4;
-/** 平面の光源（正方形のパネル）の一辺の半分（モデル半径の倍数）。 */
+/** 平面の光源のパネルの幅・高さの半分の既定（モデル半径の倍数。ZebraSettings の planeWidth・planeHeight で変えられる）。 */
 export const LIGHT_PLANE_HALF_SIZE = 4;
 
 /** 曲率の種類。mean = 平均曲率 (k1+k2)/2、gauss = ガウス曲率 k1·k2、k1・k2 = 最大・最小主曲率、absmax = max(|k1|,|k2|)。 */
@@ -278,7 +315,9 @@ uniform vec3 uRight;
 uniform vec3 uCenter;
 uniform float uRadius;
 uniform vec3 uPlanePos;   // 平面の光源（パネルの中心）の、モデルの中心からの位置（ワールド）
-uniform float uSoft;      // 境界のぼかし（0 = くっきり。0〜1 は明るい帯と暗い帯の狭い方の幅に対する、移り変わりの幅の割合）
+uniform float uTubeHalf;  // 円筒の光源の軸に沿った長さの半分（ワールド。筒はモデルの中心から ±uTubeHalf）
+uniform vec2 uPlaneHalf;  // 平面の光源のパネルの幅（照明の右）・高さ（照明の上）の半分（ワールド）
+uniform float uSoft;     // 境界のぼかし（0 = くっきり。0〜1 は明るい帯と暗い帯の狭い方の幅に対する、移り変わりの幅の割合）
 uniform int uEdgeMode;    // 1 = 縞の代わりに白と黒の境界線（カラーマップに境界線を重ねるとき）
 uniform float uLineWidth; // 境界線の太さ（デバイスのピクセル）
 
@@ -340,9 +379,9 @@ float tubeAt(vec3 q, vec3 axis, vec3 e1, vec3 floorDir) {
   return stripe(ang / 6.28318531 * uStripes + 0.5 * (1.0 - uWidth));
 }
 
-// モデルを囲む筒（軸 axis、モデルの中心を通る、半径 3R）の内側に、軸に沿った蛍光灯が周りに uStripes 本並ぶ。
-// 反射の光線が筒に当たる位置の角度で明るさを決める（筒の中からの光線は必ず筒に当たる）。floorDir が 0 でなければ、
-// その向きから ±30 度の範囲（床）には蛍光灯を置かない。
+// モデルを囲む筒（軸 axis、モデルの中心を通る、半径 3R、長さ ±uTubeHalf）の内側に、軸に沿った蛍光灯が周りに uStripes 本並ぶ。
+// 反射の光線が筒に当たる位置の角度で明るさを決める（筒の中からの光線は、筒の長さの中なら必ず当たる。長さの外へ抜ける光線は暗い）。
+// floorDir が 0 でなければ、その向きから ±30 度の範囲（床）には蛍光灯を置かない。
 float tunnel(vec3 p, vec3 r, vec3 axis, vec3 e1, vec3 floorDir) {
   vec3 pp = p - dot(p, axis) * axis;
   vec3 rp = r - dot(r, axis) * axis;
@@ -352,6 +391,7 @@ float tunnel(vec3 p, vec3 r, vec3 axis, vec3 e1, vec3 floorDir) {
   float b = dot(pp, rp);
   float c = dot(pp, pp) - R * R;
   float t = (-b + sqrt(max(b * b - a * c, 0.0))) / a;
+  if (abs(dot(p, axis) + t * dot(r, axis)) > uTubeHalf) return 0.0;
   return tubeAt(pp + t * rp, axis, e1, floorDir);
 }
 
@@ -369,15 +409,15 @@ vec3 tubeRef(vec3 axis) {
   return normalize(ref - dot(ref, axis) * axis);
 }
 
-// 平面のパネル（中心からの位置 q）の明るさ。一辺 2 × ${LIGHT_PLANE_HALF_SIZE.toFixed(1)}R の正方形の外は暗い。
-// 水平なら上下の位置、垂直なら左右の位置で縞を決め、パネルを uStripes 等分した区画の真ん中に蛍光灯を 1 本ずつ置く
+// 平面のパネル（中心からの位置 q）の明るさ。幅 2 × uPlaneHalf.x（右）・高さ 2 × uPlaneHalf.y（上）の長方形の外は暗い。
+// 水平なら上下の位置、垂直なら左右の位置で縞を決め、パネルをその向きに uStripes 等分した区画の真ん中に蛍光灯を 1 本ずつ置く
 // （i 本目の中心は −h + (i + 0.5) × 2h / uStripes。surfaceShading.ts の planeAnchorShift と同じ並び）。
 float panelAt(vec3 q) {
-  float h = ${LIGHT_PLANE_HALF_SIZE.toFixed(1)} * uRadius;
   float a = dot(q, uRight);
   float b = dot(q, uUp);
-  if (abs(a) > h || abs(b) > h) return 0.0;
+  if (abs(a) > uPlaneHalf.x || abs(b) > uPlaneHalf.y) return 0.0;
   float c = uVertical == 1 ? a : b;
+  float h = uVertical == 1 ? uPlaneHalf.x : uPlaneHalf.y;
   return stripe((c + h) / (2.0 * h) * uStripes - 0.5 + 0.5 * uWidth);
 }
 
@@ -516,6 +556,8 @@ export function createSurfaceMaterial(): THREE.ShaderMaterial {
       uCenter: { value: new THREE.Vector3() },
       uRadius: { value: 1 },
       uPlanePos: { value: new THREE.Vector3(0, -3, 0) },
+      uTubeHalf: { value: LIGHT_GUIDE_HALF_LENGTH },
+      uPlaneHalf: { value: new THREE.Vector2(LIGHT_PLANE_HALF_SIZE, LIGHT_PLANE_HALF_SIZE) },
       uScheme: { value: 0 },
       uMin: { value: -1 },
       uMax: { value: 1 },
@@ -570,6 +612,9 @@ export function updateSurfaceUniforms(
   (u.uUp.value as THREE.Vector3).set(0, upY, upZ).applyQuaternion(_rot);
   (u.uFront.value as THREE.Vector3).set(0, frontY, frontZ).applyQuaternion(_rot);
   (u.uRight.value as THREE.Vector3).set(1, 0, 0).applyQuaternion(_rot);
+  const sizes = zebraLightHalfSizes(zebra, u.uRadius.value as number);
+  u.uTubeHalf.value = sizes.tube;
+  (u.uPlaneHalf.value as THREE.Vector2).set(sizes.planeW, sizes.planeH);
   // 合わせる点（パネルの中心か、いちばん下の蛍光灯の中央）= 基準点 + X・Y・Z の距離（軸は回転と同じ）。パネルの中心は
   // そこから回した後の上へ planeAnchorShift だけずらす（回転はその点の周りになる）。シェーダーにはモデルの中心からの位置で渡す。
   (u.uPlanePos.value as THREE.Vector3)
@@ -588,10 +633,11 @@ function planeAnchorPoint(zebra: ZebraSettings, base: THREE.Quaternion): THREE.V
 /**
  * 位置を合わせる点から、パネルの中心までの（回した後の）上向きの距離。中心なら 0。いちばん下の蛍光灯なら、水平は
  * h − h / 本数（パネルを本数で等分した最下段の区画の真ん中。シェーダーの panelAt と同じ並び）、垂直は h（蛍光灯の下端）。
+ * h はパネルの高さの半分。
  */
 export function planeAnchorShift(zebra: ZebraSettings, radius: number): number {
   if (zebra.planeAnchor !== 'bottom') return 0;
-  const h = LIGHT_PLANE_HALF_SIZE * radius;
+  const h = zebraLightHalfSizes(zebra, radius).planeH;
   if (zebra.orientation === 'vertical') return h;
   return h - h / Math.max(1, Math.min(MAX_ZEBRA_STRIPES, zebra.stripes));
 }
@@ -727,6 +773,8 @@ export class ZebraBaseLines {
         uCenter: su.uCenter,
         uRadius: su.uRadius,
         uPlanePos: su.uPlanePos,
+        uTubeHalf: su.uTubeHalf,
+        uPlaneHalf: su.uPlaneHalf,
         uReflEye: su.uReflEye,
         uLineWidth: su.uLineWidth,
         uLineColor: { value: new THREE.Color(DEFAULT_ZEBRA.baseLineColor) }
@@ -856,7 +904,8 @@ const GUIDE_AXIS_COLOR = 0xff9f1c;
 const _basis = new THREE.Matrix4();
 
 /**
- * ゼブラの照明の形を 3D 空間に描く（ドームは半径 3R の球、円筒は半径 3R・長さ ±4R の筒、平面は一辺 8R の正方形のパネル）。
+ * ゼブラの照明の形を 3D 空間に描く（ドームは半径 3R の球、円筒は半径 3R・設定の長さ〔既定 8R〕の筒、平面は設定の幅×高さ
+ * 〔既定 8R × 8R〕の長方形のパネル）。
  * 明るい縞（蛍光灯）は解析表示の材質と同じ uniform を使って同じ式で描くので、本数・幅・回転・位置・向きの変更がそのまま映る。
  * 照明の軸（ドームは縞の極、円筒は筒の軸、平面はパネルからモデルへ向かう法線）を矢印で示す。選択・当たり判定の対象にはしない。
  */
@@ -892,6 +941,8 @@ export class ZebraLightGuide {
         uCenter: su.uCenter,
         uRadius: su.uRadius,
         uPlanePos: su.uPlanePos,
+        uTubeHalf: su.uTubeHalf,
+        uPlaneHalf: su.uPlaneHalf,
         uLitColor: { value: new THREE.Color('#ffe9a8') },
         uDarkColor: { value: new THREE.Color('#3a4252') }
       }
@@ -926,6 +977,7 @@ export class ZebraLightGuide {
     const right = u.uRight.value as THREE.Vector3;
     const axis = lightAxis(zebra, up, front, right);
     const R = LIGHT_GUIDE_RADIUS * radius;
+    const sizes = zebraLightHalfSizes(zebra, radius);
     this.dome.visible = zebra.light === 'dome';
     this.tube.visible = zebra.light === 'cylinder';
     this.panel.visible = zebra.light === 'plane';
@@ -933,10 +985,9 @@ export class ZebraLightGuide {
     this.baseLine.visible = zebra.light === 'plane';
     if (zebra.light === 'plane') {
       // パネルの面の右・上を照明の右・上、法線を手前にする（右 × 上 = 手前なので右手系のまま）。
-      const h = LIGHT_PLANE_HALF_SIZE * radius;
       this.panel.position.copy(center).add(u.uPlanePos.value as THREE.Vector3);
       this.panel.quaternion.setFromRotationMatrix(_basis.makeBasis(right, up, front));
-      this.panel.scale.set(h, h, 1);
+      this.panel.scale.set(sizes.planeW, sizes.planeH, 1);
       // 矢印はパネルの中心からモデルの側（−手前）へ、パネルとモデルの中心の距離ほど伸ばす。
       const dir = front.clone().negate();
       const len = Math.max(Math.abs((u.uPlanePos.value as THREE.Vector3).dot(front)), radius);
@@ -961,10 +1012,10 @@ export class ZebraLightGuide {
     } else {
       this.tube.position.copy(center);
       this.tube.quaternion.setFromUnitVectors(Y_AXIS, axis);
-      this.tube.scale.set(R, LIGHT_GUIDE_HALF_LENGTH * radius, R);
+      this.tube.scale.set(R, sizes.tube, R);
     }
     // 軸の矢印は形を貫いて少し外まで伸ばす。
-    const half = (zebra.light === 'dome' ? LIGHT_GUIDE_RADIUS : LIGHT_GUIDE_HALF_LENGTH) * radius * 1.15;
+    const half = (zebra.light === 'dome' ? R : sizes.tube) * 1.15;
     this.arrow.position.copy(center).addScaledVector(axis, -half);
     this.arrow.setDirection(axis);
     this.arrow.setLength(2 * half, 0.12 * half, 0.05 * half);
