@@ -2165,7 +2165,7 @@ switch the face display (press again for the normal display). Drawing is done by
   stripes stay stuck to the surface when you rotate the view (shading and the gloss highlight still follow the current view; `frozenQ` of
   `updateSurfaceUniforms`, `uReflEye` in the shader). Turning it off goes back to the current view.
   When a split pane shows ② ③ ④, "Overlay ① borders" appears. It draws that pane, clears the depth, draws only the depth of ①'s surface and then draws
-  the borders between ①'s white and black stripes at the same depth ("Line color", red by default; "Line width (px)" in CSS pixels, 0.5–10, default 2,
+  the borders between ①'s white and black stripes at the same depth ("Line color", red by default; "Line width (px)" in CSS pixels, 0.5–10, default 0.5,
   shared with the borders overlaid on color maps; `ZebraBaseLines`, with `ZEBRA_EDGES` defined in the
   shader to draw borders instead of bands). The lines of ①'s visible surface appear whether ① is behind or in front of ② ③ ④, so the offset between
   the lines and the stripes shows how the surfaces differ.

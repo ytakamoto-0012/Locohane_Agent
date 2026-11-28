@@ -80,7 +80,7 @@ export const MAX_LINE_WIDTH = 10;
 
 /** 境界線の太さを範囲に丸める（数でなければ既定値）。 */
 export function clampLineWidth(px: number): number {
-  return Number.isFinite(px) ? Math.max(MIN_LINE_WIDTH, Math.min(MAX_LINE_WIDTH, px)) : 2;
+  return Number.isFinite(px) ? Math.max(MIN_LINE_WIDTH, Math.min(MAX_LINE_WIDTH, px)) : DEFAULT_ZEBRA.lineWidth;
 }
 
 export const DEFAULT_ZEBRA: ZebraSettings = {
@@ -102,7 +102,7 @@ export const DEFAULT_ZEBRA: ZebraSettings = {
   frozen: false,
   baseLines: false,
   baseLineColor: '#ff2d55',
-  lineWidth: 2
+  lineWidth: 0.5
 };
 
 /**
