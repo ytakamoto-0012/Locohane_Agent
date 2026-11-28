@@ -153,18 +153,23 @@ interface ProbePoint {
   w: THREE.Vector3;
 }
 
-/**
- * 値の吹き出し。指すのは model の点。extra は同じ吹き出しに値を並べるほかのモデルの同じ場所の点（1 画面に重ねて
- * いるときのリンク）。
- */
-interface ValueProbe extends ProbePoint {
-  /** 一緒に足した吹き出しの番号（分けた画面でリンクして足すと、同じ場所のほかの画面の吹き出しと同じ番号）。 */
-  group: number;
-  extra: ProbePoint[];
+/** 吹き出し 1 つの HTML（画面ごと、または 1 画面に重ねたときの 1 つ）。 */
+interface ProbeView {
   el: HTMLDivElement;
   line: SVGLineElement;
   dot: SVGCircleElement;
   text: string;
+}
+
+/**
+ * 値の吹き出し（クリック 1 回ぶん）。points[0] がクリックした点。linked（全モデルの値）なら同じ場所のほかのモデルの点も
+ * 持つ。どう出すかは描くたびに今の画面の分け方で決める（1 画面に重ねているときは見えているモデルの値を 1 つの吹き出しに
+ * 並べ、分けているときは点を持つモデルを映す画面ごとにそのモデルの値の吹き出しを出す）。views はその吹き出しの HTML。
+ */
+interface ValueProbe {
+  points: ProbePoint[];
+  linked: boolean;
+  views: Map<string, ProbeView>;
 }
 
 // 値の吹き出しの、指す点から文字の左下までのずれ（ピクセル）と、重なるときに上へずらす回数。
@@ -410,7 +415,6 @@ export class CadScene {
   private valuePicking = false;
   private valueProbes: ValueProbe[] = [];
   private valueLinked = false;
-  private valueGroupSeq = 0;
   private valueFormat: (model: number, value: number, marked: boolean) => string = (_m, v) => fmtLabel(v);
   private readonly valueLayer: HTMLDivElement;
   private readonly valueSvg: SVGSVGElement;
@@ -1059,39 +1063,52 @@ export class CadScene {
    */
   setValueFormat(format: (model: number, value: number, marked: boolean) => string): void {
     this.valueFormat = format;
-    for (const p of this.valueProbes) p.text = '';
+    for (const p of this.valueProbes) for (const v of p.views.values()) v.text = '';
     this.requestRender();
   }
 
   /** 値の吹き出しをすべて消す。 */
   clearValueLabels(): void {
     if (!this.valueProbes.length) return;
-    for (const p of this.valueProbes) this.removeProbeElements(p);
+    for (const p of this.valueProbes) this.removeProbeViews(p);
     this.valueProbes = [];
     this.callbacks.onValueLabelsChange?.(0);
     this.requestRender();
   }
 
-  private removeProbeElements(p: ValueProbe): void {
-    p.el.remove();
-    p.line.remove();
-    p.dot.remove();
+  /** 吹き出しの HTML を消す（keep に入っている分は残す）。 */
+  private removeProbeViews(p: ValueProbe, keep?: Set<string>): void {
+    for (const [key, v] of p.views) {
+      if (keep?.has(key)) continue;
+      v.el.remove();
+      v.line.remove();
+      v.dot.remove();
+      p.views.delete(key);
+    }
+  }
+
+  private removeValueProbe(p: ValueProbe): void {
+    this.removeProbeViews(p);
+    this.valueProbes = this.valueProbes.filter((x) => x !== p);
+    this.callbacks.onValueLabelsChange?.(this.valueProbes.length);
+    this.requestRender();
   }
 
   /**
-   * クリックしたモデルだけでなく、ほかのモデルの同じ場所の値も出すか。画面を分けているときはほかの画面にもそれぞれ
-   * 吹き出しを出し、1 画面に重ねているときは 1 つの吹き出しに見えているモデルの値を並べる。
-   * 同じ場所 = 同じ視線（どの画面もカメラは同じ）の上で、クリックした点（① の座標）にいちばん近い面の上の点。
+   * クリックしたモデルだけでなく、ほかのモデルの同じ場所の値も出すか（全モデルの値）。
+   * 同じ場所 = 同じ視線（どの画面もカメラは同じ）の上で、クリックした点（① の座標）にいちばん近いそのモデルの面の上の点。
    */
   setValueLinked(on: boolean): void {
     this.valueLinked = on;
   }
 
-  /** 今のモデル（withPick）の当たった三角形の上の点を、吹き出しの覚え方（頂点と重心座標）にする。値が無ければ null。 */
-  private probeHitOf(h: THREE.Intersection | null | undefined): { a: number; b: number; c: number; w: THREE.Vector3 } | null {
-    const values = this.surfaceDisplay.mode === 'scalar' ? this.scalarValues : null;
+  /**
+   * 今のモデル（withPick）の当たった三角形の上の点を、吹き出しの覚え方（頂点と重心座標）にする。needValue なら、今その点に
+   * 値が無ければ null。
+   */
+  private probeHitOf(h: THREE.Intersection | null | undefined, needValue = true): Omit<ProbePoint, 'model'> | null {
     const p = this.meshPositions;
-    if (!h?.face || !values || !p || values.length * 3 !== p.length) return null;
+    if (!h?.face || !p) return null;
     const { a, b, c } = h.face;
     const w = new THREE.Vector3();
     const tri = new THREE.Triangle(
@@ -1100,17 +1117,23 @@ export class CadScene {
       new THREE.Vector3().fromArray(p, c * 3)
     );
     if (!tri.getBarycoord(h.point, w)) w.set(1, 0, 0);
+    if (!needValue) return { a, b, c, w };
+    const values = this.surfaceDisplay.mode === 'scalar' ? this.scalarValues : null;
+    if (!values || values.length * 3 !== p.length) return null;
     const v = w.x * values[a] + w.y * values[b] + w.z * values[c];
     return Number.isFinite(v) ? { a, b, c, w } : null;
   }
 
-  /** モデル m の、正規化座標 ndc の視線の上で、点 at（① の座標）にいちばん近い面の上の点（値が無ければ null）。 */
-  private probeHitNear(m: number, ndc: THREE.Vector2, at: THREE.Vector3): { a: number; b: number; c: number; w: THREE.Vector3 } | null {
+  /**
+   * モデル m の、正規化座標 ndc の視線の上で、点 at（① の座標）にいちばん近い面の上の点。今は値を映していない・見せていない
+   * モデルでも求める（後で表示を変えたときに出せるように）。
+   */
+  private probeHitNear(m: number, ndc: THREE.Vector2, at: THREE.Vector3): Omit<ProbePoint, 'model'> | null {
     const l = m > 0 ? this.comparisons[m - 1] : null;
     if (m > 0 && !l) return null;
     const local = l ? at.clone().applyMatrix4(new THREE.Matrix4().copy(l.transform).invert()) : at.clone();
     return this.withPick(m, () => {
-      if (!this.mesh || !this.visibility.face) return null;
+      if (!this.mesh) return null;
       this.raycaster.setFromCamera(ndc, this.camera);
       let best: THREE.Intersection | null = null;
       let bestD = Infinity;
@@ -1122,12 +1145,14 @@ export class CadScene {
           best = h;
         }
       }
-      return this.probeHitOf(best);
+      return this.probeHitOf(best, false);
     });
   }
 
-  /** 吹き出しを 1 つ作って並べる（group は一緒に足した吹き出しの番号。クリックで同じ group をまとめて消す）。 */
-  private pushValueProbe(model: number, hit: { a: number; b: number; c: number; w: THREE.Vector3 }, group: number, extra: ProbePoint[] = []): void {
+  /** 吹き出しの key の HTML（無ければ作る）。クリックでその吹き出し（同じクリックで足したものすべて）を消す。 */
+  private probeView(p: ValueProbe, key: string): ProbeView {
+    const cur = p.views.get(key);
+    if (cur) return cur;
     const el = document.createElement('div');
     el.className = 'cad-viewer-value-label';
     const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
@@ -1135,25 +1160,22 @@ export class CadScene {
     const dot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
     dot.setAttribute('class', 'cad-viewer-value-dot');
     dot.setAttribute('r', '3');
-    const probe: ValueProbe = { model, ...hit, group, extra, el, line, dot, text: '' };
-    // 吹き出しのクリックでその吹き出し（リンクして足したものは同じ場所の吹き出しすべて）を消す（下の形の選択・回転にはしない）。
+    // 下の形の選択・回転にはしない。
     el.addEventListener('pointerdown', (e) => e.stopPropagation());
     el.addEventListener('click', (e) => {
       e.stopPropagation();
-      const gone = this.valueProbes.filter((x) => x.group === probe.group);
-      for (const x of gone) this.removeProbeElements(x);
-      this.valueProbes = this.valueProbes.filter((x) => x.group !== probe.group);
-      this.callbacks.onValueLabelsChange?.(this.valueProbes.length);
-      this.requestRender();
+      this.removeValueProbe(p);
     });
     this.valueSvg.append(line, dot);
     this.valueLayer.appendChild(el);
-    this.valueProbes.push(probe);
+    const view = { el, line, dot, text: '' };
+    p.views.set(key, view);
+    return view;
   }
 
   /**
-   * その位置の、値の付いた面の上の点を吹き出しにする（若い番号のモデルを優先）。リンク（setValueLinked）していて画面を
-   * 分けているときは、ほかの画面のモデルにも同じ場所の吹き出しを足す。足せたら true。
+   * その位置の、値の付いた面の上の点を吹き出しにする（若い番号のモデルを優先）。全モデルの値（setValueLinked）なら、
+   * 読み込んだほかのすべてのモデルの同じ場所の点も覚える。足せたら true。
    */
   private addValueProbeAt(clientX: number, clientY: number): boolean {
     for (const k of this.pickModels(clientX, clientY)) {
@@ -1163,27 +1185,17 @@ export class CadScene {
         return hit && this.lastMeshHit ? { hit, at: this.lastMeshHit.point.clone() } : null;
       });
       if (!found) continue;
-      const group = ++this.valueGroupSeq;
-      const at = this.toBase(k, found.at);
+      const points: ProbePoint[] = [{ model: k, ...found.hit }];
       const ndc = this.valueLinked ? this.ndcAt(clientX, clientY, true) : null;
-      if (ndc && this.split === 'single') {
-        // 重ねているときは、見えているほかのモデルの同じ場所の値を同じ吹き出しに並べる。
-        const extra: ProbePoint[] = [];
-        for (const m of this.pickModels(clientX, clientY)) {
-          if (m === k) continue;
+      if (ndc) {
+        const at = this.toBase(k, found.at);
+        for (let m = 0; m <= this.comparisons.length; m++) {
+          if (m === k || (m > 0 && !this.comparisons[m - 1])) continue;
           const hit = this.probeHitNear(m, ndc, at);
-          if (hit) extra.push({ model: m, ...hit });
-        }
-        this.pushValueProbe(k, found.hit, group, extra);
-      } else {
-        this.pushValueProbe(k, found.hit, group);
-        // 分けているときは、ほかの画面のモデルにもそれぞれ吹き出しを出す。
-        const others = ndc ? [...new Set(this.paneModels)].filter((m) => m !== k && m >= 0) : [];
-        for (const m of others) {
-          const hit = this.probeHitNear(m, ndc!, at);
-          if (hit) this.pushValueProbe(m, hit, group);
+          if (hit) points.push({ model: m, ...hit });
         }
       }
+      this.valueProbes.push({ points, linked: this.valueLinked, views: new Map() });
       this.callbacks.onValueLabelsChange?.(this.valueProbes.length);
       this.requestRender();
       return true;
@@ -1202,21 +1214,8 @@ export class CadScene {
     });
   }
 
-  /**
-   * 吹き出しの今の文字と、指す点（① の座標）。どの値も無い（今その色を映していない）・指すモデルを隠しているときは null。
-   * ほかのモデルの値（extra）は、そのモデルを隠していれば並べない。
-   */
-  private probeState(p: ValueProbe): { text: string; at: THREE.Vector3 } | null {
-    // 分けた画面では、重ね表示を隠したモデルもその画面に映す（映す画面が無いことは probePane で見る）。
-    if (this.split === 'single' && !this.modelShown(p.model)) return null;
-    const marked = p.extra.length > 0;
-    const lines: string[] = [];
-    for (const q of [p, ...p.extra].sort((x, y) => x.model - y.model)) {
-      if (q !== p && !this.modelShown(q.model)) continue;
-      const v = this.pointValue(q);
-      if (v !== null) lines.push(this.valueFormat(q.model, v, marked));
-    }
-    if (!lines.length) return null;
+  /** 点の今の位置（① の座標）。 */
+  private probePointAt(p: ProbePoint): THREE.Vector3 | null {
     const at = this.withModel(p.model, () => {
       const pos = this.meshPositions;
       if (!pos) return null;
@@ -1225,49 +1224,67 @@ export class CadScene {
         .addScaledVector(new THREE.Vector3().fromArray(pos, p.b * 3), p.w.y)
         .addScaledVector(new THREE.Vector3().fromArray(pos, p.c * 3), p.w.z);
     });
-    return at ? { text: lines.join('\n'), at: this.toBase(p.model, at) } : null;
+    return at ? this.toBase(p.model, at) : null;
   }
 
-  /** 吹き出しを重ねる画面（分けていなければ全体、分けていればそのモデルを映す最初の画面。無ければ null）。 */
-  private probePane(model: number): PaneRect | null {
+  /**
+   * 今の画面の分け方で出す吹き出し（key は HTML を使い回す名前、pane は重ねる画面、at は指す点、text は文字）。
+   * 1 画面に重ねているときは、見えているモデルの値を 1 つの吹き出しに並べ（全モデルの値でなければ値は 1 つ）、クリックした
+   * 点を指す（そのモデルを隠していれば、値のある若い番号のモデルの点）。分けているときは、点を持つモデルを映す画面ごとに
+   * そのモデルの値を出す。今の値が無いものは出さない。
+   */
+  private probeEntries(): { probe: ValueProbe; key: string; pane: PaneRect; at: THREE.Vector3; text: string }[] {
     const rects = this.paneRects();
-    if (this.split === 'single') return rects[0];
-    const i = this.paneModels.indexOf(model);
-    return i >= 0 ? rects[i] : null;
+    const out: { probe: ValueProbe; key: string; pane: PaneRect; at: THREE.Vector3; text: string }[] = [];
+    for (const p of this.valueProbes) {
+      if (this.split === 'single') {
+        const shown = p.points
+          .filter((q) => this.modelShown(q.model))
+          .map((q) => ({ q, v: this.pointValue(q) }))
+          .filter((x): x is { q: ProbePoint; v: number } => x.v !== null)
+          .sort((x, y) => x.q.model - y.q.model);
+        if (!shown.length) continue;
+        const anchor = shown.some((x) => x.q === p.points[0]) ? p.points[0] : shown[0].q;
+        const at = this.probePointAt(anchor);
+        const text = shown.map((x) => this.valueFormat(x.q.model, x.v, p.linked)).join('\n');
+        if (at) out.push({ probe: p, key: 'single', pane: rects[0], at, text });
+        continue;
+      }
+      rects.forEach((r, i) => {
+        const q = p.points.find((x) => x.model === this.paneModels[i]);
+        const v = q ? this.pointValue(q) : null;
+        const at = q && v !== null ? this.probePointAt(q) : null;
+        if (q && v !== null && at) out.push({ probe: p, key: `pane${i}`, pane: r, at, text: this.valueFormat(q.model, v, false) });
+      });
+    }
+    return out;
   }
 
   /**
    * 吹き出しの画面上の位置（CSS ピクセル、3D 表示の左上から）。ax, ay は指す点、x, y は文字の左下。
-   * 先に置いた吹き出しに重なるときは上へずらす。
+   * 先に置いた吹き出しに重なるときは上へずらす。今は出さない吹き出しの HTML は消す。
    */
-  private valueLayout(): { probe: ValueProbe; text: string; ax: number; ay: number; x: number; y: number }[] {
+  private valueLayout(): { view: ProbeView; text: string; ax: number; ay: number; x: number; y: number }[] {
     const placed: Rect[] = [];
-    const out: { probe: ValueProbe; text: string; ax: number; ay: number; x: number; y: number }[] = [];
+    const out: { view: ProbeView; text: string; ax: number; ay: number; x: number; y: number }[] = [];
+    const used = new Map<ValueProbe, Set<string>>();
     const v = new THREE.Vector3();
-    for (const p of this.valueProbes) {
-      const st = this.probeState(p);
-      const pane = st ? this.probePane(p.model) : null;
-      if (!st || !pane) {
-        p.el.style.display = 'none';
-        p.line.style.display = 'none';
-        p.dot.style.display = 'none';
-        continue;
+    for (const e of this.probeEntries()) {
+      const view = this.probeView(e.probe, e.key);
+      const keys = used.get(e.probe) ?? new Set<string>();
+      keys.add(e.key);
+      used.set(e.probe, keys);
+      if (e.text !== view.text) {
+        view.text = e.text;
+        view.el.textContent = e.text;
+        view.el.title = e.text;
       }
-      const text = st.text;
-      if (text !== p.text) {
-        p.text = text;
-        p.el.textContent = text;
-        p.el.title = text;
-      }
-      p.el.style.display = '';
-      p.line.style.display = '';
-      p.dot.style.display = '';
-      v.copy(st.at).project(this.camera);
-      const ax = pane.x + ((v.x + 1) / 2) * pane.w;
-      const ay = pane.y + ((1 - v.y) / 2) * pane.h;
-      const w = p.el.offsetWidth;
-      const h = p.el.offsetHeight;
-      let x = ax + VALUE_LEADER_PIXELS;
+      v.copy(e.at).project(this.camera);
+      const ax = e.pane.x + ((v.x + 1) / 2) * e.pane.w;
+      const ay = e.pane.y + ((1 - v.y) / 2) * e.pane.h;
+      const w = view.el.offsetWidth;
+      const h = view.el.offsetHeight;
+      const x = ax + VALUE_LEADER_PIXELS;
       let y = ay - VALUE_LEADER_PIXELS;
       for (let t = 0; t < VALUE_LAYOUT_TRIES; t++) {
         const r = { x0: x, y0: y - h, x1: x + w, y1: y };
@@ -1275,25 +1292,26 @@ export class CadScene {
         y -= h + 2;
       }
       placed.push({ x0: x, y0: y - h, x1: x + w, y1: y });
-      out.push({ probe: p, text, ax, ay, x, y });
+      out.push({ view, text: e.text, ax, ay, x, y });
     }
+    for (const p of this.valueProbes) this.removeProbeViews(p, used.get(p) ?? new Set());
     return out;
   }
 
-  /** 値の吹き出しを、今の画面上の位置へ動かし、今の値に書き直す（描くたびに呼ぶ）。 */
+  /** 値の吹き出しを、今の画面上の位置へ動かし、今の値・画面の分け方に合わせて書き直す（描くたびに呼ぶ）。 */
   private placeValueLabels(): void {
     this.valueLayer.style.display = this.valueProbes.length ? '' : 'none';
     if (!this.valueProbes.length) return;
     this.valueSvg.setAttribute('width', String(this.container.clientWidth));
     this.valueSvg.setAttribute('height', String(this.container.clientHeight));
     for (const l of this.valueLayout()) {
-      l.probe.el.style.transform = `translate(${l.x}px, ${l.y}px) translate(0, -100%)`;
-      l.probe.line.setAttribute('x1', String(l.ax));
-      l.probe.line.setAttribute('y1', String(l.ay));
-      l.probe.line.setAttribute('x2', String(l.x));
-      l.probe.line.setAttribute('y2', String(l.y));
-      l.probe.dot.setAttribute('cx', String(l.ax));
-      l.probe.dot.setAttribute('cy', String(l.ay));
+      l.view.el.style.transform = `translate(${l.x}px, ${l.y}px) translate(0, -100%)`;
+      l.view.line.setAttribute('x1', String(l.ax));
+      l.view.line.setAttribute('y1', String(l.ay));
+      l.view.line.setAttribute('x2', String(l.x));
+      l.view.line.setAttribute('y2', String(l.y));
+      l.view.dot.setAttribute('cx', String(l.ax));
+      l.view.dot.setAttribute('cy', String(l.ay));
     }
   }
 

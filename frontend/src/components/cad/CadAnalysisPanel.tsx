@@ -320,26 +320,15 @@ export function AnalysisSettingsRow(p: SettingsProps) {
       </button>
       {p.units !== 'unknown' && <span className="cad-viewer-unit">{p.mode === 'curvature' ? `1/${p.units}` : p.units}</span>}
       <span className="cad-viewer-sep" />
-      <button
-        type="button"
-        className={`cad-viewer-chip${p.valuePins ? ' active' : ''}`}
-        aria-pressed={p.valuePins}
-        title={t('cad.valueLabel.pinTitle')}
-        onClick={() => p.onValuePins(!p.valuePins)}
-      >
+      <label className="cad-viewer-chip" title={t('cad.valueLabel.pinTitle')}>
+        <input type="checkbox" checked={p.valuePins} onChange={(e) => p.onValuePins(e.target.checked)} />
         {t('cad.valueLabel.pin')}
-      </button>
+      </label>
       {p.valueLinkable && (
-        <button
-          type="button"
-          className={`cad-viewer-chip${p.valueLinked ? ' active' : ''}`}
-          aria-pressed={p.valueLinked}
-          disabled={!p.valuePins}
-          title={t('cad.valueLabel.linkTitle')}
-          onClick={() => p.onValueLinked(!p.valueLinked)}
-        >
+        <label className="cad-viewer-chip" title={t('cad.valueLabel.linkTitle')}>
+          <input type="checkbox" checked={p.valueLinked} disabled={!p.valuePins} onChange={(e) => p.onValueLinked(e.target.checked)} />
           {t('cad.valueLabel.link')}
-        </button>
+        </label>
       )}
       <button type="button" className="cad-viewer-chip" disabled={!p.valueLabelCount} title={t('cad.valueLabel.clearTitle')} onClick={p.onClearValueLabels}>
         {t('cad.valueLabel.clear', { count: p.valueLabelCount })}
