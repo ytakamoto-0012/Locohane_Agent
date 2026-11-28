@@ -86,7 +86,7 @@ import {
   type RangeState
 } from './cad/CadAnalysisPanel';
 import { computePanelCheck, normalsFromInt16, type PanelCheckKind, type PanelCheckSettings, type PanelMeshInput } from './cad/panelInspection';
-import { autoRange, defaultZebra, curvatureValues, DEFAULT_OUT_OF_RANGE, type CurvatureKind, type SurfaceDisplay, type ZebraSettings } from './cad/surfaceShading';
+import { autoRange, defaultZebra, defaultZebraLightPlacement,curvatureValues, DEFAULT_OUT_OF_RANGE, type CurvatureKind, type SurfaceDisplay, type ZebraSettings } from './cad/surfaceShading';
 
 const KIND_LABEL: Record<CadKind, MessageKey> = {
   face: 'cad.kind.face',
@@ -2339,6 +2339,17 @@ function CadViewerPanel({
                       setBoxMode('off');
                     }
                   }}
+                  onResetLight={() => setZebra((z) => ({ ...z, ...defaultZebraLightPlacement(data.bbox, z.viewFixed) }))}
+                  lightAtDefault={(() => {
+                    const d = defaultZebraLightPlacement(data.bbox, zebra.viewFixed);
+                    return (
+                      zebra.rotXDeg === d.rotXDeg &&
+                      zebra.rotYDeg === d.rotYDeg &&
+                      zebra.rotZDeg === d.rotZDeg &&
+                      zebra.planeBase.every((v, i) => v === d.planeBase[i]) &&
+                      zebra.planeOffset.every((v, i) => v === d.planeOffset[i])
+                    );
+                  })()}
                   lightDrag={lightDragOn}
                   onLightDrag={(on) => {
                     setZebraLightDrag(on);

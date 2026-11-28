@@ -73,20 +73,35 @@ export const DEFAULT_ZEBRA: ZebraSettings = {
   rotYDeg: 0,
   rotZDeg: 0,
   planeBase: [0, 0, 0],
-  planeOffset: [0, 0, 300],
+  planeOffset: [0, -300, 0],
   planeAnchor: 'center',
-  viewFixed: true,
+  viewFixed: false,
   showLights: false,
   gloss: true,
   soft: false,
   softness: 0.6
 };
 
-/** モデルの大きさに合わせた既定のゼブラの設定（平面の光源は、原点から手前（視点に固定の Z）へモデル半径の 3 倍）。 */
+/**
+ * モデルの大きさに合わせた既定のゼブラの設定。照明はモデルに固定し、平面の光源は原点から手前（モデルに固定の手前 = −Y）へ
+ * モデル半径の 3 倍に置く。
+ */
 export function defaultZebra(bbox: { min: number[]; max: number[] }): ZebraSettings {
+  return { ...DEFAULT_ZEBRA, ...defaultZebraLightPlacement(bbox, DEFAULT_ZEBRA.viewFixed) };
+}
+
+/**
+ * 光源の置き方の既定値（回転なし・基準点は原点・平面の光源は基準点から手前へモデル半径の 3 倍）。手前は視点に固定なら Z、
+ * モデルに固定なら −Y。「光源をリセット」で戻す値。
+ */
+export function defaultZebraLightPlacement(
+  bbox: { min: number[]; max: number[] },
+  viewFixed: boolean
+): Pick<ZebraSettings, 'rotXDeg' | 'rotYDeg' | 'rotZDeg' | 'planeBase' | 'planeOffset'> {
   const d = Math.hypot(...bbox.max.map((v, i) => v - (bbox.min[i] ?? 0)));
   const r = Number.isFinite(d) && d > 0 ? d / 2 : 100;
-  return { ...DEFAULT_ZEBRA, planeOffset: [0, 0, Number((3 * r).toPrecision(2))] };
+  const dist = Number((3 * r).toPrecision(2));
+  return { rotXDeg: 0, rotYDeg: 0, rotZDeg: 0, planeBase: [0, 0, 0], planeOffset: viewFixed ? [0, 0, dist] : [0, -dist, 0] };
 }
 
 /** 照明の形の大きさ（モデル半径の倍数）。トンネル・筒の半径はシェーダーの tunnel と同じ 3、筒の長さは軸に沿って ±LIGHT_GUIDE_HALF_LENGTH。 */

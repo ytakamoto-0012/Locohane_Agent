@@ -19,7 +19,7 @@ import {
 import { fmtNum, fmtScalar } from './measure';
 import { NumberInput } from './NumberInput';
 import { PANEL_DIRECTIONS, STONING_SIDES, effectiveSpacing, type PanelCheckSettings } from './panelInspection';
-import { CURVATURE_KINDS, MAX_ZEBRA_STRIPES, legendGradient, type CurvatureKind, type OutOfRangeColors, type ScalarScheme, type ZebraLight, type ZebraOrientation, type ZebraSettings } from './surfaceShading';
+import { CURVATURE_KINDS, MAX_ZEBRA_STRIPES, legendGradient, type CurvatureKind, type OutOfRangeColors, type ScalarScheme, type ZebraLight, type ZebraOrientation, type ZebraPlaneAnchor, type ZebraSettings } from './surfaceShading';
 
 export type AnalysisMode = 'normal' | 'zebra' | 'curvature' | 'deviation' | 'gauge' | 'stoning';
 /** 外板の面ひずみの解析（3 点ゲージ・砥石。panelInspection.ts）か。 */
@@ -36,6 +36,8 @@ export function datumLabel(n: DatumName, t: Translate): string {
 const DATUM_MODES: DatumMode[] = ['priority', 'average'];
 const ZEBRA_LIGHTS: ZebraLight[] = ['dome', 'cylinder', 'plane'];
 const ZEBRA_ORIENTATIONS: ZebraOrientation[] = ['horizontal', 'vertical'];
+/** 平面の光源の、位置を合わせるパネルの点。 */
+const ZEBRA_ANCHORS: ZebraPlaneAnchor[] = ['center', 'bottom'];
 const ZEBRA_ROT_AXES: [string, 'rotXDeg' | 'rotYDeg' | 'rotZDeg'][] = [
   ['X', 'rotXDeg'],
   ['Y', 'rotYDeg'],
@@ -96,6 +98,9 @@ interface SettingsProps {
   /** 3D ビューの左ドラッグで光源の向き・位置を動かしている最中か。 */
   lightDrag: boolean;
   onLightDrag: (on: boolean) => void;
+  /** 光源の回転・基準点・位置を既定値に戻す。lightAtDefault なら既定値のまま（押せない）。 */
+  onResetLight: () => void;
+  lightAtDefault: boolean;
   curvatureKind: CurvatureKind;
   onCurvatureKind: (k: CurvatureKind) => void;
   range: RangeState;
@@ -211,6 +216,9 @@ export function AnalysisSettingsRow(p: SettingsProps) {
         >
           {t('cad.zebra.drag')}
         </button>
+        <button type="button" className="cad-viewer-chip" disabled={p.lightAtDefault} title={t('cad.zebra.resetLightTitle')} onClick={p.onResetLight}>
+          {t('cad.zebra.resetLight')}
+        </button>
         {ZEBRA_ROT_AXES.map(([axis, key]) => (
           <NumberField
             key={key}
@@ -244,15 +252,23 @@ export function AnalysisSettingsRow(p: SettingsProps) {
             >
               {t('cad.zebra.baseOrigin')}
             </button>
-            <button
-              type="button"
-              className={`cad-viewer-chip${z.planeAnchor === 'bottom' ? ' active' : ''}`}
-              aria-pressed={z.planeAnchor === 'bottom'}
-              title={t('cad.zebra.anchorTitle')}
-              onClick={() => p.onZebra({ ...z, planeAnchor: z.planeAnchor === 'bottom' ? 'center' : 'bottom' })}
-            >
-              {z.planeAnchor === 'bottom' ? t('cad.zebra.anchorBottom') : t('cad.zebra.anchorCenter')}
-            </button>
+            <span className="cad-viewer-row-label" title={t('cad.zebra.anchorTitle')}>
+              {t('cad.zebra.anchor')}
+            </span>
+            <span role="radiogroup" aria-label={t('cad.zebra.anchor')} title={t('cad.zebra.anchorTitle')} style={{ display: 'contents' }}>
+              {ZEBRA_ANCHORS.map((a) => (
+                <button
+                  key={a}
+                  type="button"
+                  role="radio"
+                  aria-checked={z.planeAnchor === a}
+                  className={`cad-viewer-chip${z.planeAnchor === a ? ' active' : ''}`}
+                  onClick={() => p.onZebra({ ...z, planeAnchor: a })}
+                >
+                  {t(a === 'bottom' ? 'cad.zebra.anchorBottom' : 'cad.zebra.anchorCenter')}
+                </button>
+              ))}
+            </span>
             {ZEBRA_OFFSET_AXES.map((axis, i) => (
               <NumberField
                 key={axis}
@@ -271,15 +287,23 @@ export function AnalysisSettingsRow(p: SettingsProps) {
           </>
         )}
         <span className="cad-viewer-sep" />
-        <button
-          type="button"
-          className={`cad-viewer-chip${z.viewFixed ? ' active' : ''}`}
-          aria-pressed={z.viewFixed}
-          title={t('cad.zebra.fixedTitle')}
-          onClick={() => p.onZebra({ ...z, viewFixed: !z.viewFixed })}
-        >
-          {z.viewFixed ? t('cad.zebra.fixedView') : t('cad.zebra.fixedModel')}
-        </button>
+        <span className="cad-viewer-row-label" title={t('cad.zebra.fixedTitle')}>
+          {t('cad.zebra.fixed')}
+        </span>
+        <span role="radiogroup" aria-label={t('cad.zebra.fixed')} title={t('cad.zebra.fixedTitle')} style={{ display: 'contents' }}>
+          {[false, true].map((view) => (
+            <button
+              key={String(view)}
+              type="button"
+              role="radio"
+              aria-checked={z.viewFixed === view}
+              className={`cad-viewer-chip${z.viewFixed === view ? ' active' : ''}`}
+              onClick={() => p.onZebra({ ...z, viewFixed: view })}
+            >
+              {t(view ? 'cad.zebra.fixedView' : 'cad.zebra.fixedModel')}
+            </button>
+          ))}
+        </span>
         <button
           type="button"
           className={`cad-viewer-chip${z.showLights ? ' active' : ''}`}

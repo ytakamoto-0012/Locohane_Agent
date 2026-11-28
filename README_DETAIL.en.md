@@ -2143,10 +2143,12 @@ switch the face display (press again for the normal display). Drawing is done by
   are screen right / up / toward you) or to the model (room lights with world +Z up and −Y in front; the rotation axes are world X / Y / Z). The plane panel's
   anchor is placed at the X / Y / Z distance (model units, same axes as rotation) from a base point. The base point is the origin by default; press "Base point"
   and click on a face, edge or vertex to move it there (the same operation as setting the rotation center; "Origin" puts it back, Esc stops).
-  The anchor switches between "panel center" (default) and "bottom tube" (the center of the lowest tube; the lower end of the tubes, i.e. the middle of
+  The anchor is chosen with two radio buttons, "Panel center" (default) and "Bottom tube" (the center of the lowest tube; the lower end of the tubes, i.e. the middle of
   the panel's bottom edge, when they run vertically), which makes it easy to place the lights by height above the floor. The tubes sit one in the
   middle of each of the equal sections the panel is split into (none is cut at the edges).
-  The default distance is 3 × the model radius toward you (view Z). The panel faces along the lights' front direction.
+  The default distance is 3 × the model radius toward you (−Y when fixed to the model, view Z when fixed to the view). The panel faces along the lights'
+  front direction. "Reset lights" puts the rotation, base point and distance back to these defaults (the light shape and stripe settings are kept).
+  The lights are fixed to the model by default.
   While "Drag to adjust" is on, a gizmo with the X / Y / Z axes of the rotation and position fields (red, green, blue) is shown at the center the lights
   turn about (the anchor for the plane, the model center for the dome and cylinder; it also turns "Show lights" on; Esc stops). Dragging a ring turns the
   lights about that axis (rotation X / Y / Z fields); for the plane light, dragging an arrow moves it along that axis (X / Y / Z from the base point fields).
