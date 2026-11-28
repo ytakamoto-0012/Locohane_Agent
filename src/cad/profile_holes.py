@@ -416,13 +416,14 @@ def classify_profile(points: np.ndarray) -> dict[str, Any]:
             out.update(inscribedDiameter=rnd(h, 4), center2=c, x2=x)
             return out
 
-    # どの形にも合わない: 外接長方形の大きさと、中心に置ける一番大きい円。
+    # どの形にも合わない: 外接長方形の大きさと、中心に置ける一番大きい円（L 字等で中心が形の外なら 0 = 置けない）。
     seg_a, seg_b = p, np.roll(p, -1, axis=0)
+    inscribed = 2 * float(_point_segment_distance(c, seg_a, seg_b).min()) if _inside(c, p) else 0.0
     return {
         "shape": "other",
         "width": rnd(w, 4),
         "height": rnd(h, 4),
-        "inscribedDiameter": rnd(2 * float(_point_segment_distance(c, seg_a, seg_b).min()), 4),
+        "inscribedDiameter": rnd(inscribed, 4),
         "center2": c,
         "x2": x,
     }
@@ -589,6 +590,17 @@ def _min_area_rect(p: np.ndarray) -> tuple[np.ndarray, np.ndarray, float, float]
     # 向きの符号をそろえる（最初の 0 でない成分を正）。
     d = d if (d[0] > 1e-12 or (abs(d[0]) <= 1e-12 and d[1] > 0)) else -d
     return c, d, w, h
+
+
+def _inside(c: np.ndarray, p: np.ndarray) -> bool:
+    """点 c が閉じた点列 p（(k,2)）の内側か（偶奇の規則）。"""
+    if len(p) < 3:
+        return False
+    a, b = p, np.roll(p, -1, axis=0)
+    crosses = (a[:, 1] > c[1]) != (b[:, 1] > c[1])
+    with np.errstate(divide="ignore", invalid="ignore"):
+        x = a[:, 0] + (c[1] - a[:, 1]) * (b[:, 0] - a[:, 0]) / (b[:, 1] - a[:, 1])
+    return bool(np.count_nonzero(crosses & (c[0] < x)) % 2)
 
 
 def _point_segment_distance(c: np.ndarray, a: np.ndarray, b: np.ndarray) -> np.ndarray:

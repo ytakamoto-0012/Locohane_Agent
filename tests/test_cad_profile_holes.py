@@ -82,6 +82,9 @@ def test_classify_circle_from_a_fine_polygon_and_other_shapes() -> None:
     assert classify_profile(p)["shape"] == "other"
     # 三角形も対象外。
     assert classify_profile(np.array([[0, 0], [10, 0], [5, 8]], float))["shape"] == "other"
+    # L 字は外接長方形の中心が形の外にあるので、中心に丸ピンは置けない（内接の径 0）。
+    got = classify_profile(np.array([[0, 0], [20, 0], [20, 5], [5, 5], [5, 20], [0, 20]], float))
+    assert got["shape"] == "other" and got["inscribedDiameter"] == 0
 
 
 def test_profile_sdf_is_negative_inside_and_matches_the_sides() -> None:
