@@ -420,7 +420,8 @@ function CompareSection({ c }: { c: CompareModels }) {
       )}
       {c.others.some((o, i) => usable[i] && o.visible) && (
         <label className="cad-sidebar-row" title={t('cad.side.compareEdgesTitle')}>
-          <input type="checkbox" checked={c.edges} onChange={(e) => c.onEdges(e.target.checked)} />
+          {/* 「非表示」のチェック（初めは外れていて、② ③ ④ のエッジも描く）。 */}
+          <input type="checkbox" checked={!c.edges} onChange={(e) => c.onEdges(!e.target.checked)} />
           {t('cad.side.compareEdges')}
         </label>
       )}
