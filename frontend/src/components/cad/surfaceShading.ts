@@ -102,6 +102,15 @@ export const CURVATURE_KINDS: CurvatureKind[] = ['mean', 'gauss', 'k1', 'k2', 'a
 /** スカラーの色の付け方。rainbow = 範囲を青 → 赤、deviation = ±公差を緑、外側を黄 → 赤（正）・水色 → 青（負）。 */
 export type ScalarScheme = 'rainbow' | 'deviation';
 
+/** 範囲（最小・最大）の外の値の色（CSS の色）。 */
+export interface OutOfRangeColors {
+  over: string;
+  under: string;
+}
+
+/** 範囲外の色の既定値（最大を超える = 明るいマゼンタ、最小を下回る = かなり暗い青）。 */
+export const DEFAULT_OUT_OF_RANGE: OutOfRangeColors = { over: '#ff33ff', under: '#000040' };
+
 export interface ScalarDisplay {
   values: Float32Array;
   min: number;
@@ -109,6 +118,8 @@ export interface ScalarDisplay {
   /** deviation のときの公差（±）。 */
   tolerance: number;
   scheme: ScalarScheme;
+  /** 範囲外の値をこの色で塗る（null・省略なら範囲の端の色のまま）。 */
+  outOfRange?: OutOfRangeColors | null;
 }
 
 export type SurfaceDisplay = { mode: 'normal' } | { mode: 'zebra'; zebra: ZebraSettings } | { mode: 'scalar'; scalar: ScalarDisplay };
@@ -314,6 +325,9 @@ uniform int uScheme;      // 0 = 虹色, 1 = 偏差
 uniform float uMin;
 uniform float uMax;
 uniform float uTol;
+uniform int uOutOn;       // 1 = 範囲外の値を uOver / uUnder で塗る
+uniform vec3 uOver;
+uniform vec3 uUnder;
 uniform vec3 uHover;
 uniform vec3 uSelected;
 uniform float uGloss;     // 1 = 艶あり
@@ -373,6 +387,10 @@ void main() {
     float v = vScalar;
     if (v != v) {
       col = vec3(0.55);
+    } else if (uOutOn == 1 && v > uMax) {
+      col = uOver;
+    } else if (uOutOn == 1 && v < uMin) {
+      col = uUnder;
     } else if (uScheme == 1) {
       if (abs(v) <= uTol) col = vec3(0.2, 0.74, 0.32);
       else if (v > 0.0) col = rainbow(0.62 + 0.38 * clamp((v - uTol) / max(uMax - uTol, 1e-12), 0.0, 1.0));
@@ -415,6 +433,9 @@ export function createSurfaceMaterial(): THREE.ShaderMaterial {
       uMin: { value: -1 },
       uMax: { value: 1 },
       uTol: { value: 0 },
+      uOutOn: { value: 0 },
+      uOver: { value: new THREE.Color(DEFAULT_OUT_OF_RANGE.over) },
+      uUnder: { value: new THREE.Color(DEFAULT_OUT_OF_RANGE.under) },
       uHover: { value: new THREE.Color('#1fb6d4') },
       uSelected: { value: new THREE.Color('#ff7a00') },
       uGloss: { value: DEFAULT_ZEBRA.gloss ? 1 : 0 },
@@ -499,6 +520,11 @@ export function applySurfaceDisplay(material: THREE.ShaderMaterial, display: Sur
     u.uMin.value = s.min;
     u.uMax.value = s.max;
     u.uTol.value = Math.max(0, s.tolerance);
+    u.uOutOn.value = s.outOfRange ? 1 : 0;
+    if (s.outOfRange) {
+      (u.uOver.value as THREE.Color).set(s.outOfRange.over);
+      (u.uUnder.value as THREE.Color).set(s.outOfRange.under);
+    }
   }
 }
 

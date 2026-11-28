@@ -16,11 +16,16 @@ import {
   type DatumName,
   type Datums
 } from './cadData';
-import { fmtNum } from './measure';
+import { fmtNum, fmtScalar } from './measure';
 import { NumberInput } from './NumberInput';
-import { CURVATURE_KINDS, MAX_ZEBRA_STRIPES, legendGradient, type CurvatureKind, type ScalarScheme, type ZebraLight, type ZebraOrientation, type ZebraSettings } from './surfaceShading';
+import { PANEL_DIRECTIONS, STONING_SIDES, effectiveSpacing, type PanelCheckSettings } from './panelInspection';
+import { CURVATURE_KINDS, MAX_ZEBRA_STRIPES, legendGradient, type CurvatureKind, type OutOfRangeColors, type ScalarScheme, type ZebraLight, type ZebraOrientation, type ZebraSettings } from './surfaceShading';
 
-export type AnalysisMode = 'normal' | 'zebra' | 'curvature' | 'deviation';
+export type AnalysisMode = 'normal' | 'zebra' | 'curvature' | 'deviation' | 'gauge' | 'stoning';
+/** 外板の面ひずみの解析（3 点ゲージ・砥石。panelInspection.ts）か。 */
+export function isPanelMode(m: AnalysisMode): m is 'gauge' | 'stoning' {
+  return m === 'gauge' || m === 'stoning';
+}
 /** データムごとに決める自由度（src/cad/align.py の DATUM_DOF と同じ。D は優先なら最後の段に低い重みで加わる）。 */
 const DATUM_DOF: Record<Exclude<DatumName, 'D'>, number> = { A: 3, H1: 2, H2: 1, B: 2, C: 1 };
 
@@ -53,6 +58,7 @@ function NumberField({
   step,
   min,
   max,
+  wide,
   onChange
 }: {
   label: string;
@@ -61,12 +67,14 @@ function NumberField({
   step: number;
   min?: number;
   max?: number;
+  /** 指数で書く小さな値（曲率の範囲等）も読めるよう、欄を広くする。 */
+  wide?: boolean;
   onChange: (v: number) => void;
 }) {
   return (
     <label className="cad-viewer-chip cad-viewer-num" title={title ?? label}>
       {label}
-      <NumberInput value={value} step={step} min={min} max={max} aria-label={title ?? label} onChange={onChange} />
+      <NumberInput value={value} step={step} min={min} max={max} aria-label={title ?? label} style={wide ? { width: '8em' } : undefined} onChange={onChange} />
     </label>
   );
 }
@@ -108,6 +116,14 @@ interface SettingsProps {
   /** 出している値の吹き出しの数。 */
   valueLabelCount: number;
   onClearValueLabels: () => void;
+  /** 範囲外の値を別の色で塗るか・その色（すべてのカラーマップで共通）。 */
+  outOfRange: OutOfRangeState;
+  onOutOfRange: (s: OutOfRangeState) => void;
+}
+
+/** 範囲外の色の設定（on なら最大を超える値を over、最小を下回る値を under で塗る）。 */
+export interface OutOfRangeState extends OutOfRangeColors {
+  on: boolean;
 }
 
 /** 選んだ解析表示の設定の行（ゼブラの照明・縞、曲率の種類と範囲、偏差の公差と範囲）。 */
@@ -271,7 +287,7 @@ export function AnalysisSettingsRow(p: SettingsProps) {
     );
   }
   return (
-    <div className="cad-viewer-measure-bar cad-viewer-analysis-bar" role="group" aria-label={t(p.mode === 'curvature' ? 'cad.analysis.curvature' : 'cad.analysis.deviation')}>
+    <div className="cad-viewer-measure-bar cad-viewer-analysis-bar" role="group" aria-label={t(`cad.analysis.${p.mode}` as MessageKey)}>
       {p.mode === 'curvature' ? (
         <label className="cad-viewer-chip" title={t('cad.curvature.kindTitle')}>
           {t('cad.curvature.kind')}
@@ -283,6 +299,15 @@ export function AnalysisSettingsRow(p: SettingsProps) {
             ))}
           </select>
         </label>
+      ) : isPanelMode(p.mode) ? (
+        <NumberField
+          label={t('cad.panel.threshold')}
+          title={t('cad.panel.thresholdTitle')}
+          value={p.tolerance}
+          step={0.005}
+          min={0}
+          onChange={(v) => p.onTolerance(Math.max(0, v))}
+        />
       ) : (
         <NumberField
           label={t('cad.deviation.tolerance')}
@@ -294,8 +319,8 @@ export function AnalysisSettingsRow(p: SettingsProps) {
         />
       )}
       <span className="cad-viewer-sep" />
-      <NumberField label={t('cad.range.min')} value={p.range.min} step={rangeStep(p.range)} onChange={(v) => p.onRange(changeRange(p, 'min', v))} />
-      <NumberField label={t('cad.range.max')} value={p.range.max} step={rangeStep(p.range)} onChange={(v) => p.onRange(changeRange(p, 'max', v))} />
+      <NumberField label={t('cad.range.min')} value={p.range.min} step={rangeStep(p.range)} wide onChange={(v) => p.onRange(changeRange(p, 'min', v))} />
+      <NumberField label={t('cad.range.max')} value={p.range.max} step={rangeStep(p.range)} wide onChange={(v) => p.onRange(changeRange(p, 'max', v))} />
       {p.linkable && (
         <button
           type="button"
@@ -320,6 +345,23 @@ export function AnalysisSettingsRow(p: SettingsProps) {
       </button>
       {p.units !== 'unknown' && <span className="cad-viewer-unit">{p.mode === 'curvature' ? `1/${p.units}` : p.units}</span>}
       <span className="cad-viewer-sep" />
+      <label className="cad-viewer-chip" title={t('cad.range.outTitle')}>
+        <input type="checkbox" checked={p.outOfRange.on} onChange={(e) => p.onOutOfRange({ ...p.outOfRange, on: e.target.checked })} />
+        {t('cad.range.out')}
+      </label>
+      {p.outOfRange.on && (
+        <>
+          <label className="cad-viewer-chip cad-viewer-num" title={t('cad.range.outUnderTitle')}>
+            {t('cad.range.outUnder')}
+            <input type="color" value={p.outOfRange.under} aria-label={t('cad.range.outUnderTitle')} onChange={(e) => p.onOutOfRange({ ...p.outOfRange, under: e.target.value })} />
+          </label>
+          <label className="cad-viewer-chip cad-viewer-num" title={t('cad.range.outOverTitle')}>
+            {t('cad.range.outOver')}
+            <input type="color" value={p.outOfRange.over} aria-label={t('cad.range.outOverTitle')} onChange={(e) => p.onOutOfRange({ ...p.outOfRange, over: e.target.value })} />
+          </label>
+        </>
+      )}
+      <span className="cad-viewer-sep" />
       <label className="cad-viewer-chip" title={t('cad.valueLabel.pinTitle')}>
         <input type="checkbox" checked={p.valuePins} onChange={(e) => p.onValuePins(e.target.checked)} />
         {t('cad.valueLabel.pin')}
@@ -333,6 +375,117 @@ export function AnalysisSettingsRow(p: SettingsProps) {
       <button type="button" className="cad-viewer-chip" disabled={!p.valueLabelCount} title={t('cad.valueLabel.clearTitle')} onClick={p.onClearValueLabels}>
         {t('cad.valueLabel.clear', { count: p.valueLabelCount })}
       </button>
+    </div>
+  );
+}
+
+export type PanelCheckState = { kind: 'idle' } | { kind: 'busy'; progress: number } | { kind: 'done'; points: number; spacing: number } | { kind: 'error'; message: string };
+
+/** 3 点ゲージ・砥石の設定の行（長さ・幅・向き・調べる側・単体か基準との差・解析点の間隔）と、計算の進み具合。 */
+export function PanelCheckRow(p: {
+  settings: PanelCheckSettings;
+  onSettings: (s: PanelCheckSettings) => void;
+  /** 比較モデルに ① からの偏差があり、基準との差を選べるか。 */
+  canDiff: boolean;
+  /** 2 点指定の向きをクリックで拾っている最中か・拾った点の数。 */
+  linePicking: boolean;
+  linePoints: number;
+  onLinePicking: (on: boolean) => void;
+  state: PanelCheckState;
+  units: string;
+}) {
+  const { t } = useI18n();
+  const s = p.settings;
+  const gauge = s.kind === 'gauge';
+  const unit = p.units !== 'unknown' ? p.units : '';
+  return (
+    <div className="cad-viewer-measure-bar cad-viewer-analysis-bar" role="group" aria-label={t(`cad.analysis.${s.kind}` as MessageKey)}>
+      {(['shape', 'deviation'] as const).map((r) => (
+        <button
+          key={r}
+          type="button"
+          role="radio"
+          aria-checked={s.reference === r}
+          disabled={r === 'deviation' && !p.canDiff}
+          title={t(`cad.panel.ref.${r}Title` as MessageKey)}
+          className={`cad-viewer-chip${s.reference === r ? ' active' : ''}`}
+          onClick={() => p.onSettings({ ...s, reference: r })}
+        >
+          {t(`cad.panel.ref.${r}` as MessageKey)}
+        </button>
+      ))}
+      <span className="cad-viewer-sep" />
+      <NumberField
+        label={t(gauge ? 'cad.panel.pitch' : 'cad.panel.length')}
+        title={t(gauge ? 'cad.panel.pitchTitle' : 'cad.panel.lengthTitle')}
+        value={s.length}
+        step={10}
+        min={0.001}
+        onChange={(v) => v > 0 && p.onSettings({ ...s, length: v })}
+      />
+      {!gauge && (
+        <NumberField label={t('cad.panel.width')} title={t('cad.panel.widthTitle')} value={s.width} step={5} min={0} onChange={(v) => p.onSettings({ ...s, width: Math.max(0, v) })} />
+      )}
+      {unit && <span className="cad-viewer-unit">{unit}</span>}
+      <span className="cad-viewer-sep" />
+      <label className="cad-viewer-chip" title={t('cad.panel.directionTitle')}>
+        {t('cad.panel.direction')}
+        <select value={s.direction} aria-label={t('cad.panel.direction')} onChange={(e) => p.onSettings({ ...s, direction: e.target.value as PanelCheckSettings['direction'] })}>
+          {PANEL_DIRECTIONS.map((d) => (
+            <option key={d} value={d}>
+              {t(`cad.panel.dir.${d}` as MessageKey)}
+            </option>
+          ))}
+        </select>
+      </label>
+      {s.direction === 'line' && (
+        <button
+          type="button"
+          className={`cad-viewer-chip${p.linePicking ? ' active' : ''}`}
+          aria-pressed={p.linePicking}
+          title={t('cad.panel.pickLineTitle')}
+          onClick={() => p.onLinePicking(!p.linePicking)}
+        >
+          {s.lineDirection
+            ? t('cad.panel.pickLineDone', { dir: s.lineDirection.map((v) => fmtNum(v)).join(', ') })
+            : p.linePicking
+              ? t('cad.panel.pickLineN', { n: p.linePoints + 1 })
+              : t('cad.panel.pickLine')}
+        </button>
+      )}
+      {!gauge && (
+        <label className="cad-viewer-chip" title={t('cad.panel.sideTitle')}>
+          {t('cad.panel.side')}
+          <select value={s.side} aria-label={t('cad.panel.side')} onChange={(e) => p.onSettings({ ...s, side: e.target.value as PanelCheckSettings['side'] })}>
+            {STONING_SIDES.map((d) => (
+              <option key={d} value={d}>
+                {t(`cad.panel.side.${d}` as MessageKey)}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      <label className="cad-viewer-chip" title={t('cad.panel.edgeShrinkTitle')}>
+        <input type="checkbox" checked={s.edgeShrink !== false} onChange={(e) => p.onSettings({ ...s, edgeShrink: e.target.checked })} />
+        {t('cad.panel.edgeShrink')}
+      </label>
+      <NumberField
+        label={t('cad.panel.spacing')}
+        title={t('cad.panel.spacingTitle', { auto: fmtNum(effectiveSpacing({ ...s, spacing: 0 })) })}
+        value={s.spacing}
+        step={1}
+        min={0}
+        onChange={(v) => p.onSettings({ ...s, spacing: Math.max(0, v) })}
+      />
+      <span className="cad-viewer-unit" role="status">
+        {p.state.kind === 'busy'
+          ? ''
+          : p.state.kind === 'done'
+            ? t('cad.panel.done', { points: p.state.points, spacing: fmtNum(p.state.spacing) })
+            : p.state.kind === 'error'
+              ? p.state.message
+              : ''}
+      </span>
     </div>
   );
 }
@@ -355,16 +508,35 @@ function rangeStep(r: RangeState): number {
 }
 
 /** 色の凡例（3D 表示の右下に重ねる）。 */
-export function ScalarLegend({ title, min, max, tolerance, scheme }: { title: string; min: number; max: number; tolerance: number; scheme: ScalarScheme }) {
+export function ScalarLegend({
+  title,
+  min,
+  max,
+  tolerance,
+  scheme,
+  outOfRange
+}: {
+  title: string;
+  min: number;
+  max: number;
+  tolerance: number;
+  scheme: ScalarScheme;
+  /** 範囲外の色（あれば凡例の両端に小さな色の箱を付ける）。 */
+  outOfRange?: OutOfRangeColors | null;
+}) {
   const mid = scheme === 'deviation' ? 0 : (min + max) / 2;
   return (
     <div className="cad-viewer-legend-box" aria-hidden="true">
       <div className="cad-viewer-legend-title">{title}</div>
-      <div className="cad-viewer-legend-bar" style={{ background: legendGradient({ min, max, tolerance, scheme }) }} />
+      <div className="cad-viewer-legend-row">
+        {outOfRange && <span className="cad-viewer-legend-out" style={{ background: outOfRange.under }} />}
+        <div className="cad-viewer-legend-bar" style={{ background: legendGradient({ min, max, tolerance, scheme }) }} />
+        {outOfRange && <span className="cad-viewer-legend-out" style={{ background: outOfRange.over }} />}
+      </div>
       <div className="cad-viewer-legend-ticks">
-        <span>{fmtNum(min)}</span>
-        <span>{scheme === 'deviation' && tolerance > 0 ? `±${fmtNum(tolerance)}` : fmtNum(mid)}</span>
-        <span>{fmtNum(max)}</span>
+        <span>{fmtScalar(min)}</span>
+        <span>{scheme === 'deviation' && tolerance > 0 ? `±${fmtScalar(tolerance)}` : fmtScalar(mid)}</span>
+        <span>{fmtScalar(max)}</span>
       </div>
     </div>
   );

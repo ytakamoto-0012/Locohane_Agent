@@ -2157,6 +2157,11 @@ switch the face display (press again for the normal display). Drawing is done by
 - **Curvature**: mean, Gaussian, max / min principal curvature and curvature magnitude (max |k|) as a rainbow color map with a legend at the bottom right.
   The sign is "convex toward the outward normal = positive" (+1/R on the outside of a sphere, −1/R inside a hole). The range can be typed in Min / Max, and
   "Auto" sets it again from 2-98% of the values (centered on 0 except for the magnitude). The value and radius of curvature under the mouse are shown below.
+  Values (legend, callouts, value under the mouse) have 4 significant digits and use exponents below 0.0001 (`2.5e-7`), so surface-defect-level
+  curvatures are not rounded to 0.
+- **Out-of-range colors**: in every color map (curvature, deviation, 3-point gauge, stoning), "Out-of-range colors" in the settings row (on by default)
+  paints values above the maximum bright magenta and values below the minimum very dark blue (change the colors with "Below" / "Above"; when off
+  they keep the end colors of the range). The legend gets small boxes of those colors at both ends.
 - **How the values are made**: when the subprocess makes the viewer data, it adds per-vertex normals (int16) and principal curvatures k1 ≥ k2 (float32)
   as `analysis` (14 bytes per vertex). For B-rep, exact values are evaluated per face with OCP's `BRepLProp_SLProps` at the UV of each triangle vertex
   (normal and curvature sign flipped on reversed faces), and only singular points (sphere poles etc.) are estimated from the mesh (`method` `exact` / `mixed`).
@@ -2164,6 +2169,47 @@ switch the face display (press again for the normal display). Drawing is done by
   The display normals of an STL average only the connected triangles within 40 degrees of each other (creases such as box corners stay flat).
   `[cad_viewer] surface_analysis = false` turns it off (the buttons are not shown). It takes about 6 seconds for a 1-million-triangle STL, and B-rep
   tessellation becomes 10-20% slower.
+
+**Outer panel surface defects (3-point gauge, stoning)** (`frontend/src/components/cad/panelInspection.ts`): reproduces on the display triangles the
+appearance check of car outer panels (doors, hoods, ...) where a pressed part is checked with a 3-point gauge or a stone (the same idea as the Surface
+Defect Map of ZEISS INSPECT, formerly GOM Inspect, and Three Point Gauging / virtual stoning of AutoForm and JSTAMP). Open it with "3-point gauge" or
+"Stoning" on the toolbar; values are drawn as a color map (green within ± threshold, lows = negative light blue to blue, highs = positive yellow to red).
+The computation runs in the browser (in small steps so the page does not freeze; it reruns 0.3 s after a setting changes) and does not change the
+return value to the AI (the screenshot taken when confirming with an instruction shows it). Range, value callouts and "values of all models" work as
+for curvature and deviation.
+
+- **3-point gauge**: a rule with the given pitch (distance between the two end pins) rests on the surface; value = center height − mean height of the
+  ends (along the outward normal). Convex = positive, concave (low) = negative. For a sphere of radius R it is pitch² / 8R.
+- **Stoning**: a flat stone of the given length and width is pressed from outside, centered on the point; the depth the stone does not touch (low;
+  the difference to the upper convex hull of the section at the center) is shown as a negative value. "Detect: High" is the height found from the back
+  (positive), "Both" the larger one. With a width, the lines at ±width/2 across the direction are read too and the stone rests on the higher one from
+  the front and the lower one from the back (tilt across the width is ignored). On convex surfaces, as with a real stone, shallow lows are hidden by
+  the curvature of the surface.
+- **Direction**: X, Y, Z (world axes), "Two points" ("Click 2 points" picks two points on the model and uses that line; Esc stops; the line is drawn
+  in purple), or "Auto (worst)" (0, 45, 90 and 135 degrees; the stone is symmetric so this equals 8 directions; the gauge takes the most concave and
+  the stone the deepest value). Every direction is projected onto each tangent plane; compared models get the rotation of their alignment so the
+  direction matches ①. An axis nearly parallel to the normal gives no value. Initially the gauge uses X and the stone Auto.
+- **Single / Diff to ①**: "Single" measures each model's shape as it is (design curvature is included). "Diff to ①" (available, and initially
+  selected, when compared models have deviations from ①) uses the deviation from ① instead of the section height: the gauge equals actual minus
+  nominal gauge value and the stone acts as if the nominal shape were flattened, so only surface defects remain, not design curvature (① gets no
+  value and is gray). Deviations follow re-alignment.
+- **Reading a section**: from point p with normal n along direction d, it steps outward (4 steps per side for the gauge, 12 for the stone), predicts
+  the next height from the previous two, and reads the height where the line through that point parallel to n crosses the triangles sharing the
+  nearby vertices (looked up in a hashed uniform grid), so it follows curved surfaces. Triangles whose normal differs from n by 72 degrees or more
+  (back side of thin sheets, walls) are not used. Points beyond the surface edge cannot be read. The display data has vertices per face (per planar
+  region for STL), duplicated where faces meet, so the computation first merges vertices closer than 1e-4 of the edge length with similar normals
+  (otherwise triangles across those borders cannot be reached).
+- **Shrink at edges** (on by default): outer panels are often checked near their edges, so where the rule or stone would run off the edge, the
+  pitch/length is shortened symmetrically around the center to 98% of the shorter distance to the edge (each side found by bisecting 6 times between
+  the last readable step and the next). Where it would be under 10% of the set length (within 5 mm of the edge for pitch 100) there is no value.
+  In "Single" the shorter pitch gives smaller values (pitch² / 8R on a sphere), but "Diff to ①" compares as is. When off, the gauge skips directions
+  whose ends are off the surface and the stone uses what it reads if each side reaches a quarter of the length.
+- **Progress**: while computing, a progress bar is shown at the top left of the 3D view (in split view, under the file name of each pane, for that
+  pane's model).
+- **Spacing**: values are computed at one vertex per grid cell (and rough normal direction) of the spacing (0 = auto = 1/30 of the length); other
+  vertices are filled from points within 1.5 spacings weighted by distance. Default threshold 0.01, default length/pitch 100 (a quarter of the
+  diagonal for models with a diagonal below 400). With 40k vertices (16k computed points), auto stoning takes about 1 s and the gauge about 0.5 s;
+  with 100k vertices auto stoning takes about 5 s.
 
 **Deviation from the base model, alignment and split view** (`compare_models`, `align`, `src/cad/reference.py`, `src/cad/align.py`): the shape of
 `file_path` (or `code`) is **① the base model** (the nominal CAD etc.). Give up to 3 models to compare (scanned STLs, other versions; STEP, IGES, BREP, BIN,

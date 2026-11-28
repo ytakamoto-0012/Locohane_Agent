@@ -9,6 +9,8 @@ import {
   attributeColor,
   connectedFaces,
   decodeFloat32,
+  decodeInt16,
+  decodeUint32,
   fetchCadFloat32,
   fetchCadPackage,
   hasFaceAngles,
@@ -29,6 +31,7 @@ import {
   toLocalVector,
   type BoxMode,
   type CadAlignmentInfo,
+  type CadBuffer,
   type CadColorOverrides,
   type CadData,
   type CadDeviationStats,
@@ -55,13 +58,15 @@ import {
   MEASURE_TOOLS,
   PICKS_NEEDED,
   fmtNum,
+  fmtScalar,
   isPlane,
   measure,
   type CadMeasurement,
   type MeasureError,
   type MeasurePick,
   type MeasureResult,
-  type MeasureTool
+  type MeasureTool,
+  type Vec3
 } from './cad/measure';
 import { CadSidebar } from './cad/CadSidebar';
 import { NumberInput } from './cad/NumberInput';
@@ -71,12 +76,17 @@ import {
   AlignRow,
   AnalysisSettingsRow,
   datumLabel,
+  isPanelMode,
+  PanelCheckRow,
   ScalarLegend,
   type AlignState,
   type AnalysisMode,
+  type OutOfRangeState,
+  type PanelCheckState,
   type RangeState
 } from './cad/CadAnalysisPanel';
-import { autoRange, defaultZebra, curvatureValues, type CurvatureKind, type SurfaceDisplay, type ZebraSettings } from './cad/surfaceShading';
+import { computePanelCheck, normalsFromInt16, type PanelCheckKind, type PanelCheckSettings, type PanelMeshInput } from './cad/panelInspection';
+import { autoRange, defaultZebra, curvatureValues, DEFAULT_OUT_OF_RANGE, type CurvatureKind, type SurfaceDisplay, type ZebraSettings } from './cad/surfaceShading';
 
 const KIND_LABEL: Record<CadKind, MessageKey> = {
   face: 'cad.kind.face',
@@ -517,6 +527,52 @@ function withoutLoops(s: EditSnapshot): EditSnapshot {
 
 type SaveState ={ kind: 'idle' } | { kind: 'saving' } | { kind: 'saved'; path: string; notes: string[] } | { kind: 'error'; message: string };
 
+/** 3 点ゲージ・砥石のしきい値（±。この内側を緑で描く）の既定値（モデルの単位。外板の面ひずみはおよそ 0.01〜0.05mm で見える）。 */
+const PANEL_THRESHOLD_DEFAULT = 0.01;
+
+/** 3 点ゲージ・砥石の初めの設定（長さは 100。小さいモデルは対角線の 1/4。比較モデルに偏差があれば基準との差）。 */
+function defaultPanelSettings(bbox: { min: number[]; max: number[] }, diff: boolean): Record<PanelCheckKind, PanelCheckSettings> {
+  const d = Math.hypot(...bbox.max.map((v, i) => v - (bbox.min[i] ?? 0)));
+  const length = Number.isFinite(d) && d > 0 && d < 400 ? Number((d / 4).toPrecision(1)) : 100;
+  const common = {
+    length,
+    width: 0,
+    side: 'low' as const,
+    reference: diff ? ('deviation' as const) : ('shape' as const),
+    spacing: 0,
+    lineDirection: null,
+    edgeShrink: true
+  };
+  return { gauge: { ...common, kind: 'gauge', direction: 'x' }, stoning: { ...common, kind: 'stoning', direction: 'auto' } };
+}
+
+/** 3 点ゲージ・砥石の計算の進み具合のバー（3D 表示に重ねる）。 */
+function PanelProgress({ label, value, className }: { label: string; value: number; className?: string }) {
+  const { t } = useI18n();
+  const pct = Math.round(Math.max(0, Math.min(1, value)) * 100);
+  return (
+    <div className={`cad-viewer-progress${className ? ` ${className}` : ''}`} role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
+      <div className="cad-viewer-progress-text">{t('cad.panel.busy', { name: label, pct })}</div>
+      <div className="cad-viewer-progress-track">
+        <div className="cad-viewer-progress-fill" style={{ width: `${pct}%` }} />
+      </div>
+    </div>
+  );
+}
+
+/** 値の並びをつなぐ（範囲の自動を全モデルの値で決めるため）。 */
+function joinValues(list: (Float32Array | null)[]): Float32Array | null {
+  const items = list.filter((v): v is Float32Array => !!v);
+  if (items.length <= 1) return items[0] ?? null;
+  const out = new Float32Array(items.reduce((n, v) => n + v.length, 0));
+  let at = 0;
+  for (const v of items) {
+    out.set(v, at);
+    at += v.length;
+  }
+  return out;
+}
+
 function CadViewerPanel({
   question,
   kinds,
@@ -618,6 +674,9 @@ function CadViewerPanel({
   const [zebraBasePicking, setZebraBasePicking] = useState(false);
   const [curvatureKind, setCurvatureKind] = useState<CurvatureKind>('mean');
   const [curvRange, setCurvRange] = useState<RangeState | null>(null);
+  // 範囲外の値の色（曲率・偏差・3 点ゲージ・砥石で共通）。既定でオン。
+  const [outRange, setOutRange] = useState<OutOfRangeState>({ on: true, ...DEFAULT_OUT_OF_RANGE });
+  const outOfRange = useMemo(() => (outRange.on ? { over: outRange.over, under: outRange.under } : null), [outRange]);
   const [devRange, setDevRange] = useState<RangeState | null>(null);
   // 範囲の最小・最大を 0 を挟んで連動させるか（曲率の大きさ以外の曲率・偏差）。
   const [rangeLinked, setRangeLinked] = useState(true);
@@ -717,17 +776,129 @@ function CadViewerPanel({
     const m = Math.max(max, tolerance * 3);
     return { min: Math.min(min, -m), max: m, auto: true };
   }, [devRange, allDeviation, tolerance]);
+  // 外板の面ひずみ（3 点ゲージ・砥石。cad/panelInspection.ts）。設定は種類ごと、値はモデルごと（0 = ①、1〜3 = ②③④）。
+  // 基準との差は比較モデルの ① からの偏差で求めるので、① には値が無い（灰色）。
+  const panelMode = isPanelMode(analysisMode) ? analysisMode : null;
+  const [panelSettings, setPanelSettings] = useState<Record<PanelCheckKind, PanelCheckSettings>>(() => defaultPanelSettings(data.bbox, hasReference));
+  const panel = panelMode ? panelSettings[panelMode] : null;
+  const [panelThreshold, setPanelThreshold] = useState(PANEL_THRESHOLD_DEFAULT);
+  const [panelRange, setPanelRange] = useState<RangeState | null>(null);
+  const [panelValues, setPanelValues] = useState<(Float32Array | null)[]>([]);
+  const [panelState, setPanelState] = useState<PanelCheckState>({ kind: 'idle' });
+  // 計算中のモデルごとの進み具合（0〜1。null = 計算しない・済んだ）。3D 表示の左上（画面分割では各画面のファイル名の下）にバーで出す。
+  const [panelProgress, setPanelProgress] = useState<(number | null)[]>([]);
+  // 向きの 2 点指定: クリックで拾っている最中か・拾った点（① の座標）。
+  const [linePicking, setLinePicking] = useState(false);
+  const [linePoints, setLinePoints] = useState<Vec3[]>([]);
+  const linePickingOn = linePicking && panel?.direction === 'line';
+  const panelOpen = panelMode !== null;
+  // 三角形・法線は開いたときに 1 回だけ読む。
+  const panelMeshes = useMemo(() => {
+    if (!panelOpen) return null;
+    const read = (mesh: { positions: CadBuffer; indices: CadBuffer } | undefined, normals: CadBuffer | undefined) => {
+      if (!mesh?.positions || !mesh.indices) return null;
+      const positions = decodeFloat32(mesh.positions);
+      return { positions, indices: decodeUint32(mesh.indices), normals: normalsFromInt16(decodeInt16(normals), positions.length / 3) };
+    };
+    return [read(data.mesh, data.analysis?.normals), ...comparisons.map((c, i) => (usable[i] ? read(c.mesh, c.analysis?.normals) : null))];
+  }, [panelOpen, data, comparisons, usable]);
+  useEffect(() => {
+    setPanelValues([]);
+    setPanelRange(null);
+  }, [panelMode]);
+  useEffect(() => {
+    if (!panel || !panelMeshes) return;
+    if (panel.direction === 'line' && !panel.lineDirection) {
+      setPanelValues([]);
+      setPanelState({ kind: 'error', message: t('cad.panel.needLine') });
+      return;
+    }
+    const ctrl = new AbortController();
+    // 設定を打っている間に何度も求めないよう、少し待ってから求める（新しい設定が来たら前の計算は止める）。
+    const timer = window.setTimeout(async () => {
+      const jobs = panelMeshes.flatMap((m, k) => (m && (panel.reference !== 'deviation' || (k > 0 && deviationValues[k - 1])) ? [k] : []));
+      if (!jobs.length) {
+        setPanelValues([]);
+        setPanelState({ kind: 'error', message: t('cad.panel.noTarget') });
+        return;
+      }
+      const out: (Float32Array | null)[] = panelMeshes.map(() => null);
+      setPanelProgress(panelMeshes.map((_, k) => (jobs.includes(k) ? 0 : null)));
+      const setModelProgress = (k: number, f: number | null) => setPanelProgress((cur) => cur.map((x, i) => (i === k ? f : x)));
+      let points = 0;
+      let spacing = 0;
+      try {
+        for (let j = 0; j < jobs.length; j++) {
+          const k = jobs[j];
+          // ワールドの X・Y・Z のこのモデルでの向き（モデル → ① の回転の行）。
+          const T = k > 0 ? compareTransforms.current[k - 1] : null;
+          const input: PanelMeshInput = {
+            ...panelMeshes[k]!,
+            field: k > 0 ? deviationValues[k - 1] : null,
+            axes: T ? [0, 1, 2].map((i) => [T[i][0], T[i][1], T[i][2]]) : null
+          };
+          setPanelState({ kind: 'busy', progress: j / jobs.length });
+          const r = await computePanelCheck(input, panel, {
+            signal: ctrl.signal,
+            onProgress: (f) => {
+              setPanelState({ kind: 'busy', progress: (j + f) / jobs.length });
+              setModelProgress(k, f);
+            }
+          });
+          setModelProgress(k, null);
+          out[k] = r.values;
+          points += r.points;
+          spacing = r.spacing;
+        }
+        if (ctrl.signal.aborted) return;
+        setPanelValues(out);
+        setPanelState({ kind: 'done', points, spacing });
+      } catch (err) {
+        if (!ctrl.signal.aborted) setPanelState({ kind: 'error', message: String(err) });
+      }
+    }, 300);
+    return () => {
+      ctrl.abort();
+      window.clearTimeout(timer);
+      setPanelProgress([]);
+    };
+  }, [panel, panelMeshes, deviationValues, t]);
+  const panelBusy = panelState.kind === 'busy' && panelProgress.some((x) => x !== null);
+  const allPanel = useMemo(() => joinValues(panelValues), [panelValues]);
+  const effPanelRange = useMemo<RangeState>(() => {
+    if (panelRange && !panelRange.auto) return panelRange;
+    if (!allPanel) return { min: -panelThreshold * 5, max: panelThreshold * 5, auto: true };
+    const [min, max] = autoRange(allPanel, true, 0.01, 0.99);
+    const m = Math.max(max, panelThreshold * 3);
+    return { min: Math.min(min, -m), max: m, auto: true };
+  }, [panelRange, allPanel, panelThreshold]);
+  const panelLabel = panelMode
+    ? t(panel?.reference === 'deviation' ? 'cad.panel.legendDiff' : 'cad.panel.legend', { name: t(`cad.analysis.${panelMode}` as MessageKey) })
+    : '';
   const surfaceDisplay = useMemo<SurfaceDisplay>(() => {
     if (analysisMode === 'zebra') return { mode: 'zebra', zebra };
+    // 3 点ゲージ・砥石: 凹 = 負（水色〜青）、凸 = 正（黄〜赤）、しきい値の内側は緑。
+    if (panelMode)
+      return {
+        mode: 'scalar',
+        scalar: {
+          values: panelValues[0] ?? new Float32Array(0),
+          min: effPanelRange.min,
+          max: effPanelRange.max,
+          tolerance: panelThreshold,
+          scheme: 'deviation',
+          outOfRange
+        }
+      };
     // ① に曲率が無く ②③④ にだけあるときも、②③④ に映すため曲率の表示にする（① は値が無いので灰色）。
     if (analysisMode === 'curvature' && (curvValues || compareCurvValues.some(Boolean)))
       return {
         mode: 'scalar',
-        scalar: { values: curvValues ?? new Float32Array(0), min: effCurvRange.min, max: effCurvRange.max, tolerance: 0, scheme: 'rainbow' }
+        scalar: { values: curvValues ?? new Float32Array(0), min: effCurvRange.min, max: effCurvRange.max, tolerance: 0, scheme: 'rainbow', outOfRange }
       };
     // 偏差は ① でなく比較モデルの上に描く（setDeviationDisplay）。① はふつうの表示。
     return { mode: 'normal' };
-  }, [analysisMode, zebra, curvValues, compareCurvValues, effCurvRange]);
+  }, [analysisMode, zebra, curvValues, compareCurvValues, effCurvRange, panelMode, panelValues, effPanelRange, panelThreshold, outOfRange]);
   const deviationOn = analysisMode === 'deviation' && hasReference;
   const [kindVisible, setKindVisible] = useState({ face: true, edge: true, vertex: true, ...data.viewState?.visible });
   const [hiddenParts, setHiddenParts] = useState<Set<number>>(() => initialHiddenParts(data));
@@ -909,10 +1080,7 @@ function CadViewerPanel({
             onPickGroup: pickGroup,
             onBoxPick: boxPick,
             onPivotSet: () => setPivotPicking(false),
-            onZebraBasePick: (p) => {
-              setZebra((z) => ({ ...z, planeBase: p }));
-              setZebraBasePicking(false);
-            },
+            onZebraBasePick: (p) => pointPickRef.current(p),
             onMeasurePick: measurePick,
             onPmiClick: (id) => selectPmiRef.current(id),
             onDatumPick: (p) => datumPickRef.current(p),
@@ -952,8 +1120,29 @@ function CadViewerPanel({
   // 基準点を選べるのはゼブラの平面の光源を表示しているときだけ。
   const basePickingOn = zebraBasePicking && analysisMode === 'zebra' && zebra.light === 'plane';
   useEffect(() => {
-    sceneRef.current?.setZebraBasePicking(basePickingOn);
-  }, [basePickingOn, status]);
+    // 3 点ゲージ・砥石の向きの 2 点も、同じ「クリックした点を返す」しくみで拾う（pointPickRef で振り分ける）。
+    sceneRef.current?.setZebraBasePicking(basePickingOn || linePickingOn);
+  }, [basePickingOn, linePickingOn, status]);
+  const pointPickRef = useRef<(p: Vec3) => void>(() => {});
+  pointPickRef.current = (p) => {
+    if (!linePickingOn) {
+      setZebra((z) => ({ ...z, planeBase: p }));
+      setZebraBasePicking(false);
+      return;
+    }
+    if (linePoints.length !== 1) {
+      setLinePoints([p]);
+      return;
+    }
+    const a = linePoints[0];
+    const d = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+    const l = Math.hypot(d[0], d[1], d[2]);
+    if (!(l > 0)) return;
+    const dir: Vec3 = [d[0] / l, d[1] / l, d[2] / l];
+    setLinePoints([a, p]);
+    setPanelSettings((s) => ({ gauge: { ...s.gauge, lineDirection: dir }, stoning: { ...s.stoning, lineDirection: dir } }));
+    setLinePicking(false);
+  };
   // データムを拾えるのは位置合わせの欄を開いているときだけ。印も開いているときだけ出す。
   const datumPickingOn = alignOpen && datumPicking !== null;
   useEffect(() => {
@@ -1018,9 +1207,9 @@ function CadViewerPanel({
     );
   }, [comparisons, compareVisible, compareOpacity, compareColors, status]);
   useEffect(() => {
-    sceneRef.current?.setDeviationDisplay(deviationOn ? { min: effDevRange.min, max: effDevRange.max, tolerance } : null);
+    sceneRef.current?.setDeviationDisplay(deviationOn ? { min: effDevRange.min, max: effDevRange.max, tolerance, outOfRange } : null);
     if (!deviationOn) setCompareHover(null);
-  }, [deviationOn, effDevRange, tolerance, status]);
+  }, [deviationOn, effDevRange, tolerance, outOfRange, status]);
   // カラーマップを出している間だけ、クリックで値の吹き出しを足す。カラーマップを消したら吹き出しも消す。
   const colormapOn = deviationOn || surfaceDisplay.mode === 'scalar';
   useEffect(() => {
@@ -1035,29 +1224,44 @@ function CadViewerPanel({
     // 吹き出しの文字は、マウスを乗せたときの値の表示と同じ書き方にする（曲率は曲率半径も）。
     sceneRef.current?.setValueFormat((model, v, marked) => {
       const mark = MODEL_MARKS[model] ?? '';
-      if (deviationOn) return t('cad.deviation.value', { mark, value: `${v > 0 ? '+' : ''}${fmtNum(v)}` }).trim();
+      if (deviationOn) return t('cad.deviation.value', { mark, value: `${v > 0 ? '+' : ''}${fmtScalar(v)}` }).trim();
+      if (panelMode) {
+        const text = t('cad.panel.value', { name: panelLabel, value: `${v > 0 ? '+' : ''}${fmtScalar(v)}` });
+        return model > 0 || marked ? `${mark} ${text}` : text;
+      }
       const text = t('cad.curvature.value', {
-        value: fmtNum(v),
+        value: fmtScalar(v),
         radius: Math.abs(v) > 1e-9 && curvatureKind !== 'gauss' ? fmtNum(1 / Math.abs(v)) : '∞'
       });
       return model > 0 || marked ? `${mark} ${text}` : text;
     });
-  }, [deviationOn, curvatureKind, t, status]);
+  }, [deviationOn, curvatureKind, t, status, panelMode, panelLabel]);
   useEffect(() => {
     sceneRef.current?.setSplit(split, paneModels);
   }, [split, paneModels, status]);
+  // ②③④ に映す値（曲率か、3 点ゲージ・砥石）。範囲と色は ① の表示と同じ。
+  const compareScalarValues = useMemo(
+    () => (panelMode ? comparisons.map((_, i) => panelValues[i + 1] ?? null) : compareCurvValues),
+    [panelMode, comparisons, panelValues, compareCurvValues]
+  );
   useEffect(() => {
-    compareCurvValues.forEach((v, i) => sceneRef.current?.setComparisonCurvature(i, v));
-  }, [compareCurvValues, status]);
+    compareScalarValues.forEach((v, i) => sceneRef.current?.setComparisonCurvature(i, v));
+  }, [compareScalarValues, status]);
   useEffect(() => {
     sceneRef.current?.setMeasureTool(measureTool);
   }, [measureTool, status]);
   useEffect(() => {
+    // 3 点ゲージ・砥石の向きを 2 点で指定しているときは、その直線も重ねる。
+    const showLine = panel?.direction === 'line' && linePoints.length > 0;
+    const line =
+      showLine && linePoints.length === 2
+        ? [{ segments: [linePoints[0], linePoints[1]], points: [linePoints[0], linePoints[1]], labelAt: linePoints[1], label: t('cad.panel.lineLabel') }]
+        : [];
     sceneRef.current?.setMeasureOverlay(
-      measurements.map((m) => m.draw),
-      pending.map((p) => p.point)
+      [...measurements.map((m) => m.draw), ...line],
+      [...pending.map((p) => p.point), ...(showLine && linePoints.length === 1 ? linePoints : [])]
     );
-  }, [measurements, pending, status]);
+  }, [measurements, pending, status, panel, linePoints, t]);
   // 計測の途中なら Esc で拾った点を捨ててやり直す（ポインタがビューアの上にあるときだけ。拡大表示の Esc より先に効かせる）。
   useEffect(() => {
     if (!pending.length && !measureError) return;
@@ -1091,6 +1295,7 @@ function CadViewerPanel({
     if (pivotPicking) return t('cad.hintPivot');
     if (basePickingOn) return t('cad.hintZebraBase');
     if (datumPickingOn && datumPicking) return t(datumKind === 'hole' ? 'cad.hintDatumHole' : 'cad.hintDatumPoint', { name: datumLabel(datumPicking, t) });
+    if (linePickingOn) return t('cad.hintPanelLine', { n: linePoints.length + 1 });
     let item = hover ? describeItem(hover) : '';
     if (hover?.kind === 'hole') {
       const n = hover.model
@@ -1112,25 +1317,31 @@ function CadViewerPanel({
     if (compareHover && analysisMode === 'curvature') {
       const v = compareHover.value;
       const value = `${MODEL_MARKS[compareHover.model] ?? ''} ${t('cad.curvature.value', {
-        value: fmtNum(v),
+        value: fmtScalar(v),
         radius: Math.abs(v) > 1e-9 && curvatureKind !== 'gauss' ? fmtNum(1 / Math.abs(v)) : '∞'
       })}`;
       return item ? `${value}  ${item}` : value;
     }
+    if (panelMode && (compareHover || scalarHover !== null)) {
+      const v = compareHover ? compareHover.value : (scalarHover ?? 0);
+      const text = t('cad.panel.value', { name: panelLabel, value: `${v > 0 ? '+' : ''}${fmtScalar(v)}` });
+      const value = compareHover ? `${MODEL_MARKS[compareHover.model] ?? ''} ${text}` : text;
+      return item ? `${value}  ${item}` : value;
+    }
     if (compareHover && deviationOn) {
       const v = compareHover.value;
-      const value = t('cad.deviation.value', { mark: MODEL_MARKS[compareHover.model] ?? '', value: `${v > 0 ? '+' : ''}${fmtNum(v)}` });
+      const value = t('cad.deviation.value', { mark: MODEL_MARKS[compareHover.model] ?? '', value: `${v > 0 ? '+' : ''}${fmtScalar(v)}` });
       return item ? `${value}  ${item}` : value;
     }
     if (scalarHover !== null && analysisMode === 'curvature') {
       const value = t('cad.curvature.value', {
-        value: fmtNum(scalarHover),
+        value: fmtScalar(scalarHover),
         radius: Math.abs(scalarHover) > 1e-9 && curvatureKind !== 'gauss' ? fmtNum(1 / Math.abs(scalarHover)) : '∞'
       });
       return item ? `${value}  ${item}` : value;
     }
     return item || t(boxMode === 'off' ? 'cad.hint' : 'cad.hintBox');
-  }, [hover, data, dataOf, describeItem, t, boxMode, pivotPicking, basePickingOn, datumPickingOn, datumPicking, datumKind, measureTool, measureError, pending, holeAngle, holeSizeTol, mode, topologyVersion, scalarHover, analysisMode, curvatureKind, compareHover, deviationOn]);
+  }, [hover, data, dataOf, describeItem, t, boxMode, pivotPicking, basePickingOn, datumPickingOn, datumPicking, datumKind, measureTool, measureError, pending, holeAngle, holeSizeTol, mode, topologyVersion, scalarHover, analysisMode, curvatureKind, compareHover, deviationOn, panelMode, panelLabel, linePickingOn, linePoints]);
 
   const selectAll = () => {
     const ids = sceneRef.current?.selectableIds(mode) ?? [];
@@ -1334,6 +1545,7 @@ function CadViewerPanel({
       chooseMeasureTool(null);
     } else if (pivotPicking) setPivotPicking(false);
     else if (basePickingOn) setZebraBasePicking(false);
+    else if (linePickingOn) setLinePicking(false);
     else if (datumPickingOn) setDatumPicking(null);
     else if (boxMode !== 'off') setBoxMode('off');
     else if (selection.length) setSelection([]);
@@ -1490,6 +1702,7 @@ function CadViewerPanel({
       chooseMeasureTool(null);
       setPivotPicking(false);
       setZebraBasePicking(false);
+      setLinePicking(false);
     }
   };
   const setPin = (name: DatumName, pin: number) =>
@@ -1778,6 +1991,7 @@ function CadViewerPanel({
             onClick={() => {
               setPivotPicking((x) => !x);
               setZebraBasePicking(false);
+              setLinePicking(false);
               setDatumPicking(null);
             }}
           >
@@ -1827,8 +2041,8 @@ function CadViewerPanel({
               {t('cad.diff')}
             </button>
           )}
-          {(['zebra', 'curvature', 'deviation'] as const).map((m) =>
-            m === 'curvature' && !hasCurvature ? null : m === 'deviation' && !hasReference ? null : (
+          {(['zebra', 'curvature', 'deviation', 'gauge', 'stoning'] as const).map((m) =>
+            m === 'curvature' && !hasCurvature ? null : m === 'deviation' && !hasReference ? null : isPanelMode(m) && !data.mesh?.indices ? null : (
               <button
                 key={m}
                 type="button"
@@ -1933,6 +2147,9 @@ function CadViewerPanel({
               {hiddenCount ? t('cad.hiddenSpace', { count: hiddenCount }) : t('cad.hiddenSpaceEmpty')}
             </div>
           )}
+          {status === 'ready' && panelMode && panelBusy && split === 'single' && panelState.kind === 'busy' && (
+            <PanelProgress label={panelLabel} value={panelState.progress} className="cad-viewer-progress-single" />
+          )}
           {status === 'ready' && split !== 'single' && (
             // 画面分割の枠と、画面ごとに映すモデルの選択（3D 表示は CadScene が 1 つの canvas に分けて描く）。
             <div
@@ -1965,17 +2182,21 @@ function CadViewerPanel({
                       );
                     })}
                   </select>
+                  {panelMode && panelBusy && typeof panelProgress[paneModels[i] ?? 0] === 'number' && (
+                    <PanelProgress label={panelLabel} value={panelProgress[paneModels[i] ?? 0] as number} />
+                  )}
                 </div>
               ))}
             </div>
           )}
           {status === 'ready' && (deviationOn || surfaceDisplay.mode === 'scalar') && (
             <ScalarLegend
-              title={deviationOn ? t('cad.deviation.legend') : t(`cad.curvature.${curvatureKind}` as MessageKey)}
+              title={deviationOn ? t('cad.deviation.legend') : panelMode ? panelLabel : t(`cad.curvature.${curvatureKind}` as MessageKey)}
               min={deviationOn ? effDevRange.min : surfaceDisplay.mode === 'scalar' ? surfaceDisplay.scalar.min : 0}
               max={deviationOn ? effDevRange.max : surfaceDisplay.mode === 'scalar' ? surfaceDisplay.scalar.max : 1}
               tolerance={deviationOn ? tolerance : surfaceDisplay.mode === 'scalar' ? surfaceDisplay.scalar.tolerance : 0}
               scheme={deviationOn ? 'deviation' : surfaceDisplay.mode === 'scalar' ? surfaceDisplay.scalar.scheme : 'rainbow'}
+              outOfRange={outOfRange}
             />
           )}
           {status === 'loading' && <div className="cad-viewer-overlay">{t('cad.loading')}</div>}
@@ -2058,6 +2279,29 @@ function CadViewerPanel({
                     ×
                   </button>
                 </h4>
+                {panelMode && panel && (
+                  <PanelCheckRow
+                    settings={panel}
+                    onSettings={(next) => setPanelSettings((s) => ({ ...s, [panelMode]: next }))}
+                    canDiff={hasReference}
+                    linePicking={linePickingOn}
+                    linePoints={linePoints.length}
+                    onLinePicking={(on) => {
+                      setLinePicking(on);
+                      if (on) {
+                        setLinePoints([]);
+                        setPanelSettings((s) => ({ gauge: { ...s.gauge, lineDirection: null }, stoning: { ...s.stoning, lineDirection: null } }));
+                        setPivotPicking(false);
+                        setZebraBasePicking(false);
+                        setDatumPicking(null);
+                        chooseMeasureTool(null);
+                        setBoxMode('off');
+                      }
+                    }}
+                    state={panelState}
+                    units={data.units}
+                  />
+                )}
                 <AnalysisSettingsRow
                   mode={analysisMode}
                   zebra={zebra}
@@ -2077,14 +2321,14 @@ function CadViewerPanel({
                     setCurvatureKind(k);
                     setCurvRange(null);
                   }}
-                  range={analysisMode === 'deviation' ? effDevRange : effCurvRange}
-                  onRange={(r) => (analysisMode === 'deviation' ? setDevRange(r) : setCurvRange(r))}
-                  onAutoRange={() => (analysisMode === 'deviation' ? setDevRange(null) : setCurvRange(null))}
-                  linkable={analysisMode === 'deviation' || curvatureKind !== 'absmax'}
+                  range={analysisMode === 'deviation' ? effDevRange : panelMode ? effPanelRange : effCurvRange}
+                  onRange={(r) => (analysisMode === 'deviation' ? setDevRange(r) : panelMode ? setPanelRange(r) : setCurvRange(r))}
+                  onAutoRange={() => (analysisMode === 'deviation' ? setDevRange(null) : panelMode ? setPanelRange(null) : setCurvRange(null))}
+                  linkable={analysisMode === 'deviation' || !!panelMode || curvatureKind !== 'absmax'}
                   linked={rangeLinked}
                   onLinked={setRangeLinked}
-                  tolerance={tolerance}
-                  onTolerance={setTolerance}
+                  tolerance={panelMode ? panelThreshold : tolerance}
+                  onTolerance={panelMode ? setPanelThreshold : setTolerance}
                   units={data.units}
                   valuePins={valuePins}
                   onValuePins={setValuePins}
@@ -2093,6 +2337,8 @@ function CadViewerPanel({
                   valueLinked={valueLinked}
                   onValueLinked={setValueLinked}
                   onClearValueLabels={() => sceneRef.current?.clearValueLabels()}
+                  outOfRange={outRange}
+                  onOutOfRange={setOutRange}
                 />
               </section>
             )}

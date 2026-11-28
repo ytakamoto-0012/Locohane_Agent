@@ -81,6 +81,19 @@ export function asVec3(v: unknown): Vec3 | null {
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
 /** 表示用の数（小数 3 桁まで、末尾の 0 は付けない）。 */
+/**
+ * カラーマップの値（曲率・偏差・3 点ゲージ・砥石）の書式。有効 4 桁で、0.0001 未満は指数で書く
+ * （面ひずみレベルの曲率 1e-6 等が fmtNum では 0 に丸まるため）。1000 以上は fmtNum と同じ。
+ */
+export function fmtScalar(n: number): string {
+  if (!Number.isFinite(n)) return String(n);
+  if (n === 0) return '0';
+  const a = Math.abs(n);
+  if (a >= 1000) return fmtNum(n);
+  if (a < 1e-4) return n.toExponential(2);
+  return String(Number(n.toPrecision(4)));
+}
+
 export function fmtNum(n: number): string {
   const r = Math.round(n * 1000) / 1000;
   return String(Object.is(r, -0) ? 0 : r);

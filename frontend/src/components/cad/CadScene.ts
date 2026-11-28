@@ -38,7 +38,7 @@ import {
   type SplitLayout
 } from './cadData';
 import { asVec3, onCircle, onSphere, unit, type MeasureDraw, type MeasurePick, type MeasureTool, type Vec3 } from './measure';
-import { ZebraLightGuide, applySurfaceDisplay, createSurfaceMaterial, updateSurfaceUniforms, type SurfaceDisplay } from './surfaceShading';
+import { ZebraLightGuide, applySurfaceDisplay, createSurfaceMaterial, updateSurfaceUniforms, type OutOfRangeColors, type SurfaceDisplay } from './surfaceShading';
 
 /** 比較モデル（② ③ ④）を重ねて描くときの、色を決めてもらう前の色。 */
 const COMPARISON_COLOR = '#e5484d';
@@ -396,7 +396,7 @@ export class CadScene {
   // 変換で動かして重ねる（① の座標は動かさない）。レイヤー i + 1 に置き、画面分割ではそのモデルを映す画面だけに描く。
   private comparisons: (ComparisonLayer | null)[] = [];
   // 比較モデルを偏差の色で描く範囲・公差（null ならそれぞれの色の半透明で描く）。
-  private deviationDisplay: { min: number; max: number; tolerance: number } | null = null;
+  private deviationDisplay: { min: number; max: number; tolerance: number; outOfRange?: OutOfRangeColors | null } | null = null;
   // 画面分割（single は分けない）と、画面ごとに映すモデル（0 = ①、1〜3 = ② ③ ④）。
   private split: SplitLayout = 'single';
   private paneModels: number[] = [0];
@@ -784,7 +784,8 @@ export class CadScene {
     const base = (this.stateOfModel(0)?.surfaceDisplay as SurfaceDisplay | undefined) ?? { mode: 'normal' };
     const d = this.deviationDisplay;
     let display: SurfaceDisplay = { mode: 'normal' };
-    if (d && l.values) display = { mode: 'scalar', scalar: { values: l.values, min: d.min, max: d.max, tolerance: d.tolerance, scheme: 'deviation' } };
+    if (d && l.values)
+      display = { mode: 'scalar', scalar: { values: l.values, min: d.min, max: d.max, tolerance: d.tolerance, scheme: 'deviation', outOfRange: d.outOfRange ?? null } };
     else if (base.mode === 'zebra') display = base;
     else if (base.mode === 'scalar' && l.curv) display = { mode: 'scalar', scalar: { ...base.scalar, values: l.curv } };
     this.withModel(i + 1, () => {
@@ -797,7 +798,8 @@ export class CadScene {
             cur.scalar.min === display.scalar.min &&
             cur.scalar.max === display.scalar.max &&
             cur.scalar.tolerance === display.scalar.tolerance &&
-            cur.scalar.scheme === display.scalar.scheme)) &&
+            cur.scalar.scheme === display.scalar.scheme &&
+            (cur.scalar.outOfRange ?? null) === (display.scalar.outOfRange ?? null))) &&
         (cur.mode !== 'zebra' || (display.mode === 'zebra' && cur.zebra === display.zebra));
       if (!same) this.applySurface(display);
       const m = this.standardMaterial as THREE.MeshStandardMaterial | null;
@@ -853,7 +855,7 @@ export class CadScene {
   }
 
   /** 比較モデルを偏差の色で描く（null でそれぞれの色に戻す）。範囲と公差はすべての比較モデルで共通。 */
-  setDeviationDisplay(display: { min: number; max: number; tolerance: number } | null): void {
+  setDeviationDisplay(display: { min: number; max: number; tolerance: number; outOfRange?: OutOfRangeColors | null } | null): void {
     this.deviationDisplay = display;
     this.comparisons.forEach((l, i) => l && this.applyComparisonLook(i));
     this.requestRender();

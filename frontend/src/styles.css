@@ -1400,10 +1400,70 @@
   color: var(--text-muted);
 }
 
+.cad-viewer-legend-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
 .cad-viewer-legend-bar {
+  flex: 1;
   height: 10px;
   margin: 2px 0;
   border-radius: 3px;
+}
+
+/* 範囲外の色（凡例の両端の小さな箱）。 */
+.cad-viewer-legend-out {
+  flex: 0 0 10px;
+  height: 10px;
+  border-radius: 2px;
+  box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.3);
+}
+
+.cad-viewer-num input[type='color'] {
+  width: 2.2em;
+  height: 1.4em;
+  padding: 0;
+}
+
+/* 3 点ゲージ・砥石の計算の進み具合（1 画面は左上、画面分割では各画面のファイル名の下）。 */
+.cad-viewer-progress {
+  position: absolute;
+  top: 30px;
+  left: 4px;
+  z-index: 2;
+  width: 200px;
+  max-width: calc(100% - 8px);
+  padding: 3px 6px 4px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--surface) 90%, transparent);
+  font-size: 11px;
+  pointer-events: none;
+}
+
+.cad-viewer-progress-single {
+  top: 4px;
+}
+
+.cad-viewer-progress-text {
+  margin-bottom: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+.cad-viewer-progress-track {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.cad-viewer-progress-fill {
+  height: 100%;
+  border-radius: 3px;
+  background: var(--accent);
+  transition: width 0.15s linear;
 }
 
 .cad-viewer-legend-ticks {
