@@ -644,7 +644,7 @@ def _finish_answer_body(
     res, picked, colors, message = answer
     if align_state is not None and align_state.changed:
         # ビューアで合わせ直した位置と偏差を、自動保存するビューア用データにも残す（開き直すとその位置から始まる）。
-        _store_alignment(data, align_state)
+        _store_alignment(data, align_state, res.get("deviation_tolerance"))
         res = {**res, "_alignment_changed": True}
     # ブラウザがビューア用データを読み込めなかった・読み込み中に閉じた（CadViewerBar.tsx の CadViewerLoader）。
     # 表示の状態が無いので、自動保存はしない（しないと、隠していた部品を戻したと受け取ってしまう）。
@@ -1072,8 +1072,12 @@ _ALIGN_MAX_FACES = 200_000
 
 
 def _comparison_entries(data: dict) -> list[dict]:
+    """比較モデル ② ③ ④（最大 len(_MARKS) 個。ビューアも 3 個までしか出さない）。
+
+    LLM が書いた・手で編集したビューア用データに 4 個以上あっても、_MARKS[番号] で落ちないよう切り詰める。
+    """
     raw = data.get("comparisons")
-    return [c if isinstance(c, dict) else {} for c in raw] if isinstance(raw, list) else []
+    return [c if isinstance(c, dict) else {} for c in raw[: len(_MARKS)]] if isinstance(raw, list) else []
 
 
 def _usable_comparison(entry: dict) -> bool:
@@ -1237,14 +1241,15 @@ async def align_viewer_model(payload: dict[str, Any]) -> dict[str, Any]:
     datum_mode = "average" if payload.get("datum_mode") == "average" else "priority"
     raw_pad = payload.get("pad_radius")
     pad_radius = float(raw_pad) if isinstance(raw_pad, (int, float)) and not isinstance(raw_pad, bool) and math.isfinite(raw_pad) else 0.0
-    tol = payload.get("tolerance")
-    if isinstance(tol, (int, float)) and not isinstance(tol, bool) and math.isfinite(tol) and tol > 0:
-        state.tolerance = float(tol)
     if state.lock.locked():
         return {"ok": False, "error": "The alignment is still running. Wait until it finishes."}
     results: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
     async with state.lock:
+        # 公差は実行中の計算が使うので、断った要求で書き換えないよう、ロックを持ってから変える。
+        tol = payload.get("tolerance")
+        if isinstance(tol, (int, float)) and not isinstance(tol, bool) and math.isfinite(tol) and tol > 0:
+            state.tolerance = float(tol)
         for model in models:
             try:
                 out = await asyncio.to_thread(_align_compute, state, model, method, faces, datums, dof, datum_mode, pad_radius)
@@ -1269,26 +1274,35 @@ async def align_viewer_model(payload: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True, "results": results, "errors": errors}
 
 
-def _store_alignment(data: dict, state: _AlignState) -> None:
-    """合わせ直した変換・偏差を comparisons[i]["deviation"] に書く（自動保存するビューア用データに残すため）。"""
+def _store_alignment(data: dict, state: _AlignState, tolerance: Any = None) -> None:
+    """合わせ直した変換・偏差を comparisons[i]["deviation"] に書く（自動保存するビューア用データに残すため）。
+
+    統計（stats）も同じ値で求め直す（開き直したビューアは stats をそのまま出すので、前の位置合わせの統計を残さない）。
+    tolerance はビューアで最後に選んでいた公差（無効なら state.tolerance）。
+    """
     import numpy as np
 
-    from ..cad.align import describe_transform
+    from ..cad.align import describe_transform, deviation_stats
     from ..cad.mesh_data import b64
+    from ..cad.reference import comparison_mesh
 
     entries = data.get("comparisons")
     if not isinstance(entries, list):
         return
+    tol = float(tolerance) if isinstance(tolerance, (int, float)) and not isinstance(tolerance, bool) and math.isfinite(tolerance) and tolerance > 0 else state.tolerance
     for model in state.models:
         if not model.changed or model.values is None or not 0 <= model.number < len(entries):
             continue
         entry = dict(entries[model.number])
         dev = dict(entry.get("deviation") or {})
+        values = np.asarray(model.values, dtype=np.float32)
+        target = model.target if model.target is not None else comparison_mesh(entry)
         dev.update(
-            values=b64(np.asarray(model.values, dtype=np.float32), "f4"),
+            values=b64(values, "f4"),
             transform=describe_transform(model.transform)["matrix"],
             alignment=model.alignment,
-            tolerance=state.tolerance,
+            tolerance=tol,
+            stats=deviation_stats(values, target.vertex_weights(), tol),
         )
         entry["deviation"] = dev
         entries[model.number] = entry

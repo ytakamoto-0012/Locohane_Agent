@@ -1385,6 +1385,19 @@ async def test_compare_models_bestfit_and_realign_from_the_viewer(env, tmp_path)
     assert cad_viewer.viewer_package(_viewer.on_show_result) is None
     saved = json.loads(open(out["viewer_data"], encoding="utf-8").read())
     assert np.allclose(np.array(saved["comparisons"][0]["deviation"]["transform"])[:3, 3], T_true[:3, 3], atol=1e-3)
+    # 統計も合わせ直した偏差・ビューアの公差で求め直してある（開き直したビューアは stats をそのまま出す）。
+    saved_dev = saved["comparisons"][0]["deviation"]
+    assert saved_dev["tolerance"] == 0.05
+    assert saved_dev["stats"]["tolerance"] == 0.05 and saved_dev["stats"]["within_tolerance_ratio"] == 1.0
+
+
+def test_comparison_entries_are_capped_at_three() -> None:
+    # LLM が書いたビューア用データに比較モデルが 4 個以上あっても、②③④ の印（_MARKS）の外を指さない。
+    data = {"comparisons": [{"error": str(i)} for i in range(5)] + ["broken"]}
+    entries = cad_viewer._comparison_entries(data)
+    assert [e["error"] for e in entries] == ["0", "1", "2"]
+    summary = cad_viewer._comparison_summary(data, None, [], 0.1)
+    assert [m["model"] for m in summary["models"]] == ["②", "③", "④"]
 
 
 @pytest.mark.asyncio
