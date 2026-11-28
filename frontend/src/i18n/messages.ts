@@ -323,6 +323,7 @@ export const ja = {
   'cad.zebra.resetLight': '光源をリセット',
   'cad.zebra.resetLightTitle':
     '光源の回転 X・Y・Z を 0、平面の光源の基準点を原点、基準点からの距離を既定（手前へモデル半径の 3 倍。視点に固定なら Z、モデルに固定なら −Y）、円筒の長さ・平面の幅と高さを既定（モデル半径の 8 倍）に戻す。照明の形・縞の設定はそのまま',
+  'cad.zebra.size': '光源の大きさ',
   'cad.zebra.tubeLength': '長さ',
   'cad.zebra.tubeLengthTitle':
     '円筒の光源の、軸に沿った長さ（モデルの単位。筒はモデルの中心から両側へ半分ずつ伸びる）。筒の端の外へ抜ける反射は暗くなる。既定はモデル半径の 8 倍',
@@ -976,6 +977,7 @@ const en: Record<MessageKey, string> = {
   'cad.zebra.resetLight': 'Reset lights',
   'cad.zebra.resetLightTitle':
     'Set the light rotation X / Y / Z to 0, the plane light base point to the origin, its distance from the base point to the default (3 × the model radius toward you: Z when fixed to the view, −Y when fixed to the model), and the cylinder length and plane width / height to the default (8 × the model radius). The light shape and stripe settings are kept',
+  'cad.zebra.size': 'Light size',
   'cad.zebra.tubeLength': 'Length',
   'cad.zebra.tubeLengthTitle':
     'Length of the cylinder light along its axis, in model units (the tube extends half of it to each side of the model center). Reflections that leave past the tube ends are dark. Default: 8 × the model radius',

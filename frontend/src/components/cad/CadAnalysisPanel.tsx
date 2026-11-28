@@ -61,6 +61,7 @@ function NumberField({
   min,
   max,
   wide,
+  narrow,
   onChange
 }: {
   label: string;
@@ -71,12 +72,22 @@ function NumberField({
   max?: number;
   /** 指数で書く小さな値（曲率の範囲等）も読めるよう、欄を広くする。 */
   wide?: boolean;
+  /** 2 つを右のパネルの 1 行に並べられるよう、欄を狭くする（光源の幅・高さ）。 */
+  narrow?: boolean;
   onChange: (v: number) => void;
 }) {
   return (
     <label className="cad-viewer-chip cad-viewer-num" title={title ?? label}>
       {label}
-      <NumberInput value={value} step={step} min={min} max={max} aria-label={title ?? label} style={wide ? { width: '8em' } : undefined} onChange={onChange} />
+      <NumberInput
+        value={value}
+        step={step}
+        min={min}
+        max={max}
+        aria-label={title ?? label}
+        style={wide ? { width: '8em' } : narrow ? { width: '4.5em' } : undefined}
+        onChange={onChange}
+      />
     </label>
   );
 }
@@ -179,7 +190,12 @@ export function AnalysisSettingsRow(p: SettingsProps) {
                 {t(`cad.zebra.orient.${o}` as MessageKey)}
               </button>
             ))}
-            {/* 光源の大きさ（円筒は軸に沿った長さ、平面はパネルの幅・高さ。モデルの単位。正の数だけ受け付ける）。 */}
+            {/* 光源の大きさ（円筒は軸に沿った長さ、平面はパネルの幅・高さ。モデルの単位。正の数だけ受け付ける）。
+                向きのボタンと混ざって折り返さないよう、小見出しを付けて 1 行にまとめる。 */}
+            <span className="cad-viewer-row-label" title={t(z.light === 'cylinder' ? 'cad.zebra.tubeLengthTitle' : 'cad.zebra.planeWidthTitle')}>
+              {t('cad.zebra.size')}
+              {p.units !== 'unknown' ? ` (${p.units})` : ''}
+            </span>
             {(z.light === 'cylinder'
               ? ([['tubeLength', 'cad.zebra.tubeLength', 'cad.zebra.tubeLengthTitle']] as const)
               : ([
@@ -193,12 +209,12 @@ export function AnalysisSettingsRow(p: SettingsProps) {
                 title={t(title)}
                 value={z[key]}
                 step={offsetStep([z[key]])}
+                narrow
                 onChange={(v) => {
                   if (v > 0) p.onZebra({ ...z, [key]: v });
                 }}
               />
             ))}
-            {p.units !== 'unknown' && <span className="cad-viewer-unit">{p.units}</span>}
           </>
         )}
         <span className="cad-viewer-sep" />
