@@ -1290,6 +1290,14 @@
   cursor: crosshair;
 }
 
+/* ゼブラの光源のギズモのつまみ（輪・矢印）にマウスを乗せている・ドラッグしている間。 */
+.cad-viewer-canvas.cad-viewer-light-dragging {
+  cursor: grab;
+}
+.cad-viewer-canvas.cad-viewer-light-dragging:active {
+  cursor: grabbing;
+}
+
 /* 確定・キャンセルを押した後、閉じるまでの間は操作を受け付けない（処理中の表示だけ出す）。 */
 .cad-viewer-bar.cad-viewer-busy .cad-viewer-toolbar,
 .cad-viewer-bar.cad-viewer-busy .cad-viewer-measure-bar,

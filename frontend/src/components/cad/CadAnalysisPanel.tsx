@@ -93,6 +93,9 @@ interface SettingsProps {
   /** 平面の光源の基準点をクリックで選んでいる最中か。 */
   basePicking: boolean;
   onBasePicking: (on: boolean) => void;
+  /** 3D ビューの左ドラッグで光源の向き・位置を動かしている最中か。 */
+  lightDrag: boolean;
+  onLightDrag: (on: boolean) => void;
   curvatureKind: CurvatureKind;
   onCurvatureKind: (k: CurvatureKind) => void;
   range: RangeState;
@@ -199,6 +202,15 @@ export function AnalysisSettingsRow(p: SettingsProps) {
           />
         )}
         <span className="cad-viewer-sep" />
+        <button
+          type="button"
+          className={`cad-viewer-chip${p.lightDrag ? ' active' : ''}`}
+          aria-pressed={p.lightDrag}
+          title={t(z.light === 'plane' ? 'cad.zebra.dragPlaneTitle' : 'cad.zebra.dragTitle')}
+          onClick={() => p.onLightDrag(!p.lightDrag)}
+        >
+          {t('cad.zebra.drag')}
+        </button>
         {ZEBRA_ROT_AXES.map(([axis, key]) => (
           <NumberField
             key={key}

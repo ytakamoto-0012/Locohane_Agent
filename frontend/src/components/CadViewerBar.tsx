@@ -672,6 +672,8 @@ function CadViewerPanel({
   const [zebra, setZebra] = useState<ZebraSettings>(() => defaultZebra(data.bbox));
   // ゼブラの平面の光源の「基準点」: 次にクリックした点を基準点にする（その 1 回だけ）。
   const [zebraBasePicking, setZebraBasePicking] = useState(false);
+  // ゼブラの「ドラッグで調整」: 光源の中心に X・Y・Z の軸のギズモを出し、輪・矢印のドラッグで光源の向き・位置を動かす。
+  const [zebraLightDrag, setZebraLightDrag] = useState(false);
   const [curvatureKind, setCurvatureKind] = useState<CurvatureKind>('mean');
   const [curvRange, setCurvRange] = useState<RangeState | null>(null);
   // 範囲外の値の色（曲率・偏差・3 点ゲージ・砥石で共通）。既定でオン。
@@ -1083,6 +1085,7 @@ function CadViewerPanel({
             onBoxPick: boxPick,
             onPivotSet: () => setPivotPicking(false),
             onZebraBasePick: (p) => pointPickRef.current(p),
+            onZebraLightDrag: setZebra,
             onMeasurePick: measurePick,
             onPmiClick: (id) => selectPmiRef.current(id),
             onDatumPick: (p) => datumPickRef.current(p),
@@ -1125,6 +1128,16 @@ function CadViewerPanel({
     // 3 点ゲージ・砥石の向きの 2 点も、同じ「クリックした点を返す」しくみで拾う（pointPickRef で振り分ける）。
     sceneRef.current?.setZebraBasePicking(basePickingOn || linePickingOn);
   }, [basePickingOn, linePickingOn, status]);
+  // 光源をドラッグで動かせるのはゼブラの表示中だけ。範囲選択・回転中心・計測を後から選んだら、そちらを優先する
+  // （どちらも左ボタンの操作なので、重ねない）。
+  const lightDragOn = zebraLightDrag && analysisMode === 'zebra' && boxMode === 'off' && !pivotPicking && !measureTool;
+  useEffect(() => {
+    sceneRef.current?.setZebraLightDragging(lightDragOn);
+  }, [lightDragOn, status]);
+  useEffect(() => {
+    // ほかの操作を選んだら、光源のドラッグは終える（やめた後に勝手に戻らないように）。
+    if (boxMode !== 'off' || pivotPicking || measureTool) setZebraLightDrag(false);
+  }, [boxMode, pivotPicking, measureTool]);
   const pointPickRef = useRef<(p: Vec3) => void>(() => {});
   pointPickRef.current = (p) => {
     if (!linePickingOn) {
@@ -1299,6 +1312,7 @@ function CadViewerPanel({
     void topologyVersion;
     if (pivotPicking) return t('cad.hintPivot');
     if (basePickingOn) return t('cad.hintZebraBase');
+    if (lightDragOn) return t(zebra.light === 'plane' ? 'cad.hintZebraDragPlane' : 'cad.hintZebraDrag');
     if (datumPickingOn && datumPicking) return t(datumKind === 'hole' ? 'cad.hintDatumHole' : 'cad.hintDatumPoint', { name: datumLabel(datumPicking, t) });
     if (linePickingOn) return t('cad.hintPanelLine', { n: linePoints.length + 1 });
     let item = hover ? describeItem(hover) : '';
@@ -1347,7 +1361,7 @@ function CadViewerPanel({
     }
     if (!item && colormapOn && valuePins && valueRegion) return t('cad.valueLabel.regionHint');
     return item || t(boxMode === 'off' ? 'cad.hint' : 'cad.hintBox');
-  }, [hover, data, dataOf, describeItem, t, boxMode, pivotPicking, basePickingOn, datumPickingOn, datumPicking, datumKind, measureTool, measureError, pending, holeAngle, holeSizeTol, mode, topologyVersion, scalarHover, analysisMode, curvatureKind, compareHover, deviationOn, panelMode, panelLabel, linePickingOn, linePoints, colormapOn, valuePins, valueRegion]);
+  }, [hover, data, dataOf, describeItem, t, boxMode, pivotPicking, basePickingOn, lightDragOn, zebra.light, datumPickingOn, datumPicking, datumKind, measureTool, measureError, pending, holeAngle, holeSizeTol, mode, topologyVersion, scalarHover, analysisMode, curvatureKind, compareHover, deviationOn, panelMode, panelLabel, linePickingOn, linePoints, colormapOn, valuePins, valueRegion]);
 
   const selectAll = () => {
     const ids = sceneRef.current?.selectableIds(mode) ?? [];
@@ -1551,6 +1565,7 @@ function CadViewerPanel({
       chooseMeasureTool(null);
     } else if (pivotPicking) setPivotPicking(false);
     else if (basePickingOn) setZebraBasePicking(false);
+    else if (lightDragOn) setZebraLightDrag(false);
     else if (linePickingOn) setLinePicking(false);
     else if (datumPickingOn) setDatumPicking(null);
     else if (boxMode !== 'off') setBoxMode('off');
@@ -1708,6 +1723,7 @@ function CadViewerPanel({
       chooseMeasureTool(null);
       setPivotPicking(false);
       setZebraBasePicking(false);
+      setZebraLightDrag(false);
       setLinePicking(false);
     }
   };
@@ -2316,6 +2332,20 @@ function CadViewerPanel({
                   onBasePicking={(on) => {
                     setZebraBasePicking(on);
                     if (on) {
+                      setZebraLightDrag(false);
+                      setPivotPicking(false);
+                      setDatumPicking(null);
+                      chooseMeasureTool(null);
+                      setBoxMode('off');
+                    }
+                  }}
+                  lightDrag={lightDragOn}
+                  onLightDrag={(on) => {
+                    setZebraLightDrag(on);
+                    if (on) {
+                      // 動かす光源が見えるよう、光源の表示もオンにする。
+                      setZebra((z) => (z.showLights ? z : { ...z, showLights: true }));
+                      setZebraBasePicking(false);
                       setPivotPicking(false);
                       setDatumPicking(null);
                       chooseMeasureTool(null);

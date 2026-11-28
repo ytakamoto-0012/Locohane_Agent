@@ -315,6 +315,14 @@ export const ja = {
   'cad.zebra.anchorTitle':
     '基準点 + X・Y・Z の位置に合わせるパネルの点を、パネルの中央か、いちばん下の蛍光灯の中央（垂直に並べたときは蛍光灯の下端）で切り替える。床からの高さで置くときは最下段にする。回転もこの点の周りに回る',
   'cad.hintZebraBase': '平面の光源の基準点にする点をクリックしてください（もう一度「基準点」を押すとやめる）。',
+  'cad.hintZebraDrag': '光源の中心の輪をドラッグすると、その軸（赤 = X・緑 = Y・青 = Z）の周りに光源を回す。輪の外のドラッグは視点の操作。',
+  'cad.hintZebraDragPlane':
+    '光源の中心の輪をドラッグするとその軸（赤 = X・緑 = Y・青 = Z）の周りに回し、矢印をドラッグするとその軸に沿って動かす。ギズモの外のドラッグは視点の操作。',
+  'cad.zebra.drag': 'ドラッグで調整',
+  'cad.zebra.dragTitle':
+    '光源を回す中心（モデルの中心）に X・Y・Z の軸の輪を出し、輪をドラッグしてその軸の周りに光源を回す（結果は回転 X・Y・Z の欄に入る）。軸は回転の欄と同じ（視点に固定なら画面の右・上・手前、モデルに固定ならワールドの X・Y・Z）',
+  'cad.zebra.dragPlaneTitle':
+    '光源の位置を合わせる点に X・Y・Z の軸の輪と矢印を出す。輪をドラッグするとその軸の周りに回し（回転 X・Y・Z の欄）、矢印をドラッグするとその軸に沿って動かす（基準点からの X・Y・Z の欄）。軸は回転の欄と同じ',
   'cad.hintDatumPoint': 'データム {name} にする点をクリックしてください（Esc でやめる）。',
   'cad.hintDatumHole': '{name} にする基準穴（穴の縁・壁・円のエッジ・円筒面）をクリックしてください（Esc でやめる）。',
   'cad.zebra.fixedView': '照明: 視点に固定',
@@ -927,6 +935,14 @@ const en: Record<MessageKey, string> = {
   'cad.zebra.anchorTitle':
     'Which point of the panel goes to the base point + X / Y / Z: the panel center, or the center of the bottom tube (the lower end of the tubes when they run vertically). Use the bottom tube to place the lights by height above the floor. Rotation turns about this point too',
   'cad.hintZebraBase': 'Click the point to use as the base point of the plane light (press "Base point" again to stop).',
+  'cad.hintZebraDrag': 'Drag a ring at the light center to turn the lights about that axis (red = X, green = Y, blue = Z). Dragging elsewhere moves the view.',
+  'cad.hintZebraDragPlane':
+    'Drag a ring at the light to turn it about that axis (red = X, green = Y, blue = Z), or an arrow to move it along that axis. Dragging elsewhere moves the view.',
+  'cad.zebra.drag': 'Drag to adjust',
+  'cad.zebra.dragTitle':
+    'Shows X / Y / Z rings at the center the lights turn about (the model center); drag a ring to turn the lights about that axis (the result goes into the rotation X / Y / Z fields). The axes are those of the rotation fields (screen right / up / toward you when fixed to the view, world X / Y / Z when fixed to the model)',
+  'cad.zebra.dragPlaneTitle':
+    'Shows X / Y / Z rings and arrows at the point the light is placed by. Drag a ring to turn it about that axis (rotation X / Y / Z fields), or an arrow to move it along that axis (X / Y / Z from the base point fields). The axes are those of the rotation fields',
   'cad.hintDatumPoint': 'Click the point to use as datum {name} (Esc to stop).',
   'cad.hintDatumHole': 'Click the datum hole for {name}: a hole rim, a hole wall, a circular edge or a cylindrical face (Esc to stop).',
   'cad.zebra.fixedView': 'Lights: fixed to view',

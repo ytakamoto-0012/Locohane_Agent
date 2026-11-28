@@ -501,6 +501,80 @@ export function planeAnchorShift(zebra: ZebraSettings, radius: number): number {
   return h - h / Math.max(1, Math.min(MAX_ZEBRA_STRIPES, zebra.stripes));
 }
 
+/**
+ * 光源のギズモ（zebraGizmo.ts）のつまみ。move = 軸に沿って動かす（平面の光源だけ）、rotate = 軸の周りに回す。
+ * axis は 0〜2 = X・Y・Z で、回転・位置の欄と同じ軸（視点に固定なら画面の右・上・手前、モデルに固定ならワールドの X・Y・Z）。
+ */
+export interface ZebraHandle {
+  kind: 'move' | 'rotate';
+  axis: 0 | 1 | 2;
+}
+
+/** 回転・位置の欄の X・Y・Z の軸の向き（視点に固定ならカメラの姿勢、モデルに固定ならワールド）。 */
+export function zebraAxesQuaternion(zebra: ZebraSettings, camQ: THREE.Quaternion): THREE.Quaternion {
+  return zebra.viewFixed ? camQ.clone() : new THREE.Quaternion();
+}
+
+/** 光源を回す中心（ギズモを置く点）。平面は位置を合わせる点（基準点 + X・Y・Z の距離）、ドーム・円筒はモデルの中心。 */
+export function zebraPivot(zebra: ZebraSettings, camQ: THREE.Quaternion, center: THREE.Vector3): THREE.Vector3 {
+  return zebra.light === 'plane' ? planeAnchorPoint(zebra, zebraAxesQuaternion(zebra, camQ)) : center.clone();
+}
+
+/** 小数点以下を、step の桁にそろえる（step は 10 のべき乗の目安）。 */
+function roundTo(v: number, step: number): number {
+  if (!(step > 0)) return v;
+  const p = Math.pow(10, Math.floor(Math.log10(step)));
+  // 浮動小数点の端数（0.30000000000000004 など）を落とす。
+  return Number((Math.round(v / p) * p).toPrecision(12));
+}
+
+/**
+ * ギズモのつまみ handle をつかんで、画面上で (dx, dy) ピクセル（右・下が正）ドラッグした後の設定を返す。
+ * grab はつかんだ点（ワールド。回転では輪の上の点）、pivot はギズモの中心、worldPerPixel は画面の 1 ピクセルのワールドでの長さ。
+ * つかんだ点がマウスに付いてくるよう、ドラッグを軸（移動）・輪の接線（回転）の画面上の向きに写して量を決める。
+ * 回転は今の照明の向きに軸の周りの回転を足し、X・Y・Z の角度（X → Y → Z の順。updateSurfaceUniforms と同じ）に直す。
+ * 毎回ドラッグを始めたときの設定 start から計算するので、丸めの誤差はたまらない。
+ */
+export function dragZebraLight(
+  start: ZebraSettings,
+  camQ: THREE.Quaternion,
+  handle: ZebraHandle,
+  grab: THREE.Vector3,
+  pivot: THREE.Vector3,
+  dx: number,
+  dy: number,
+  worldPerPixel: number
+): ZebraSettings {
+  const s = Math.max(worldPerPixel, 1e-12);
+  const base = zebraAxesQuaternion(start, camQ);
+  const axis = new THREE.Vector3(handle.axis === 0 ? 1 : 0, handle.axis === 1 ? 1 : 0, handle.axis === 2 ? 1 : 0).applyQuaternion(base);
+  const camRight = new THREE.Vector3(1, 0, 0).applyQuaternion(camQ);
+  const camUp = new THREE.Vector3(0, 1, 0).applyQuaternion(camQ);
+  // ワールドの向き v に 1 だけ進んだときの、画面上の移動（ピクセル。平行投影なので場所によらない）。
+  const toScreen = (v: THREE.Vector3) => ({ x: v.dot(camRight) / s, y: -v.dot(camUp) / s });
+  // ドラッグを、画面上の向き p に沿った量（p の長さを 1 進む単位として）にする。p が短すぎる（ほぼ画面の奥向き）ときは縦のドラッグを使う。
+  const along = (p: { x: number; y: number }, fallback: number) => {
+    const len2 = p.x * p.x + p.y * p.y;
+    return len2 > 0.04 / (s * s) ? (dx * p.x + dy * p.y) / len2 : fallback;
+  };
+  if (handle.kind === 'move') {
+    const t = along(toScreen(axis), -dy * s);
+    const off: [number, number, number] = [...(start.planeOffset ?? DEFAULT_ZEBRA.planeOffset)];
+    off[handle.axis] = roundTo(off[handle.axis] + t, s);
+    return { ...start, planeOffset: off };
+  }
+  // 輪の上のつかんだ点が、軸の周りに 1 ラジアン回ったときに動く向き（接線）。
+  const tangent = new THREE.Vector3().crossVectors(axis, grab.clone().sub(pivot));
+  const angle = along(toScreen(tangent), -dy * 0.01);
+  const rot = new THREE.Quaternion()
+    .setFromEuler(new THREE.Euler((start.rotXDeg || 0) * DEG, (start.rotYDeg || 0) * DEG, (start.rotZDeg || 0) * DEG, 'XYZ'))
+    .premultiply(base)
+    .premultiply(new THREE.Quaternion().setFromAxisAngle(axis, angle));
+  const e = new THREE.Euler().setFromQuaternion(base.clone().invert().multiply(rot), 'XYZ');
+  const deg = (a: number) => roundTo(a / DEG, 0.1);
+  return { ...start, rotXDeg: deg(e.x), rotYDeg: deg(e.y), rotZDeg: deg(e.z) };
+}
+
 /** 表示の設定を材質に入れる。 */
 export function applySurfaceDisplay(material: THREE.ShaderMaterial, display: SurfaceDisplay): void {
   const u = material.uniforms;

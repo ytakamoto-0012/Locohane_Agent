@@ -2147,6 +2147,11 @@ switch the face display (press again for the normal display). Drawing is done by
   the panel's bottom edge, when they run vertically), which makes it easy to place the lights by height above the floor. The tubes sit one in the
   middle of each of the equal sections the panel is split into (none is cut at the edges).
   The default distance is 3 × the model radius toward you (view Z). The panel faces along the lights' front direction.
+  While "Drag to adjust" is on, a gizmo with the X / Y / Z axes of the rotation and position fields (red, green, blue) is shown at the center the lights
+  turn about (the anchor for the plane, the model center for the dome and cylinder; it also turns "Show lights" on; Esc stops). Dragging a ring turns the
+  lights about that axis (rotation X / Y / Z fields); for the plane light, dragging an arrow moves it along that axis (X / Y / Z from the base point fields).
+  The amount follows the mouse at the grabbed point. Dragging or clicking outside the gizmo moves the view or selects as usual; choosing box select,
+  the rotation center or a measurement ends it (`frontend/src/components/cad/zebraGizmo.ts`, `CadScene.setZebraLightDragging`, `surfaceShading.dragZebraLight`).
   Broken stripes = a step (G0 break), kinked = a tangent break (G1), a sudden change of bend = a curvature break (G2).
   "Show lights" draws the lights in 3D (`ZebraLightGuide`): their shape (a sphere of radius 3R for the dome, a tube of radius 3R and ±4R along the axis
   for the cylinder, a panel with side 8R for the plane; R is the model radius; the shape itself is very faint), the center line of each tube (bright

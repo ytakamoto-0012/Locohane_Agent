@@ -38,7 +38,20 @@ import {
   type SplitLayout
 } from './cadData';
 import { asVec3, onCircle, onSphere, unit, type MeasureDraw, type MeasurePick, type MeasureTool, type Vec3 } from './measure';
-import { ZebraLightGuide, applySurfaceDisplay, createSurfaceMaterial, updateSurfaceUniforms, type OutOfRangeColors, type SurfaceDisplay } from './surfaceShading';
+import {
+  ZebraLightGuide,
+  applySurfaceDisplay,
+  createSurfaceMaterial,
+  dragZebraLight,
+  updateSurfaceUniforms,
+  type OutOfRangeColors,
+  type SurfaceDisplay,
+  zebraAxesQuaternion,
+  zebraPivot,
+  type ZebraHandle,
+  type ZebraSettings
+} from './surfaceShading';
+import { GIZMO_PIXELS, ZebraGizmo } from './zebraGizmo';
 
 /** 比較モデル（② ③ ④）を重ねて描くときの、色を決めてもらう前の色。 */
 const COMPARISON_COLOR = '#e5484d';
@@ -130,6 +143,8 @@ export interface CadSceneCallbacks {
   onPivotSet?: () => void;
   /** ゼブラの平面の光源の「基準点」でクリックした点（ワールド座標。ビューアは指定のモードを終える）。 */
   onZebraBasePick?: (p: [number, number, number]) => void;
+  /** ゼブラの光源をドラッグで動かしたとき（setZebraLightDragging の間。動かした後の設定を、動かすたびに返す）。 */
+  onZebraLightDrag?: (z: ZebraSettings) => void;
   /** 曲率・偏差の表示中、マウスの下の面の上の値（面に当たらなければ null）。 */
   onScalarHover?: (value: number | null) => void;
   /** 計測のモード（setMeasureTool）でクリックした点・要素。選択はしない。 */
@@ -348,6 +363,20 @@ export class CadScene {
   // true の間は、クリックした点を回転の中心にする（選択はしない）。
   private pivotPicking = false;
   private zebraBasePicking = false;
+  /** true の間、ゼブラの光源を動かすギズモを出す（setZebraLightDragging）。 */
+  private zebraLightDragging = false;
+  private zebraGizmo: ZebraGizmo | null = null;
+  /** ギズモのつまみをドラッグしている最中の、押した位置・始めたときの設定・つまみ・つかんだ点・中心・1 ピクセルのワールドでの長さ。 */
+  private lightDrag: {
+    pointerId: number;
+    x: number;
+    y: number;
+    start: ZebraSettings;
+    handle: ZebraHandle;
+    grab: THREE.Vector3;
+    pivot: THREE.Vector3;
+    worldPerPixel: number;
+  } | null = null;
   // 指定した回転の中心の印（形の中心に戻したら隠す）。
   private pivotMarker: THREE.Points | null = null;
   // 「回転中心」で指定した点。全体表示・視点の切り替えまで、移動や拡大縮小をしても回転の中心として残す。
@@ -529,6 +558,11 @@ export class CadScene {
     container.addEventListener('pointerdown', this.trackPane, true);
     container.addEventListener('wheel', this.trackPane, true);
     container.addEventListener('pointermove', this.trackPaneHover, true);
+    // ゼブラの光源のギズモのつまみを押したときは捕捉段階で受け、ArcballControls・選択へは渡さない（視点が回らないように）。
+    container.addEventListener('pointerdown', this.handleLightDragDown, true);
+    container.addEventListener('pointermove', this.handleLightDragMove, true);
+    container.addEventListener('pointerup', this.handleLightDragEnd, true);
+    container.addEventListener('pointercancel', this.handleLightDragEnd, true);
     this.resize();
     this.setView('iso');
 
@@ -2537,6 +2571,87 @@ export class CadScene {
     this.renderer.domElement.classList.toggle('cad-viewer-point-picking', on);
   }
 
+  /**
+   * true の間、ゼブラの光源を回す中心（平面は位置を合わせる点、ドーム・円筒はモデルの中心）に、回転・位置の欄と同じ X・Y・Z の
+   * 軸のギズモを出す。輪をドラッグするとその軸の周りに回し、矢印（平面の光源だけ）をドラッグするとその軸に沿って動かす
+   * （onZebraLightDrag で返す）。ギズモの外のドラッグ・クリックは、ふつうの視点の操作・選択になる。
+   */
+  setZebraLightDragging(on: boolean): void {
+    this.zebraLightDragging = on;
+    if (!on) this.lightDrag = null;
+    if (on && !this.zebraGizmo) {
+      this.zebraGizmo = new ZebraGizmo();
+      this.scene.add(this.zebraGizmo.group);
+    }
+    if (!on) this.setGizmoActive(null);
+    this.requestRender();
+  }
+
+  /** ギズモを出しているか（ゼブラの表示中で、setZebraLightDragging がオン）。 */
+  private gizmoShown(): boolean {
+    const display = this.stateOfModel(0)?.surfaceDisplay as SurfaceDisplay | undefined;
+    return this.zebraLightDragging && !!this.zebraGizmo && display?.mode === 'zebra';
+  }
+
+  /** マウスの下のギズモのつまみ（① を映す画面でだけ当てる）。 */
+  private gizmoPickAt(clientX: number, clientY: number): { handle: ZebraHandle; point: THREE.Vector3 } | null {
+    if (!this.gizmoShown()) return null;
+    const ndc = this.ndcAt(clientX, clientY);
+    if (!ndc) return null;
+    this.raycaster.setFromCamera(ndc, this.camera);
+    return this.zebraGizmo?.pick(this.raycaster) ?? null;
+  }
+
+  private setGizmoActive(handle: ZebraHandle | null): void {
+    if (this.zebraGizmo?.setActive(handle)) this.requestRender();
+    this.renderer.domElement.classList.toggle('cad-viewer-light-dragging', !!handle);
+  }
+
+  private readonly handleLightDragDown = (e: PointerEvent) => {
+    if (e.button !== 0 || e.target !== this.renderer.domElement) return;
+    const display = this.stateOfModel(0)?.surfaceDisplay as SurfaceDisplay | undefined;
+    if (display?.mode !== 'zebra') return;
+    const hit = this.gizmoPickAt(e.clientX, e.clientY);
+    if (!hit) return;
+    // つまみを押したときだけ、視点の操作・選択に渡さずに光源を動かす。
+    e.stopPropagation();
+    e.preventDefault();
+    this.lightDrag = {
+      pointerId: e.pointerId,
+      x: e.clientX,
+      y: e.clientY,
+      start: display.zebra,
+      handle: hit.handle,
+      grab: hit.point,
+      pivot: zebraPivot(display.zebra, this.camera.quaternion, this.center),
+      worldPerPixel: this.worldPerPixel()
+    };
+    this.setGizmoActive(hit.handle);
+    this.container.setPointerCapture(e.pointerId);
+  };
+
+  private readonly handleLightDragMove = (e: PointerEvent) => {
+    const d = this.lightDrag;
+    if (!d) {
+      // ドラッグしていないときは、マウスの下のつまみを目立たせる。
+      if (e.buttons === 0 && this.zebraLightDragging) this.setGizmoActive(this.gizmoPickAt(e.clientX, e.clientY)?.handle ?? null);
+      return;
+    }
+    if (e.pointerId !== d.pointerId) return;
+    e.stopPropagation();
+    const next = dragZebraLight(d.start, this.camera.quaternion, d.handle, d.grab, d.pivot, e.clientX - d.x, e.clientY - d.y, d.worldPerPixel);
+    this.callbacks.onZebraLightDrag?.(next);
+  };
+
+  private readonly handleLightDragEnd = (e: PointerEvent) => {
+    const d = this.lightDrag;
+    if (!d || e.pointerId !== d.pointerId) return;
+    e.stopPropagation();
+    this.lightDrag = null;
+    if (this.container.hasPointerCapture(e.pointerId)) this.container.releasePointerCapture(e.pointerId);
+    this.setGizmoActive(this.gizmoPickAt(e.clientX, e.clientY)?.handle ?? null);
+  };
+
   /** p を回転の中心にする。向きは変えずに平行移動して、p を画面の中央に寄せる（ArcballControls は常に中心を見るため）。 */
   private setPivot(p: THREE.Vector3): void {
     // 今の回転中心までの奥行きを保ったまま、p が画面の中央に来る位置へカメラを平行移動する
@@ -2700,6 +2815,10 @@ export class CadScene {
     this.container.removeEventListener('pointerdown', this.trackPane, true);
     this.container.removeEventListener('wheel', this.trackPane, true);
     this.container.removeEventListener('pointermove', this.trackPaneHover, true);
+    this.container.removeEventListener('pointerdown', this.handleLightDragDown, true);
+    this.container.removeEventListener('pointermove', this.handleLightDragMove, true);
+    this.container.removeEventListener('pointerup', this.handleLightDragEnd, true);
+    this.container.removeEventListener('pointercancel', this.handleLightDragEnd, true);
     const el = this.renderer.domElement;
     el.removeEventListener('pointerdown', this.handlePointerDown);
     el.removeEventListener('pointerup', this.handlePointerUp);
@@ -3618,6 +3737,17 @@ export class CadScene {
       updateSurfaceUniforms(this.surfaceMaterial, this.camera, this.surfaceDisplay.mode === 'zebra' ? this.surfaceDisplay.zebra : null);
       if (this.lightGuide?.group.visible && this.surfaceDisplay.mode === 'zebra') {
         this.lightGuide.update(this.surfaceDisplay.zebra, this.center, this.radius);
+      }
+    }
+    if (this.zebraGizmo) {
+      // 光源のギズモは、回す中心に回転・位置の欄と同じ軸で、画面の上で同じ大きさに描く。
+      const shown = this.gizmoShown();
+      this.zebraGizmo.group.visible = shown;
+      const display = this.stateOfModel(0)?.surfaceDisplay as SurfaceDisplay | undefined;
+      if (shown && display?.mode === 'zebra') {
+        const z = display.zebra;
+        const q = this.camera.quaternion;
+        this.zebraGizmo.update(zebraPivot(z, q, this.center), zebraAxesQuaternion(z, q), GIZMO_PIXELS * this.worldPerPixel(), z.light === 'plane');
       }
     }
     this.comparisons.forEach((l, i) => {
