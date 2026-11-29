@@ -1732,7 +1732,7 @@ class Config:
     cad_viewer_datum_d_weight: float = 0.3
     cad_viewer_ai_enabled: bool = True
     cad_viewer_ai_model_role: str = "sub"
-    cad_viewer_ai_max_rounds: int = 6
+    cad_viewer_ai_max_rounds: int = 10
     show_cad_viewer_timeout_seconds: int = 3600
 
     # --- AI の人物設定（[persona]。system_prompt.md の {{persona}}、render_persona_block 参照） ---
@@ -4919,7 +4919,7 @@ def load_config(
         cad_viewer_datum_d_weight=max(0.0, float(os.getenv("CAD_VIEWER_DATUM_D_WEIGHT", cad_viewer.get("datum_d_weight", 0.3)))),
         cad_viewer_ai_enabled=_as_bool(os.getenv("CAD_VIEWER_AI_ENABLED", cad_viewer.get("ai_enabled", True))),
         cad_viewer_ai_model_role=_cad_ai_role(os.getenv("CAD_VIEWER_AI_MODEL_ROLE", cad_viewer.get("ai_model_role", "sub"))),
-        cad_viewer_ai_max_rounds=max(1, min(20, int(os.getenv("CAD_VIEWER_AI_MAX_ROUNDS", cad_viewer.get("ai_max_rounds", 6))))),
+        cad_viewer_ai_max_rounds=max(1, min(20, int(os.getenv("CAD_VIEWER_AI_MAX_ROUNDS", cad_viewer.get("ai_max_rounds", 10))))),
         # 3D ビューア専用のタイムアウト。以前の [user_response_timeouts] show_cad_viewer_seconds は、
         # [cad_viewer] timeout_seconds が無いときだけ使う。環境変数はほかの設定と同じく ini より優先し、
         # 以前の SHOW_CAD_VIEWER_TIMEOUT_SECONDS も CAD_VIEWER_TIMEOUT_SECONDS が無ければ使う（同梱の config.ini には

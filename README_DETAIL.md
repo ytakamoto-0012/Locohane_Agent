@@ -2040,13 +2040,13 @@ three.js はビューアを開いたときだけ読み込む（`frontend/src/com
   内部のギズモ＝回転の中心もカメラと一緒に動かすので、操作が終わるたびに指定した点へ戻す。`CadScene.restoreFixedPivot`）。「全体表示」・視点のボタンでモデルの中心に戻る。
 - **右のパネル（計測・解析の設定）**: 計測・ゼブラ・曲率・偏差・3点ゲージ・砥石・位置合わせのどれかを開いている間だけ、3D 表示の右に出す。
   開いているものを見出し付きで縦に並べ、見出しの × でそれぞれを閉じる（ツールバーのボタンをもう一度押しても閉じる）。
-- **AI（右のパネル）**: ツールバーの「AI」で右のパネルの一番上に会話の窓と指示の入力欄を開く（Enter で送信、Shift+Enter で改行）。
+- **AI（右のパネル）**: 右のパネルの一番上に会話の窓と指示の入力欄がビューアを開いた時点で表示される。ツールバーの「AI」で閉じる・開くを切り替える（Enter で送信、Shift+Enter で改行）。
   「φ5 の穴をすべて赤くして上から見せて」のように書くと、AI がビューアの操作を実行する。ビューアを出している間メインの AI は
   `show_cad_viewer` の答えを待って止まっているので、この AI はビューアから action_callback `cad_viewer_ai`（`src/tools/cad_viewer.py` の
   `viewer_ai_step`、プロンプトと検証は `src/cad/viewer_ai.py`）で LLM を単発で呼ぶ（接続先は `[cad_viewer] ai_model_role`）。
   - **ループ**: ブラウザが回す。指示・モデルの概要・これまでのやり取りを送る → LLM が関数 `viewer_step` を 1 回呼んで操作の並び（`actions`）・
     利用者への返事（`reply`）・終わったか（`done`）を返す → ブラウザが操作を当て、操作ごとの結果（選んだ数・測った値・エラー）を 1 行ずつ
-    やり取りに足す → `done` でなければもう一度送る。上限は `[cad_viewer] ai_max_rounds`（既定 6）。「停止」でいつでも止められ、
+    やり取りに足す → `done` でなければもう一度送る。上限は `[cad_viewer] ai_max_rounds`（既定 10）。「停止」でいつでも止められ、
     曖昧な指示には質問を返して終える。llama-server は関数名を指す `tool_choice` を無視するので、関数を 1 つに絞って `tool_choice="required"` にする
     （関数を呼ばずに本文へ JSON を書いたときは本文から読む）。
   - **要素の一覧は渡さない**: 面は数千〜数十万になるので、LLM にはモデルの概要（形式・大きさ・要素の数・面とエッジの種類の内訳・色の内訳・部品の名前
@@ -2600,7 +2600,7 @@ Claude Code から `/tune-prompt system_prompt` のように実行する。
 | `[cad_viewer]` | `datum_d_weight` | データム D を「優先」で使うときの D の重み（A・B・C を 1 として、既定 0.3。「平均」では使わない） | `CAD_VIEWER_DATUM_D_WEIGHT` |
 | `[cad_viewer]` | `ai_enabled` | ビューアの右のパネルの「AI」（指示した操作を AI がビューアで実行する）を出すか（既定 true） | `CAD_VIEWER_AI_ENABLED` |
 | `[cad_viewer]` | `ai_model_role` | その AI が使う接続先（`main` = `[llm] url`、`sub` = `[llm] sub_url`。無ければ url と同じ。既定 sub） | `CAD_VIEWER_AI_MODEL_ROLE` |
-| `[cad_viewer]` | `ai_max_rounds` | 1 回の指示で AI が「操作する → 結果を見る」を繰り返す回数の上限（1〜20、既定 6） | `CAD_VIEWER_AI_MAX_ROUNDS` |
+| `[cad_viewer]` | `ai_max_rounds` | 1 回の指示で AI が「操作する → 結果を見る」を繰り返す回数の上限（1〜20、既定 10） | `CAD_VIEWER_AI_MAX_ROUNDS` |
 | `[plan]` | `allow_badge_unlock` | Plan Mode バッジの双方向切り替えを許可するか | `PLAN_ALLOW_BADGE_UNLOCK` |
 | `[plan]` | `reset_approval_on_recreate` | 承認済み（Edit Automatically）状態で`create_plan`を再度呼んだ際、`plan_approved`を無条件でリセットしてPlan Modeへ戻すか。`false`なら承認状態を維持したままstepsだけ差し替える | `PLAN_RESET_APPROVAL_ON_RECREATE` |
 | `[plan]` | `reset_approval_on_new_message` | 新しいユーザーメッセージを受け取るたびに`plan_approved`を無条件でリセットしてPlan Modeへ戻すか。`false`なら承認状態をメッセージをまたいで維持する（`thinking_loop_guard`のリトライ上限到達後、ユーザーが続行メッセージを送っても再承認が不要になる） | `PLAN_RESET_APPROVAL_ON_NEW_MESSAGE` |

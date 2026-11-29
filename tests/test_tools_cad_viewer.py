@@ -1535,7 +1535,7 @@ async def test_viewer_ai_step_while_the_viewer_is_open(env, tmp_path, monkeypatc
     monkeypatch.setattr(tools._state, "_LLM_CONFIG", SimpleNamespace(bin_path=[]))
 
     async def on_show(props):
-        assert props["ai_enabled"] is True and props["ai_max_rounds"] == 6
+        assert props["ai_enabled"] is True and props["ai_max_rounds"] == 10
         payload = {"save_id": props["save_id"], "log": [{"role": "user", "text": "上の面を選んで"}], "context": {"model": {"counts": {"faces": 6}}}, "client_ops": list(viewer_ai_mod._OPS)}
         # 古い画面（当てられる操作が足りない・送ってこない）は AI を呼ばずに再読み込みを頼む。
         stale = await cad_viewer.viewer_ai_step({**payload, "client_ops": ["select"]})

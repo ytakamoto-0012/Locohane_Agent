@@ -23,9 +23,16 @@ interface Props {
   onStop: () => void;
   onClear: () => void;
   onClose: () => void;
+  /** ビューアを開いた当初は true: チュートリアルのように光らせて目に留まるようにする。 */
+  intro: boolean;
+  /** パネルに触れたら呼ぶ（光らせるのをやめる）。 */
+  onIntroEnd: () => void;
 }
 
-export function CadAiPanel({ log, busy, maxRounds, disabled, onSend, onStop, onClear, onClose }: Props) {
+export function CadAiPanel({ log, busy, maxRounds, disabled, onSend, onStop, onClear, onClose, intro, onIntroEnd }: Props) {
+  const endIntro = () => {
+    if (intro) onIntroEnd();
+  };
   const { t } = useI18n();
   const [text, setText] = useState('');
   const logRef = useRef<HTMLDivElement>(null);
@@ -41,7 +48,7 @@ export function CadAiPanel({ log, busy, maxRounds, disabled, onSend, onStop, onC
     setText('');
   };
   return (
-    <section className="cad-ai">
+    <section className={`cad-ai${intro ? ' cad-ai-intro' : ''}`} onPointerDown={endIntro} onFocusCapture={endIntro}>
       <h4>
         {t('cad.ai')}
         <button type="button" className="cad-tools-close" aria-label={t('cad.tools.close')} title={t('cad.tools.close')} onClick={onClose}>

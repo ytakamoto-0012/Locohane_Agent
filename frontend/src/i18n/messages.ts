@@ -560,8 +560,7 @@ export const ja = {
   'cad.aiTitle': 'ビューアの操作を AI に頼む（右のパネルに会話の窓が開きます）',
   'cad.ai.input': 'AI への指示',
   'cad.ai.placeholder': '例: φ5 の穴をすべて赤くして上から見せて（Enter で送信、Shift+Enter で改行）',
-  'cad.ai.empty':
-    'したい操作を書いて送ると、AI がビューアで選択・表示・色・視点・計測・解析表示などを行います。形の変更（穴あけ等）は、下の指示欄に書いて「確定」してください。',
+  'cad.ai.empty': 'AI に指示すると、CAD ビューアを操作できます。',
   'cad.ai.send': '送信',
   'cad.ai.stop': '停止',
   'cad.ai.clear': '会話を消す',
@@ -1255,8 +1254,7 @@ const en: Record<MessageKey, string> = {
   'cad.aiTitle': 'Ask the AI to operate the viewer (a conversation window opens in the right panel)',
   'cad.ai.input': 'Instruction for the AI',
   'cad.ai.placeholder': 'e.g. Color all ⌀5 holes red and show them from the top (Enter to send, Shift+Enter for a new line)',
-  'cad.ai.empty':
-    'Write what you want to do and send it: the AI selects, shows / hides, colors, changes the view, measures and switches analysis displays in the viewer. To change the shape (holes etc.), write it in the instruction box below and press Confirm.',
+  'cad.ai.empty': 'Give the AI an instruction to operate the CAD viewer.',
   'cad.ai.send': 'Send',
   'cad.ai.stop': 'Stop',
   'cad.ai.clear': 'Clear conversation',

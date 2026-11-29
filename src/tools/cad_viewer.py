@@ -2165,7 +2165,7 @@ async def _ask_selection(
                 "datum_pad_radius": float(_setting("cad_viewer_datum_pad_radius", 0.0)),
                 # 右のパネルの AI（app.py の cad_viewer_ai）を出すか、1 回の指示で「操作 → 結果を見る」を繰り返す上限。
                 "ai_enabled": bool(_setting("cad_viewer_ai_enabled", True)) and bool(save_id),
-                "ai_max_rounds": int(_setting("cad_viewer_ai_max_rounds", 6)),
+                "ai_max_rounds": int(_setting("cad_viewer_ai_max_rounds", 10)),
             },
         )
         ask_message = cl.AskElementMessage(content=question, element=element, timeout=timeout)

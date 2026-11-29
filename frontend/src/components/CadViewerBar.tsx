@@ -322,7 +322,7 @@ export function CadViewerBar() {
       deviationToleranceDefault={props.deviation_tolerance ?? data.comparisons?.find((c) => c.deviation?.tolerance)?.deviation?.tolerance ?? 0.1}
       datumPadRadiusDefault={defaultPadRadius(props.datum_pad_radius, data)}
       aiEnabled={!!props.ai_enabled && !!props.save_id}
-      aiMaxRounds={Math.max(1, props.ai_max_rounds ?? 6)}
+      aiMaxRounds={Math.max(1, props.ai_max_rounds ?? 10)}
       onSubmit={(selected, colors, message, view, screenshot, measurements) =>
         askUser.callback({
           submitted: true,
@@ -1896,7 +1896,10 @@ function CadViewerPanel({
 
   // ---- 右のパネルの AI（指示した操作をビューアで実行する。app.py の cad_viewer_ai、src/cad/viewer_ai.py、cad/aiOps.ts） ----
   // ループはここで回す: 指示とモデルの概要を送る → AI が操作の並びを返す → ここで当てて結果をやり取りに足す → 終わるまで繰り返す。
-  const [aiOpen, setAiOpen] = useState(false);
+  // 既定で開いておく（AI が使えるとき＝aiEnabled のときだけ表示される）。
+  const [aiOpen, setAiOpen] = useState(true);
+  // 開いた当初だけ AI のパネルをチュートリアルのように光らせる（パネルに触れる・閉じると消え、以後は出さない）。
+  const [aiIntro, setAiIntro] = useState(true);
   const [aiLog, setAiLog] = useState<AiLogEntry[]>([]);
   const [aiBusy, setAiBusy] = useState<CadAiBusy | null>(null);
   const aiLogRef = useRef<AiLogEntry[]>([]);
@@ -3462,7 +3465,12 @@ function CadViewerPanel({
                 onSend={(text) => void askAi(text)}
                 onStop={stopAi}
                 onClear={clearAi}
-                onClose={() => setAiOpen(false)}
+                onClose={() => {
+                  setAiOpen(false);
+                  setAiIntro(false);
+                }}
+                intro={aiIntro}
+                onIntroEnd={() => setAiIntro(false)}
               />
             )}
             {measureOpen && (
