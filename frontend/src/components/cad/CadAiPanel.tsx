@@ -65,7 +65,7 @@ export function CadAiPanel({ log, busy, maxRounds, disabled, onSend, onStop, onC
             </details>
           ) : (
             <div key={i} className={`cad-ai-msg cad-ai-${e.role}`}>
-              {e.role !== 'error' && <span className="cad-ai-who">{e.role === 'user' ? t('cad.ai.you') : t('cad.ai')}</span>}
+              {e.role !== 'error' && <span className="cad-ai-who">{e.role === 'user' ? (e.from === 'agent' ? t('cad.ai.agent') : t('cad.ai.you')) : t('cad.ai')}</span>}
               <span className="cad-ai-text">{e.text || (e.role === 'ai' ? t('cad.ai.noReply') : '')}</span>
             </div>
           )

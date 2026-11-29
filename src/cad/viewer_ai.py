@@ -363,9 +363,10 @@ Operations (fields other than 'op' are optional unless marked required):
     is shown. To change the settings of a display (light, stripes, ranges, lengths, ...) use zebra / curvature / deviation /
     panel_check below; they also switch the display, so analysis is not needed then.
 - saved_view {name} (a saved zebra view setting)
-- measure {tool: radius|distance|pointEdge|planes, items: [{kind, id}]} (no items = the current selection; radius: 1 cylinder /
+- measure {tool: radius|distance|pointEdge|planes|arc3, items: [{kind, id}]} (no items = the current selection; radius: 1 cylinder /
     sphere / cone / torus face or circle edge; distance: 2 vertices (or elements, measured between their centers); pointEdge:
-    a vertex then an edge; planes: 2 planar faces -> distance if parallel, else the angle). The values come back as results.
+    a vertex then an edge; planes: 2 planar faces -> distance if parallel, else the angle; arc3: 3 vertices -> the circle
+    through them). The values come back as results.
 - measure_mode {tool or null}: let the user measure by clicking (for points on surfaces, which you cannot pick); clear_measurements
 - query {target: faces|edges|vertices|parts|holes|outers|features|selection|measurements|colors, where, limit (default 20, max 50)}:
     lists matching elements with their values (no change to the view). Use it to look before you act.
@@ -424,17 +425,40 @@ def normalize_log(raw: Any) -> list[dict[str, str]]:
         text = _clip(item.get("text"), MAX_ENTRY_CHARS).strip()
         if text:
             out.append({"role": role, "text": text})
-    out = out[-MAX_LOG_ENTRIES:]
+    # 最後の利用者の指示（今こなしている指示）は必ず残す。手を重ねると結果（query の一覧等）で上限を超え、
+    # 古いものから捨てると今の指示まで消えて、AI が何を頼まれたか分からなくなる（前の指示と取り違える）ため。
+    pin = max((i for i, item in enumerate(out) if item["role"] == "user"), default=None)
+    budget_chars = MAX_LOG_CHARS - (len(out[pin]["text"]) if pin is not None else 0)
+    budget_entries = MAX_LOG_ENTRIES - (1 if pin is not None else 0)
+    kept_idx: list[int] = []
     total = 0
+    full = False
+    for idx in range(len(out) - 1, -1, -1):
+        if idx == pin:
+            kept_idx.append(idx)
+            continue
+        if full:
+            if pin is None or idx < pin:
+                break
+            continue
+        n = len(out[idx]["text"])
+        others = len(kept_idx) - (1 if pin is not None and pin in kept_idx else 0)
+        if (total + n > budget_chars or others >= budget_entries) and (kept_idx or pin is not None):
+            full = True
+            if pin is None or idx < pin:
+                break
+            continue
+        total += n
+        kept_idx.append(idx)
+    kept_idx.reverse()
     kept: list[dict[str, str]] = []
-    for item in reversed(out):
-        total += len(item["text"])
-        if total > MAX_LOG_CHARS and kept:
-            break
-        kept.append(item)
-    kept.reverse()
-    # 最初の利用者の指示まで捨ててしまったら、残っている最初の利用者の発言から始める（結果だけでは文脈が分からない）。
-    while kept and kept[0]["role"] == "result":
+    for k, idx in enumerate(kept_idx):
+        kept.append(out[idx])
+        # 今の指示の直後の手を捨てたら、捨てたことを書いておく（結果の番号が飛んで見えるため）。
+        if idx == pin and k + 1 < len(kept_idx) and kept_idx[k + 1] != idx + 1:
+            kept.append({"role": "result", "text": "(the earlier steps for this request were omitted to save space)"})
+    # 先頭が利用者の発言になるまで捨てる（前の指示への返事・結果だけでは文脈が分からない）。
+    while kept and kept[0]["role"] != "user":
         kept.pop(0)
     return kept
 
@@ -443,10 +467,34 @@ def context_text(raw: Any) -> str:
     """ブラウザが作ったモデルの概要と今の状態（dict）を、LLM に見せる JSON にする（長すぎたら切る）。"""
     if not isinstance(raw, dict):
         return "{}"
-    text = json.dumps(raw, ensure_ascii=False, separators=(",", ":"))
-    if len(text) > MAX_CONTEXT_CHARS:
-        text = text[:MAX_CONTEXT_CHARS] + " …(truncated)"
-    return text
+
+    def dump(obj: Any) -> str:
+        return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+
+    text = dump(raw)
+    if len(text) <= MAX_CONTEXT_CHARS:
+        return text
+    # 長すぎたら、まずモデルの概要の一覧（部品・穴のまとまり等）を後ろから半分ずつ削る。今の状態（state: 選択・設定）は
+    # 手を重ねるときに一番要るので削らず、JSON の形も保つ。
+    ctx = json.loads(text)
+    model = ctx.get("model")
+    if isinstance(model, dict):
+        omitted: dict[str, int] = {}
+        while len(dump(ctx)) > MAX_CONTEXT_CHARS:
+            lists = [(k, v) for k, v in model.items() if isinstance(v, list) and len(v) > 3]
+            if not lists:
+                break
+            key, items = max(lists, key=lambda kv: len(dump(kv[1])))
+            keep = len(items) // 2
+            omitted[key] = omitted.get(key, 0) + len(items) - keep
+            model[key] = items[:keep]
+            model["omitted"] = {k: f"{n} more (use query)" for k, n in omitted.items()}
+        text = dump(ctx)
+        if len(text) <= MAX_CONTEXT_CHARS:
+            return text
+    # それでも長ければ、状態を先に置いてから切る（切れるのはモデルの概要の側）。
+    ordered = {"state": ctx.get("state"), **{k: v for k, v in ctx.items() if k != "state"}} if "state" in ctx else ctx
+    return dump(ordered)[:MAX_CONTEXT_CHARS] + " …(truncated)"
 
 
 def build_messages(log: list[dict[str, str]], context: str) -> list[dict[str, str]]:
@@ -528,15 +576,52 @@ def _dir(v: Any) -> dict[str, Any] | None:
 
 
 def _range(v: Any) -> dict[str, float] | None:
-    """範囲の条件（{min, max}。数だけならその値の ±0.5%（最小 1e-6））。"""
+    """範囲の条件（{min, max}。数だけならその値の ±0.5%（最小 1e-6））。
+
+    min・max のどちらかが数でなければ使えない（片方だけ捨てると範囲が広がり、選ぶつもりの無い要素まで選ぶため）。
+    """
     n = _num(v)
     if n is not None:
         pad = max(abs(n) * 0.005, 1e-6)
         return {"min": n - pad, "max": n + pad}
     if not isinstance(v, dict):
         return None
+    if any(k in v and v[k] is not None and _num(v[k]) is None for k in ("min", "max")):
+        return None
     out = {k: x for k in ("min", "max") if (x := _num(v.get(k))) is not None}
     return out or None
+
+
+# where の型ごとの、正しい書き方（使えない条件を AI へ返すときに添える）。
+_WHERE_HINTS: dict[str, str] = {
+    "strs": 'a list of strings, e.g. ["CYLINDER"]',
+    "range": "{min, max} with numbers in model units",
+    "dir": '{dir: "+Z" or [x, y, z], tol_deg}',
+    "str": "a string",
+    "bool": "true or false",
+    "ints": "a list of element IDs (0 or more)",
+    "int": "a whole number of 1 or more",
+}
+
+
+def _where_checked(v: Any) -> tuple[dict[str, Any] | None, list[str]]:
+    """where（要素を選ぶ条件）を確かめる。
+
+    Returns:
+        (使える条件, 使えなかった条件の説明)。where が dict でなければ (None, [説明])。
+        使えない条件を黙って捨てると条件が広がり、選ぶつもりの無い要素まで選んで隠す・色を塗るので、
+        呼ぶ側（validate_actions）は説明が 1 つでもあればその操作ごと捨てる。
+    """
+    if not isinstance(v, dict):
+        return None, [f"where={_clip(json.dumps(v, ensure_ascii=False), 80)} must be an object of conditions"]
+    problems = [
+        f"unknown condition {key!r} (conditions: {', '.join(_WHERE_KEYS)})" for key in v if key not in _WHERE_KEYS
+    ]
+    out = _where(v)
+    for key, kind in _WHERE_KEYS.items():
+        if key in v and v[key] is not None and key not in out:
+            problems.append(f"{key}={_clip(json.dumps(v[key], ensure_ascii=False), 80)} must be {_WHERE_HINTS[kind]}")
+    return out, problems
 
 
 def _where(v: Any) -> dict[str, Any] | None:
@@ -661,8 +746,16 @@ def validate_actions(raw: Any) -> tuple[list[dict[str, Any]], list[str]]:
         out: dict[str, Any] = {"op": op}
         # 引数を "args" の下に入れてくるモデルもあるので、その中も見る。
         src = {**(item.get("args") if isinstance(item.get("args"), dict) else {}), **item}
+        bad_where: list[str] = []
         for key, kind in spec.items():
             if key not in src:
+                continue
+            if kind == "where":
+                if src[key] is None:
+                    continue
+                where, bad_where = _where_checked(src[key])
+                if not bad_where and where is not None:
+                    out[key] = where
                 continue
             val = _arg(kind, src[key])
             if val is not None:
@@ -675,6 +768,10 @@ def validate_actions(raw: Any) -> tuple[list[dict[str, Any]], list[str]]:
         unknown = [k for k in src if k not in spec and k not in ("op", "args")]
         if unknown:
             dropped.append(f"#{i + 1} {op}: ignored unknown field(s) {', '.join(unknown[:8])} (fields of {op}: {', '.join(spec) or 'none'})")
+        if bad_where:
+            # 条件の一部だけを捨てて当てると、選ぶ範囲が広がる（全部の面を選んで隠す等）。操作ごと捨てて直させる。
+            dropped.append(f"#{i + 1} {op}: not run because of the where condition: {'; '.join(bad_where[:6])}. Fix it and try again.")
+            continue
         if op in ("select", "select_all", "set_mode") and "kind" not in out:
             dropped.append(f"#{i + 1} {op}: 'kind' is required ({'|'.join(KINDS)})")
             continue
@@ -685,7 +782,7 @@ def validate_actions(raw: Any) -> tuple[list[dict[str, Any]], list[str]]:
             dropped.append(f"#{i + 1} analysis: 'mode' must be one of {'|'.join(ANALYSIS_MODES)}")
             continue
         if op == "measure" and "tool" not in out:
-            dropped.append(f"#{i + 1} measure: 'tool' must be one of radius|distance|pointEdge|planes")
+            dropped.append(f"#{i + 1} measure: 'tool' must be one of {'|'.join(MEASURE_TOOLS)}")
             continue
         if op == "query" and "target" not in out:
             dropped.append(f"#{i + 1} query: 'target' must be one of {'|'.join(QUERY_TARGETS)}")

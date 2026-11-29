@@ -323,6 +323,8 @@ export function CadViewerBar() {
       datumPadRadiusDefault={defaultPadRadius(props.datum_pad_radius, data)}
       aiEnabled={!!props.ai_enabled && !!props.save_id}
       aiMaxRounds={Math.max(1, props.ai_max_rounds ?? 10)}
+      aiInstruction={props.ai_instruction?.trim() ?? ''}
+      aiAutoConfirm={!!props.ai_auto_confirm}
       onSubmit={(selected, colors, message, view, screenshot, measurements) =>
         askUser.callback({
           submitted: true,
@@ -437,6 +439,10 @@ interface PanelProps {
   aiEnabled: boolean;
   /** 1 回の指示で AI が「操作 → 結果を見る」を繰り返す上限。 */
   aiMaxRounds: number;
+  /** メインの AI が任せた指示（空でなければ、ビューアの準備ができたらすぐ AI に実行させる）。 */
+  aiInstruction: string;
+  /** aiInstruction を AI が終えたら自動で確定するか。 */
+  aiAutoConfirm: boolean;
   /** screenshot: 指示があるときだけ撮った今の画面（PNG の data URL）。measurements: ビューアで測った結果。 */
   onSubmit: (
     selected: CadSelection[],
@@ -467,6 +473,8 @@ interface CadViewState {
   deviation_tolerance?: number;
   /** 右のパネルの AI とのやり取り（確定のときだけ。backend はメインの AI へ伝える）。 */
   ai_log?: { role: 'user' | 'ai' | 'result'; text: string }[];
+  /** メインの AI が任せた指示を AI が終え、利用者の代わりに自動で確定した。 */
+  ai_auto_confirmed?: boolean;
 }
 
 /** 点のデータムの当て面の半径の初めの値。設定が 0 以下なら形の対角線の 1/50（src/cad/align.py の PAD_RADIUS_RATIO）を 2 桁に丸める。 */
@@ -632,6 +640,8 @@ function CadViewerPanel({
   datumPadRadiusDefault,
   aiEnabled,
   aiMaxRounds,
+  aiInstruction,
+  aiAutoConfirm,
   onSubmit,
   onCancel,
   onSwap
@@ -757,11 +767,14 @@ function CadViewerPanel({
     sceneRef.current?.setCameraState(applied.camera);
     setZebra(applied.zebra);
   };
-  const saveCurrentView = async (name: string) => {
+  /** 今の視点とゼブラの設定を name で保存する。保存できたら true（視点が取れない・サーバーで失敗したら false）。 */
+  const saveCurrentView = async (name: string): Promise<boolean> => {
     const camera = sceneRef.current?.getCameraState();
-    if (!camera) return;
+    if (!camera) return false;
     const model = (data.source?.path ?? '').split(/[\\/]/).pop() ?? '';
-    if (await callViews({ op: 'save', name, model, view: captureView(data.bbox, camera, zebra) })) setSavedViewName(name);
+    const ok = await callViews({ op: 'save', name, model, view: captureView(data.bbox, camera, zebra) });
+    if (ok) setSavedViewName(name);
+    return ok;
   };
   // ゼブラを初めて開いたときに一覧を読む（読めなかったら、次に開いたときにもう一度読む）。
   useEffect(() => {
@@ -1723,7 +1736,8 @@ function CadViewerPanel({
     setClosing('swap');
     onSwap(model);
   };
-  const submit = () => {
+  /** auto: メインの AI が任せた指示をビューアの AI が終えたので、利用者の代わりに確定する。 */
+  const submit = (auto = false) => {
     if (closing) return;
     setClosing('submit');
     const text = message.trim();
@@ -1736,7 +1750,7 @@ function CadViewerPanel({
       selection,
       colorChanges(),
       text,
-      { ...viewState(), ...(aiEntries.length ? { ai_log: aiEntries } : {}) },
+      { ...viewState(), ...(aiEntries.length ? { ai_log: aiEntries } : {}), ...(auto ? { ai_auto_confirmed: true } : {}) },
       screenshot,
       measurements.map((m) => m.result)
     );
@@ -1973,19 +1987,25 @@ function CadViewerPanel({
     paneModels,
     saveCurrentView,
     callViews,
-    savedViewsError
+    savedViewsError,
+    chooseMeasureTool,
+    closeMeasure
   };
   const aiLiveRef = useRef(aiLive);
   aiLiveRef.current = aiLive;
   // 描いた回数（状態を当てた後、React が描き直して CadScene へ反映したかを見分ける）。
   const renderCount = useRef(0);
   renderCount.current++;
+  // waitRender が必ず描き直させるための値（変わらない値だけを当てたときも、待たずに次へ進めるように）。
+  const [, setRenderTick] = useState(0);
   /**
    * 状態を当てた後、描き直し（CadScene への反映は描いた後の effect）を待つ。大きなモデルでは描き直しに時間がかかるので、
-   * 決まった時間ではなく描いた回数が増えるのを待つ（変わらない値を当てて描き直さないときのため、上限は約 2 秒）。
+   * 決まった時間ではなく描いた回数が増えるのを待つ。描き直しは必ず起こす（setRenderTick）ので、上限の約 2 秒は
+   * 描けないときの保険。
    */
   const waitRender = async () => {
     const start = renderCount.current;
+    setRenderTick((x) => x + 1);
     const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
     for (let k = 0; k < 100 && renderCount.current === start; k++) await sleep(20);
     await sleep(20);
@@ -2046,9 +2066,16 @@ function CadViewerPanel({
     const partIds = (names: unknown): { ids: number[]; missing: string[] } => {
       const ids: number[] = [];
       const missing: string[] = [];
+      const parts = data.parts ?? [];
       for (const n of Array.isArray(names) ? names.map(String) : []) {
-        const q = n.toLowerCase();
-        const hit = (data.parts ?? []).flatMap((p, i) => (`${p.name ?? ''} ${p.path ?? ''}`.toLowerCase().includes(q) ? [i] : []));
+        const q = n.trim().toLowerCase();
+        if (!q) continue;
+        // 名前（・パスの最後）がぴったり合う部品を先に探す。部分一致だけだと "Part1" で Part10〜Part19 まで巻き込む。
+        const exact = parts.flatMap((p, i) => {
+          const labels = [p.name, p.path, p.path?.split(/[\\/]/).pop()].filter((x): x is string => !!x).map((x) => x.trim().toLowerCase());
+          return labels.includes(q) ? [i] : [];
+        });
+        const hit = exact.length ? exact : parts.flatMap((p, i) => (`${p.name ?? ''} ${p.path ?? ''}`.toLowerCase().includes(q) ? [i] : []));
         if (hit.length) ids.push(...hit);
         else missing.push(n);
       }
@@ -2057,16 +2084,32 @@ function CadViewerPanel({
     const kindOk = (k: unknown): k is CadKind => typeof k === 'string' && (kinds as string[]).includes(k);
     const pointOf = (s: CadSelection): Vec3 | null => {
       const info = infoOf(s);
-      for (const k of ['point', 'center', 'circleCenter', 'sphereCenter', 'start']) {
-        const v = info?.[k];
-        if (Array.isArray(v) && v.length === 3 && v.every((x) => typeof x === 'number')) return [v[0], v[1], v[2]];
+      const vec = (v: unknown): Vec3 | null =>
+        Array.isArray(v) && v.length === 3 && v.every((x) => typeof x === 'number' && Number.isFinite(x)) ? [v[0], v[1], v[2]] : null;
+      for (const k of ['point', 'center', 'circleCenter', 'sphereCenter']) {
+        const v = vec(info?.[k]);
+        if (v) return v;
       }
-      return null;
+      // 中心の無いエッジ（直線等）は両端の中点（AI へは「要素どうしは中心で測る」と伝えている）。
+      const a0 = vec(info?.start);
+      const a1 = vec(info?.end);
+      if (a0 && a1) return [(a0[0] + a1[0]) / 2, (a0[1] + a1[1]) / 2, (a0[2] + a1[2]) / 2];
+      return a0;
     };
+    // 選択・色・表示（手元の写し w）以外の状態を set する操作の後は、次の操作の前に描き直しを待つ。描き直すまで
+    // aiLiveRef は前の値のままなので、続けて同じ設定を変える（zebra を 2 回・zebra の後に save_view 等）と前の変更が消えるため。
+    const W_ONLY = new Set(['select', 'select_features', 'select_all', 'clear_selection', 'select_same', 'select_connected', 'set_mode', 'hide', 'isolate', 'show_parts', 'color', 'reset_colors', 'visibility', 'query']);
+    let settle = false;
 
     for (let i = 0; i < actions.length; i++) {
       if (aiRun.current !== runId) break;
       const a = actions[i];
+      if (settle) {
+        settle = false;
+        await waitRender();
+        if (aiRun.current !== runId) break;
+      }
+      if (!W_ONLY.has(a.op)) settle = true;
       const n = `${i + 1}. ${a.op}`;
       try {
         switch (a.op) {
@@ -2164,9 +2207,12 @@ function CadViewerPanel({
               lines.push(`${n}: error: select a face (or hole / outer / part) first`);
               break;
             }
-            const angle = typeof a.max_angle_deg === 'number' ? a.max_angle_deg : connectedAngleOn ? connectedAngle : null;
+            // 折れ角の設定は今の値を読む（同じ指示の中で selection_settings で変えたときのため）。折れ角があるかも、縫合で
+            // data が書き換わるのでその場で確かめる。
+            const L = aiLiveRef.current;
+            const angle = typeof a.max_angle_deg === 'number' ? a.max_angle_deg : L.connectedAngleOn ? L.connectedAngle : null;
             const visible = new Set(visibleIds('face'));
-            const ids = connectedFaces(data, start, faceAngles ? angle : null).filter((id) => visible.has(id));
+            const ids = connectedFaces(data, start, hasFaceAngles(data) ? angle : null).filter((id) => visible.has(id));
             applySelection(
               ids.map((id) => ({ kind: 'face' as const, id })),
               'add'
@@ -2244,14 +2290,23 @@ function CadViewerPanel({
             ids.forEach((id) => parts.delete(id));
             w.hiddenParts = parts;
             dirty = true;
+            // 表示に戻したものを、続く選択の操作で選べるように反映しておく（CadScene の selectableIds は反映済みの表示で答える）。
+            await commit();
             lines.push(`${n}: showed ${ids.length} part(s)${missing.length ? `; not found: ${missing.join(', ')}` : ''}`);
             break;
           }
           case 'show_all':
             w.hiddenParts = new Set();
             w.hiddenItems = new Set();
+            // 非表示領域にいたら元の画面に戻り、入る前の選択に戻す（leaveHiddenSpace が戻した選択を commit が
+            // 非表示領域の中の選択で上書きしないよう、手元の写しに入れる）。
+            if (aiLiveRef.current.hiddenSpace) {
+              w.selection = stashedSelection.current;
+              stashedSelection.current = [];
+              setHiddenSpace(false);
+            }
             dirty = true;
-            if (aiLiveRef.current.hiddenSpace) leaveHiddenSpace();
+            await commit();
             lines.push(`${n}: everything is shown`);
             break;
           case 'color': {
@@ -2419,11 +2474,11 @@ function CadViewerPanel({
           }
           case 'measure_mode':
             if (a.tool === null || a.tool === undefined) {
-              closeMeasure();
+              aiLiveRef.current.closeMeasure();
               lines.push(`${n}: measuring off`);
             } else {
               setMeasureOpen(true);
-              chooseMeasureTool(a.tool as MeasureTool);
+              aiLiveRef.current.chooseMeasureTool(a.tool as MeasureTool);
               lines.push(`${n}: the user can now measure ${String(a.tool)} by clicking`);
             }
             break;
@@ -2487,7 +2542,8 @@ function CadViewerPanel({
               break;
             }
             await commit();
-            const tol = typeof a.tolerance === 'number' ? a.tolerance : sewTol;
+            // 省いたら今の縫合トレランス（送信した時点の値ではなく、前の手で変えた値も含む今の値）。
+            const tol = typeof a.tolerance === 'number' ? a.tolerance : aiLiveRef.current.sewTol;
             setSewTol(tol);
             await aiLiveRef.current.sew(tol);
             await waitRender();
@@ -2579,11 +2635,15 @@ function CadViewerPanel({
               parts.push(`colors ${JSON.stringify(hexes)}`);
             }
             if (Array.isArray(a.panes)) {
-              const panes = (a.panes as number[]).filter((m) => shownModels.includes(m));
-              if (panes.length) {
-                setPaneModels((cur) => cur.map((x, k) => panes[k] ?? x));
-                parts.push(`panes ${JSON.stringify(panes)}`);
-              } else parts.push(`panes must be among ${shownModels.join(', ')}`);
+              // 画面ごとに確かめる（使えない番号を捨てて詰めると、後ろの画面の割り当てがずれるため）。使えない画面は今のまま。
+              const want = a.panes as unknown[];
+              const ok = (m: unknown): m is number => typeof m === 'number' && shownModels.includes(m);
+              const bad = want.flatMap((m, k) => (ok(m) ? [] : [`pane ${k + 1}: ${JSON.stringify(m)}`]));
+              if (want.some(ok)) {
+                setPaneModels((cur) => cur.map((x, k) => (ok(want[k]) ? (want[k] as number) : x)));
+                parts.push(`panes ${JSON.stringify(want.map((m) => (ok(m) ? m : null)))}`);
+              }
+              if (bad.length) parts.push(`ignored ${bad.join(', ')} (panes must be among ${shownModels.join(', ')})`);
             }
             lines.push(`${n}: ${parts.join(', ') || 'nothing changed'}`);
             break;
@@ -2766,7 +2826,7 @@ function CadViewerPanel({
             }
             if (a.box_mode === 'off' || a.box_mode === 'window' || a.box_mode === 'crossing') {
               setBoxMode(a.box_mode);
-              if (a.box_mode !== 'off') chooseMeasureTool(null);
+              if (a.box_mode !== 'off') aiLiveRef.current.chooseMeasureTool(null);
               notes.push(`box_mode ${a.box_mode}`);
             }
             lines.push(`${n}: ${notes.join(', ') || 'nothing changed'}`);
@@ -2795,9 +2855,13 @@ function CadViewerPanel({
           }
           case 'save_view': {
             await commit();
-            await aiLiveRef.current.saveCurrentView(String(a.name));
+            const saved = await aiLiveRef.current.saveCurrentView(String(a.name));
             await waitRender();
-            lines.push(!aiLiveRef.current.savedViewsError ?`${n}: saved the current view and zebra settings as ${String(a.name)}` : `${n}: error: ${aiLiveRef.current.savedViewsError || 'could not save'}`);
+            lines.push(
+              saved
+                ? `${n}: saved the current view and zebra settings as ${String(a.name)}`
+                : `${n}: error: ${aiLiveRef.current.savedViewsError || 'could not read the current view'}`
+            );
             break;
           }
           case 'delete_view': {
@@ -2925,19 +2989,24 @@ function CadViewerPanel({
     }
   };
 
-  /** 指示を受けて、AI が終わるまで（上限の回数まで）「AI に頼む → 操作を当てる」を繰り返す。 */
-  const askAi = async (text: string) => {
-    if (aiBusy || closing) return;
+  /**
+   * 指示を受けて、AI が終わるまで（上限の回数まで）「AI に頼む → 操作を当てる」を繰り返す。
+   * 戻り値: 'done' = AI が終えた、'failed' = AI を呼べなかった、'stopped' = 停止・会話を消す・確定で止まった、
+   * 'max' = 上限の回数に達した、'busy' = 別の指示を実行中・閉じる途中で受け付けなかった。
+   * from: 'agent' = メインの AI が show_cad_viewer の viewer_ai_instruction で任せた指示（会話の窓での名前を変える）。
+   */
+  const askAi = async (text: string, from?: 'agent'): Promise<'done' | 'failed' | 'stopped' | 'max' | 'busy'> => {
+    if (aiBusy || closing) return 'busy';
     const runId = ++aiRun.current;
-    pushAi({ role: 'user', text });
+    pushAi({ role: 'user', text, ...(from ? { from } : {}) });
     try {
       for (let round = 1; round <= aiMaxRounds; round++) {
         setAiBusy({ round, phase: 'thinking' });
         const r = await callAi();
-        if (aiRun.current !== runId) return;
+        if (aiRun.current !== runId) return 'stopped';
         if (!r.ok) {
           pushAi({ role: 'error', text: t('cad.ai.failed', { error: r.error }) });
-          return;
+          return 'failed';
         }
         const { actions, reply, done, dropped } = r.step;
         pushAi({ role: 'ai', text: reply, actions });
@@ -2945,16 +3014,38 @@ function CadViewerPanel({
         if (actions.length) {
           setAiBusy({ round, phase: 'running' });
           lines.push(...(await runAiActions(actions, runId)));
-          if (aiRun.current !== runId) return;
+          if (aiRun.current !== runId) return 'stopped';
         }
         if (lines.length) pushAi({ role: 'result', text: lines.join('\n') });
-        if (done) return;
+        if (done) return 'done';
         if (round === aiMaxRounds) pushAi({ role: 'error', text: t('cad.ai.maxRounds', { max: aiMaxRounds }) });
       }
+      return 'max';
     } finally {
       if (aiRun.current === runId) setAiBusy(null);
     }
   };
+  // メインの AI が任せた指示（viewer_ai_instruction）は、ビューアの準備ができたらすぐ実行する（サブエージェントへの委譲と同じ）。
+  // 任されたとおり終えたら、auto_confirm のときは利用者の代わりに確定して結果をメインの AI へ返す。失敗・停止・上限のときは
+  // 確定せず、利用者が続きを指示するか確定する。開き直し（要素の作り直し）でなければ 1 回だけ。
+  const delegated = useRef(false);
+  const submitRef = useRef(submit);
+  submitRef.current = submit;
+  const askAiRef = useRef(askAi);
+  askAiRef.current = askAi;
+  useEffect(() => {
+    if (delegated.current || status !== 'ready' || !aiEnabled || !aiInstruction) return;
+    delegated.current = true;
+    setAiOpen(true);
+    void (async () => {
+      const outcome = await askAiRef.current(aiInstruction, 'agent');
+      if (outcome !== 'done' || !aiAutoConfirm) return;
+      // 最後の手で当てた選択・表示を描き直してから確定する（submit は最新の描画の値を読む）。
+      await waitRender();
+      submitRef.current(true);
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 準備ができたときに 1 回だけ
+  }, [status, aiEnabled, aiInstruction, aiAutoConfirm]);
   const stopAi = () => {
     aiRun.current++;
     setAiBusy(null);
@@ -3753,7 +3844,7 @@ function CadViewerPanel({
               {saveState.kind === 'saving' ? t('cad.saving') : t('cad.save')}
             </button>
           )}
-          <button type="button" className="ask-form-submit" title={t('cad.confirmTitle')} disabled={!!closing} onClick={submit}>
+          <button type="button" className="ask-form-submit" title={t('cad.confirmTitle')} disabled={!!closing} onClick={() => submit()}>
             {closing === 'submit' && <span className="cad-viewer-spinner" aria-hidden="true" />}
             {closing === 'submit' ? t('cad.submitting') : t('cad.confirm', { count: selection.length })}
           </button>

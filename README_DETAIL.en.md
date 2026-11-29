@@ -2020,6 +2020,13 @@ and does not stop at the top or bottom; in exchange, the up direction is not kep
   - **With Confirm**: on "Confirm", the conversation with the AI (up to 30 entries, 600 characters each) goes to the main agent as `viewer_ai_log`,
     with a note that the selection and display already include those operations and must not be redone. The instruction box below (for the main agent)
     works as before.
+  - **Delegation from the main agent**: the main agent can hand viewer operations to this AI with `viewer_ai_instruction` of `show_cad_viewer`
+    (like delegating to a sub-agent). The instruction goes to the browser as the prop `ai_instruction` and runs once, as soon as the viewer is ready, in the
+    same loop as a request the user sends (the chat window shows it as from "Main AI"). With `viewer_ai_auto_confirm=true`, when the AI ends with `done`
+    the viewer waits for the redraw and confirms automatically (`ai_auto_confirmed`); the result then has `status: "done_by_viewer_ai"` and a `next_step`
+    telling the main agent to check the result and continue. If the AI cannot be reached, is stopped or reaches the round limit, the viewer is not
+    confirmed and the user continues. With `[cad_viewer] ai_enabled=false`, an instruction makes the tool return an error without showing the viewer.
+    A viewer reopened by swapping ① and a compared model does not repeat the instruction.
 - **Measure (📏)**: opens a row of five measuring tools; while one is on, clicks measure instead of selecting (math in `frontend/src/components/cad/measure.ts`).
   - **R / ⌀**: click a cylindrical, spherical, conical (radius at the clicked height) or fillet (torus, the tube radius) face, or a circle / arc edge.
   - **Point distance**: click 2 points; shows the distance and ΔX / ΔY / ΔZ.

@@ -348,6 +348,8 @@ async def show_cad_viewer(
     compare_with: str = "",
     compare_models: list[str] | None = None,
     align: AlignMode = "none",
+    viewer_ai_instruction: str = "",
+    viewer_ai_auto_confirm: bool = False,
 ) -> tuple[str, dict | None]:
     """Show a 3D model in an interactive viewer in the chat, and return the elements the user selects.
 
@@ -406,6 +408,18 @@ async def show_cad_viewer(
     horizontal / vertical tube lights on a cylinder or a flat panel) and a curvature color map (mean, Gaussian, max / min principal
     curvature) to check surface quality; no parameter is needed for these.
 
+    viewer_ai_instruction: delegate viewer operations to the viewer's built-in AI, like giving a task to a
+      sub-agent. As soon as the viewer opens, that AI carries out this instruction in the viewer (select
+      elements by condition, hide / color them, set the view, zebra / curvature / deviation display and their
+      settings, measure, align, save views), e.g. "select all holes of diameter 5, color them red and show the
+      model from the top". Write it as one complete request in the user's language. It cannot change the shape
+      itself (use code for that).
+    viewer_ai_auto_confirm: with viewer_ai_instruction, confirm the viewer automatically when that AI has
+      finished, so the result (selection, viewer_ai_log, measurements) comes back without waiting for the user
+      (if that AI could not tell what to do, its question is in viewer_ai_log). If the AI cannot be reached, is
+      stopped or reaches its round limit, the viewer stays open for the user. Default false: the user checks
+      the result and confirms.
+
     Element IDs are 0-based in CadQuery order: face i is
     `cq.Workplane().add(shape).faces().vals()[i]` (same for edges() / vertices()) for the same shape.
     They are valid only for the shape whose model.digest they came from: after the shape changes,
@@ -437,6 +451,9 @@ async def show_cad_viewer(
         compare_models: The models ②③④ to measure against ① for the deviation maps and alignment
             (see above). Leave empty for none.
         align: "none" or "bestfit" (see above). Used only with compare_models.
+        viewer_ai_instruction: The task for the viewer's built-in AI to start with (see above). Leave empty
+            to let the user operate the viewer.
+        viewer_ai_auto_confirm: Confirm automatically when the viewer AI has finished (see above).
 
     Returns:
         A short JSON summary whose size does not depend on how many elements were selected:
@@ -473,8 +490,24 @@ async def show_cad_viewer(
         ("Error: the user closed the 3D viewer ..."), or there is no answer within the timeout.
     """
     shot: dict[str, Any] = {}
-    text = await _show_cad_viewer(question, file_path, code, select, shot, compare_with, compare_models or [], align)
+    delegate = _ViewerAiTask(instruction=(viewer_ai_instruction or "").strip()[:_MESSAGE_MAX_CHARS], auto_confirm=bool(viewer_ai_auto_confirm))
+    if delegate.auto_confirm and not delegate.instruction:
+        return "Error: viewer_ai_auto_confirm needs viewer_ai_instruction (the task for the viewer's AI).", None
+    if delegate.instruction and not _setting("cad_viewer_ai_enabled", True):
+        return (
+            "Error: the viewer's built-in AI is disabled in config.ini ([cad_viewer] ai_enabled=false), so "
+            "viewer_ai_instruction cannot be used. Call again without it and ask the user to operate the viewer."
+        ), None
+    text = await _show_cad_viewer(question, file_path, code, select, shot, compare_with, compare_models or [], align, delegate)
     return text, shot.get("artifact")
+
+
+@dataclass(frozen=True)
+class _ViewerAiTask:
+    """メインの AI がビューアの AI へ任せる指示（開いたらすぐ実行する）と、終わったら自動で確定するか。"""
+
+    instruction: str = ""
+    auto_confirm: bool = False
 
 
 async def _show_cad_viewer(
@@ -486,8 +519,10 @@ async def _show_cad_viewer(
     compare_with: str = "",
     compare_models: list[str] | str | None = None,
     align: str = "none",
+    delegate: _ViewerAiTask | None = None,
 ) -> str:
     """show_cad_viewer の本体。指示付きの確定で画面を撮っていれば、LLM へ見せる画像を shot["artifact"] に入れる。"""
+    delegate = delegate or _ViewerAiTask()
     if not _setting("cad_viewer_enabled", True):
         return "Error: the 3D viewer is disabled in config.ini ([cad_viewer] enabled=false)."
     file_path, code = (file_path or "").strip(), code or ""
@@ -561,7 +596,7 @@ async def _show_cad_viewer(
     if align_state is not None:
         _ALIGN_STATES[save_id] = align_state
     try:
-        answer = await _ask_selection(question, data, kinds, save_id, data_id, align_state is not None, initial_kind)
+        answer = await _ask_selection(question, data, kinds, save_id, data_id, align_state is not None, initial_kind, delegate)
     finally:
         target = _SAVE_TARGETS.pop(save_id, None)
         _ALIGN_STATES.pop(save_id, None)
@@ -600,6 +635,7 @@ async def _show_cad_viewer(
         new_base = sources[swap]
         new_models = list(sources)
         new_models[swap] = _model_source(data, data_path)
+        # 任せた指示は開いた最初のビューアで実行済み（または実行中に利用者が入れ替えた）なので、開き直したビューアでは繰り返さない。
         text = await _show_cad_viewer(question, new_base, "", select, shot, "", new_models, swapped_align)
         swapped = (
             f"The user swapped ① and {_MARKS[swap]} in the viewer: the base model ① (selection; deviations are measured against it) "
@@ -701,6 +737,7 @@ def _finish_answer_body(
         comparison,
         res.get("_compare_picked") or [],
         _valid_ai_log(res.get("ai_log")),
+        res.get("ai_auto_confirmed") is True,
     )
 
 
@@ -2127,7 +2164,10 @@ async def _ask_selection(
     data_id: str = "",
     can_align: bool = False,
     initial_kind: str = "",
+    delegate: _ViewerAiTask | None = None,
 ) -> tuple[dict[str, Any], list[tuple[str, int]], list[dict[str, Any]], str] | str:
+    delegate = delegate or _ViewerAiTask()
+    ai_enabled = bool(_setting("cad_viewer_ai_enabled", True)) and bool(save_id)
     # 3D ビューア専用のタイムアウト（[cad_viewer] timeout_seconds）。ビューアを閉じずにブラウザを閉じると、
     # 会話の生成がこの秒数まで待ち続けるので、既定は有限にしてある。
     seconds = int(_setting("show_cad_viewer_timeout_seconds", 3600))
@@ -2164,8 +2204,14 @@ async def _ask_selection(
                 # 点のデータムの当て面の半径の既定値（モデルの単位。0 ならビューアが基準モデルの大きさから決める）。
                 "datum_pad_radius": float(_setting("cad_viewer_datum_pad_radius", 0.0)),
                 # 右のパネルの AI（app.py の cad_viewer_ai）を出すか、1 回の指示で「操作 → 結果を見る」を繰り返す上限。
-                "ai_enabled": bool(_setting("cad_viewer_ai_enabled", True)) and bool(save_id),
+                "ai_enabled": ai_enabled,
                 "ai_max_rounds": int(_setting("cad_viewer_ai_max_rounds", 10)),
+                # メインの AI が任せた指示（開いたらすぐ右のパネルの AI が実行する）と、終わったら自動で確定するか。
+                **(
+                    {"ai_instruction": delegate.instruction, "ai_auto_confirm": delegate.auto_confirm}
+                    if ai_enabled and delegate.instruction
+                    else {}
+                ),
             },
         )
         ask_message = cl.AskElementMessage(content=question, element=element, timeout=timeout)
@@ -2399,6 +2445,7 @@ def _format_result(
     comparison: dict[str, Any] | None = None,
     compare_picked: list[tuple[int, str, int]] | None = None,
     ai_log: list[dict[str, str]] | None = None,
+    ai_auto_confirmed: bool = False,
 ) -> str:
     """LLM へ返す概要（JSON 文字列）。
 
@@ -2410,7 +2457,17 @@ def _format_result(
     attr_changes = attr_changes or []
     compare_picked = compare_picked or []
     result: dict[str, Any] = {"status": "confirmed"}
-    if message:
+    if ai_auto_confirmed and not message:
+        # メインの AI が viewer_ai_instruction で任せた操作を、ビューアの AI が終えて自動で確定した（利用者は確定していない）。
+        result["status"] = "done_by_viewer_ai"
+        result["next_step"] = (
+            "The viewer's built-in AI carried out the viewer_ai_instruction you gave and the viewer was confirmed "
+            "automatically (the user did not press Confirm). viewer_ai_log shows what it did and what the viewer reported; "
+            "the selection, measurements and display below are the result. Check them against what you asked for, then "
+            "continue the user's request with them (read selection_file with json_query only for the fields you need). "
+            "If something you asked for is missing, call show_cad_viewer again with a clearer viewer_ai_instruction."
+        )
+    elif message:
         # 利用者がビューアの指示欄に書いた指示。選択（や色の変更）はこの指示の対象。
         result["user_instruction"] = message
         result["user_instruction_note"] = (
@@ -2465,10 +2522,10 @@ def _format_result(
         # 右のパネルの AI（ビューアの中で操作を実行した AI）とのやり取り。選択・色・表示はその結果を含む今の状態。
         result["viewer_ai_log"] = ai_log
         result["viewer_ai_note"] = (
-            "Before confirming, the user asked the viewer's built-in AI to operate the viewer (role user = the user's "
-            "request, ai = what that AI replied and did, result = what the viewer reported). The selection, colors and "
-            "display in this result already include those operations. Use the log to understand the context of the "
-            "user's instruction; do not redo those operations."
+            "Before confirming, the viewer's built-in AI operated the viewer (role user = the request: your "
+            "viewer_ai_instruction if you gave one, then the user's own requests; ai = what that AI replied and did, "
+            "result = what the viewer reported). The selection, colors and display in this result already include "
+            "those operations. Use the log to understand the context of the user's instruction; do not redo those operations."
         )
     if colors:
         result["color_change_count"] = len(colors)

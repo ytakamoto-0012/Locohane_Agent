@@ -1587,3 +1587,34 @@ async def test_viewer_ai_can_be_disabled(env, tmp_path, monkeypatch) -> None:
     _viewer.on_show = on_show
     await _call(file_path=str(_cube_stl(tmp_path)))
     assert _viewer.on_show_result["ok"] is False and "ai_enabled" in _viewer.on_show_result["error"]
+    # AI が使えないときに指示を任せようとしたら、ビューアを出さずにメインの AI へ伝える。
+    shown = len(_viewer.shown)
+    out = await _call(file_path=str(_cube_stl(tmp_path)), viewer_ai_instruction="上の面を選んで")
+    assert out.startswith("Error:") and "ai_enabled" in out and len(_viewer.shown) == shown
+
+
+@pytest.mark.asyncio
+async def test_delegate_an_instruction_to_the_viewer_ai(env, tmp_path) -> None:
+    # メインの AI が任せた指示は props でビューアへ渡り、ビューアの AI が終えて自動で確定したらその結果として返す。
+    _viewer.response = {
+        "submitted": True,
+        "selected": [{"kind": "face", "id": 1}],
+        "ai_log": [{"role": "user", "text": "上の面を選んで"}, {"role": "ai", "text": "上の面を選びました"}],
+        "ai_auto_confirmed": True,
+    }
+    out = json.loads(await _call(file_path=str(_cube_stl(tmp_path)), viewer_ai_instruction="  上の面を選んで ", viewer_ai_auto_confirm=True))
+    props = _viewer.shown[-1]
+    assert props["ai_instruction"] == "上の面を選んで" and props["ai_auto_confirm"] is True
+    assert out["status"] == "done_by_viewer_ai" and "viewer_ai_instruction you gave" in out["next_step"]
+    assert out["selected_count"] == 1 and [e["role"] for e in out["viewer_ai_log"]] == ["user", "ai"]
+
+    # 自動で確定しない指定では、利用者が確定する（いつもの確定と同じ答え）。
+    _viewer.response = {"submitted": True, "selected": [], "ai_log": [{"role": "user", "text": "x"}]}
+    out = json.loads(await _call(file_path=str(_cube_stl(tmp_path)), viewer_ai_instruction="x"))
+    assert _viewer.shown[-1]["ai_auto_confirm"] is False and out["status"] == "confirmed"
+
+    # 指示が無ければ props に入れない。自動確定だけの指定はエラー。
+    await _call(file_path=str(_cube_stl(tmp_path)))
+    assert "ai_instruction" not in _viewer.shown[-1]
+    err = await _call(file_path=str(_cube_stl(tmp_path)), viewer_ai_auto_confirm=True)
+    assert err.startswith("Error: viewer_ai_auto_confirm needs viewer_ai_instruction")

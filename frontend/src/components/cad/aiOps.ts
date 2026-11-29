@@ -120,6 +120,8 @@ export interface AiLogEntry {
   text: string;
   /** ai: その手で行った操作（AI へ送り返すときに返事と一緒に書く）。 */
   actions?: AiAction[];
+  /** user: 'agent' = メインの AI が show_cad_viewer の viewer_ai_instruction で任せた指示（会話の窓に「メイン AI」と出す）。 */
+  from?: 'agent';
 }
 
 /** AI が返した操作 1 つ（op と引数。backend で形を確かめてある）。 */

@@ -562,6 +562,10 @@ export interface CadViewerProps {
   ai_enabled?: boolean;
   /** 1 回の指示で AI が「操作 → 結果を見る」を繰り返す上限（[cad_viewer].ai_max_rounds）。 */
   ai_max_rounds?: number;
+  /** メインの AI が show_cad_viewer の viewer_ai_instruction で任せた指示（開いたらすぐ右のパネルの AI が実行する）。 */
+  ai_instruction?: string;
+  /** ai_instruction を AI が終えたら自動で確定するか（失敗・停止・上限・質問のときは確定せずに利用者へ任せる）。 */
+  ai_auto_confirm?: boolean;
 }
 
 /** 「縫合」（app.py の action_callback "cad_viewer_sew"）が返す、求め直した穴・外周・面のまとまり。 */

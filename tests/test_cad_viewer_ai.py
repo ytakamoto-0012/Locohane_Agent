@@ -10,7 +10,7 @@ from src.cad import viewer_ai
 def test_validate_actions_drops_unknown_ops_and_bad_arguments() -> None:
     actions, dropped = viewer_ai.validate_actions(
         [
-            {"op": "select", "kind": "FACE", "where": {"geom_type": "CYLINDER", "diameter": 5, "normal": "-y", "bogus": 1}, "how": "Add"},
+            {"op": "select", "kind": "FACE", "where": {"geom_type": "CYLINDER", "diameter": 5, "normal": "-y"}, "how": "Add"},
             {"op": "select"},  # kind が無い
             {"op": "fly"},  # 知らない操作
             "not an object",
@@ -25,7 +25,7 @@ def test_validate_actions_drops_unknown_ops_and_bad_arguments() -> None:
         "op": "select",
         "kind": "face",
         "how": "add",
-        # 数だけの範囲は ±0.5%、"-y" は "-Y"、知らない条件は捨てる。
+        # 数だけの範囲は ±0.5%、"-y" は "-Y"。
         "where": {"geom_type": ["CYLINDER"], "diameter": {"min": 4.975, "max": 5.025}, "normal": {"dir": "-Y"}},
     }
     assert {"op": "rotate", "axis": "up", "deg": 90.0} in actions
@@ -92,26 +92,47 @@ def test_validate_actions_caps_the_number_of_actions() -> None:
 
 
 def test_where_directions_and_ranges() -> None:
-    actions, _ = viewer_ai.validate_actions(
+    actions, dropped = viewer_ai.validate_actions(
         [
             {
                 "op": "select",
                 "kind": "face",
-                "where": {
-                    "axis": {"dir": [0, 0, 2], "tol_deg": 200},
-                    "normal": {"dir": [0, 0, 0]},  # 長さ 0 の向きは捨てる
-                    "area": {"min": 10, "max": "big"},
-                    "ids": [3, -1, 2.5, 7],
-                    "largest": 0,
-                },
+                "where": {"axis": {"dir": [0, 0, 2], "tol_deg": 200}, "area": {"min": 10}, "ids": [3, -1, 2.5, 7]},
             }
         ]
     )
+    assert dropped == []
     where = actions[0]["where"]
     assert where["axis"] == {"dir": [0.0, 0.0, 2.0], "tol_deg": 90.0}
-    assert "normal" not in where and "largest" not in where
     assert where["area"] == {"min": 10.0}
+    # 使えない ID だけを外す（選ぶ範囲は狭まるだけ）。
     assert where["ids"] == [3, 7]
+
+
+def test_bad_where_conditions_drop_the_whole_action() -> None:
+    # 使えない条件だけを捨てて当てると条件が広がり、全部の面を選んで隠す等になる。操作ごと捨てて理由を AI へ返す。
+    bad_wheres = [
+        {"diameter": "5mm"},
+        {"geom_type": ["CYLINDER"], "bogus": 1},
+        {"area": {"min": 10, "max": "big"}},
+        {"normal": {"dir": [0, 0, 0]}},
+        {"largest": 0},
+        "holes",
+    ]
+    for where in bad_wheres:
+        actions, dropped = viewer_ai.validate_actions([{"op": "select", "kind": "face", "where": where}, {"op": "hide"}])
+        assert actions == [{"op": "hide"}], where
+        assert len(dropped) == 1 and "not run because of the where condition" in dropped[0], where
+    _, dropped = viewer_ai.validate_actions([{"op": "select", "kind": "face", "where": {"diameter": "5mm", "typ": 1}}])
+    assert "diameter=" in dropped[0] and "{min, max}" in dropped[0] and "unknown condition 'typ'" in dropped[0]
+    # 本文の JSON から読んだとき（出力の形が縛られない）も同じ。
+    text = '{"actions": [{"op": "select_features", "where": {"diameter": "5mm"}}, {"op": "hide"}], "reply": "ok", "done": true}'
+    assert viewer_ai.parse_step(None, text)["actions"] == [{"op": "hide"}]
+    # where を省いた・null・{} はそのまま（すべてが対象）。
+    actions, dropped = viewer_ai.validate_actions(
+        [{"op": "select_all", "kind": "edge"}, {"op": "query", "target": "faces", "where": None}, {"op": "query", "target": "holes", "where": {}}]
+    )
+    assert len(actions) == 3 and dropped == [] and actions[2]["where"] == {}
 
 
 def test_parse_step_from_tool_calls() -> None:
@@ -164,6 +185,27 @@ def test_normalize_log_limits_and_starts_with_the_user() -> None:
     assert kept[0]["role"] == "user"
 
 
+def test_normalize_log_keeps_the_current_request() -> None:
+    # 1 つの指示で手を重ね、query の大きな結果で上限を超えても、今の指示は消さない（前の指示と取り違えない）。
+    log = [{"role": "user", "text": "前の指示"}, {"role": "ai", "text": "済み"}, {"role": "user", "text": "今の指示"}]
+    for k in range(10):
+        log += [{"role": "ai", "text": f"step {k} [actions] " + "a" * 500}, {"role": "result", "text": f"{k}. query: " + "r" * 4000}]
+    kept = viewer_ai.normalize_log(log)
+    assert kept[0] == {"role": "user", "text": "今の指示"}
+    assert not any(e["text"] == "前の指示" for e in kept)
+    # 今の指示の直後の古い手は捨て、捨てたことを書く。新しい手は残す。
+    assert "omitted" in kept[1]["text"] and kept[1]["role"] == "result"
+    assert kept[-1]["text"].startswith("9. query")
+    assert sum(len(e["text"]) for e in kept) <= viewer_ai.MAX_LOG_CHARS + 200
+    messages = viewer_ai.build_messages(kept, "{}")
+    assert messages[1]["content"].startswith("User: 今の指示")
+    # 上限に収まるときは何も捨てない。
+    short = [{"role": "user", "text": "穴を選んで"}, {"role": "ai", "text": "選びます"}, {"role": "result", "text": "1. select: 3"}]
+    assert viewer_ai.normalize_log(short) == short
+    # 前の指示への返事だけが残る形にはしない（先頭は利用者の発言）。
+    assert viewer_ai.normalize_log([{"role": "ai", "text": "x"}, {"role": "user", "text": "y"}])[0]["role"] == "user"
+
+
 def test_build_messages_alternates_and_puts_the_context_last() -> None:
     log = [
         {"role": "user", "text": "穴を全部赤く"},
@@ -186,6 +228,21 @@ def test_context_is_truncated() -> None:
     text = viewer_ai.context_text({"x": "y" * (viewer_ai.MAX_CONTEXT_CHARS * 2)})
     assert len(text) < viewer_ai.MAX_CONTEXT_CHARS + 50 and text.endswith("(truncated)")
     assert viewer_ai.context_text("not a dict") == "{}"
+
+
+def test_context_trims_the_model_lists_and_keeps_the_state() -> None:
+    # 部品の多いモデル: 一覧を後ろから削って収め、今の状態（state）は残し、JSON の形も保つ。
+    parts = [{"id": i, "name": f"部品_{i}_" + "n" * 300} for i in range(60)]
+    state = {"selection": {"count": 3}, "settings": {"zebra": {"stripes": 12}}}
+    text = viewer_ai.context_text({"model": {"counts": {"parts": 60}, "parts": parts}, "state": state})
+    assert len(text) <= viewer_ai.MAX_CONTEXT_CHARS
+    ctx = json.loads(text)
+    assert ctx["state"] == state
+    assert 3 <= len(ctx["model"]["parts"]) < 60 and ctx["model"]["parts"][0]["id"] == 0
+    assert ctx["model"]["omitted"]["parts"].startswith(f"{60 - len(ctx['model']['parts'])} more")
+    # 一覧を削っても収まらないときは、状態を先に置いてから切る。
+    text = viewer_ai.context_text({"model": {"note": "x" * (viewer_ai.MAX_CONTEXT_CHARS * 2)}, "state": state})
+    assert text.startswith('{"state":{"selection":{"count":3}') and text.endswith("(truncated)")
 
 
 def test_tool_schema_lists_every_op() -> None:
