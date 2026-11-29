@@ -19,6 +19,100 @@ import {
   type CadSelection
 } from './cadData';
 import type { Vec3 } from './measure';
+import type { PanelCheckSettings } from './panelInspection';
+import type { ZebraSettings } from './surfaceShading';
+
+/** ゼブラの設定を、AI の zebra 操作の項目名（src/cad/viewer_ai.py）で表したもの。 */
+export function zebraForAi(z: ZebraSettings): Record<string, unknown> {
+  return {
+    light: z.light,
+    orientation: z.orientation,
+    stripes: z.stripes,
+    width: z.width,
+    rot_x_deg: z.rotXDeg,
+    rot_y_deg: z.rotYDeg,
+    rot_z_deg: z.rotZDeg,
+    plane_base: z.planeBase,
+    plane_offset: z.planeOffset,
+    plane_anchor: z.planeAnchor,
+    tube_length: z.tubeLength,
+    plane_width: z.planeWidth,
+    plane_height: z.planeHeight,
+    view_fixed: z.viewFixed,
+    show_lights: z.showLights,
+    gloss: z.gloss,
+    soft: z.soft,
+    softness: z.softness,
+    frozen: z.frozen,
+    base_lines: z.baseLines,
+    base_line_color: z.baseLineColor,
+    line_width: z.lineWidth
+  };
+}
+
+/** 3 点ゲージ・砥石の設定を、AI の panel_check 操作の項目名で表したもの。 */
+export function panelForAi(p: PanelCheckSettings): Record<string, unknown> {
+  return {
+    kind: p.kind,
+    length: p.length,
+    ...(p.kind === 'stoning' ? { width: p.width, side: p.side } : {}),
+    direction: p.direction,
+    ...(p.lineDirection ? { line_direction: p.lineDirection } : {}),
+    reference: p.reference,
+    spacing: p.spacing,
+    edge_shrink: p.edgeShrink !== false
+  };
+}
+
+/**
+ * この画面が当てられる操作（CadViewerBar.tsx の runAiActions の case と同じ。src/cad/viewer_ai.py の _OPS と一致させる。
+ * tests/test_cad_viewer_ai.py が突き合わせる）。サーバーへ送り、足りなければ「再読み込みして」と返してもらう
+ * （アプリを更新した後、開いていたタブは古い画面のまま通信だけつなぎ直すため）。
+ */
+export const CLIENT_OPS = [
+  'select',
+  'select_features',
+  'select_all',
+  'clear_selection',
+  'select_same',
+  'select_connected',
+  'set_mode',
+  'hide',
+  'isolate',
+  'show_parts',
+  'show_all',
+  'color',
+  'reset_colors',
+  'visibility',
+  'view',
+  'fit',
+  'rotate',
+  'expand',
+  'origin_axes',
+  'local_axis',
+  'pmi_labels',
+  'analysis',
+  'saved_view',
+  'measure',
+  'measure_mode',
+  'clear_measurements',
+  'query',
+  'undo',
+  'redo',
+  'sew',
+  'align',
+  'compare',
+  'save',
+  'zebra',
+  'curvature',
+  'deviation',
+  'panel_check',
+  'colormap',
+  'selection_settings',
+  'display',
+  'save_view',
+  'delete_view'
+];
 
 /** やり取りの 1 件。user = 利用者の指示、ai = AI の返事（と行った操作）、result = 操作の結果、error = ビューアだけに出す失敗。 */
 export interface AiLogEntry {
@@ -285,6 +379,7 @@ export function featureMatches(f: CadFeature, type: 'hole' | 'boss', where: AiWh
 const round = (v: unknown, digits = 4): unknown => {
   if (typeof v === 'number') return Number(v.toPrecision(digits + 2)) === 0 ? 0 : Math.round(v * 10 ** digits) / 10 ** digits;
   if (Array.isArray(v)) return v.map((x) => round(x, digits));
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, round(x, digits)]));
   return v;
 };
 
@@ -393,6 +488,8 @@ export interface AiViewerState {
   canSew: boolean;
   canAlign: boolean;
   canSave: boolean;
+  /** 今の設定（開いているパネルの値。AI が「縞を倍に」のように今の値から変えられるように）。 */
+  settings: Record<string, unknown>;
 }
 
 /** 部品の数がこれを超えたら、概要には先頭のこの数だけ載せる（残りは query で引く）。 */
@@ -464,7 +561,8 @@ export function buildAiContext(data: CadData, s: AiViewerState): Record<string, 
     ...(s.hiddenSpace ? { hidden_space: true } : {}),
     ...(s.splitLayouts.length > 1 ? { split: s.split, split_layouts: s.splitLayouts } : {}),
     ...(s.savedViews ? { saved_views: s.savedViews.slice(0, 30) } : {}),
-    available: { sew: s.canSew, align: s.canAlign, save: s.canSave }
+    available: { sew: s.canSew, align: s.canAlign, save: s.canSave },
+    settings: round(s.settings, 4)
   };
   return { model, state };
 }

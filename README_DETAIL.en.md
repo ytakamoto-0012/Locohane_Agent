@@ -1996,10 +1996,25 @@ and does not stop at the top or bottom; in exchange, the up direction is not kep
     same part, connected faces, click mode; hide (selection, part names), hide everything but the selection, show all; colors (`#rrggbb` or a color
     name), reset colors; face / edge / vertex display; views, fit all, fit the selection, rotation about a screen axis, expand; origin axes, local
     axes, PMI labels; zebra, curvature, deviation, 3-point gauge, stoning; saved (zebra) views; measuring by elements (R, distance between 2 elements,
-    point to edge, between planes) and opening the measuring mode; undo / redo; sewing, alignment, compared model display and saving. The operations
+    point to edge, between planes) and opening the measuring mode; undo / redo; sewing, alignment, compared model display and saving. Every number,
+    on/off switch and choice of the panels and the toolbar can be set too: zebra (`zebra`: light type, direction, number and width of stripes,
+    rotation, base point and position of the plane light, sizes, fixed to the view / model, gloss, softness, frozen projection, boundary lines,
+    light reset), curvature (`curvature`: kind, range), deviation (`deviation`: tolerance, range), 3-point gauge / stoning (`panel_check`: length,
+    width, direction (also as a direction vector instead of 2 clicked points), side, reference, spacing, edge shrink, threshold, range), color maps
+    (`colormap`: out-of-range colors, zebra overlay, value labels), selection settings (`selection_settings`: hole grouping angle and size tolerance,
+    bend angle of connected faces, box selection mode), display (`display`: difference from the previous version, left panel, alignment settings),
+    compared models (`compare`: opacity, split, visibility, edges, colors, model per pane), alignment settings (`align`: target model, datum mode,
+    pad R), and saving / deleting saved views. Fields left out keep their current value. The current values are in `state.settings` of the
+    summary, so requests such as "double the stripes" work. Only what needs a click on a point of the model (rotation center, datum points, the 2
+    points of a gauge line) is left to the user: the AI opens the mode and asks the user to click. The function definition (`tool_schema`) is an
+    `anyOf` with the fields and types of each operation, and llama-server constrains the output to it, so even a small model rarely mixes up
+    operations and fields. Unknown fields and values of the wrong type are dropped and the reasons go back to the AI in the results. The operations
     are checked both by the backend (`validate_actions`: unknown operations and ones without a required argument are dropped, and the reasons go back
     to the LLM in the results) and by the browser. No code is run. It cannot change the shape (holes etc.); for such a request the AI replies that the
     user should write it in the instruction box and press Confirm.
+  - **Stale pages**: after the app is updated or restarted, an open tab reconnects without reloading, so an old page may not know newer
+    operations. The browser sends the operations it can run (`CLIENT_OPS` in `aiOps.ts`); if any of `_OPS` is missing, the AI is not called and
+    the user is asked to reload (F5).
   - Selection, color and display changes of one step are applied together, so one "Undo" usually reverts them (a view change, a server operation or
     an undo in between splits them).
   - **With Confirm**: on "Confirm", the conversation with the AI (up to 30 entries, 600 characters each) goes to the main agent as `viewer_ai_log`,

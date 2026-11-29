@@ -73,12 +73,15 @@ import { CadSidebar } from './cad/CadSidebar';
 import { CadAiPanel, type CadAiBusy } from './cad/CadAiPanel';
 import {
   buildAiContext,
+  CLIENT_OPS,
   featureMatches,
   featureSummary,
   filterIds,
   itemSummary,
   logForAi,
+  panelForAi,
   toHex,
+  zebraForAi,
   type AiAction,
   type AiLogEntry,
   type AiMatchContext,
@@ -102,7 +105,7 @@ import {
   type RangeState
 } from './cad/CadAnalysisPanel';
 import { computePanelCheck, normalsFromInt16, type PanelCheckKind, type PanelCheckSettings, type PanelMeshInput } from './cad/panelInspection';
-import { autoRange, defaultZebra, defaultZebraLightPlacement, defaultZebraLightSize, curvatureValues, DEFAULT_OUT_OF_RANGE, type CurvatureKind, type SurfaceDisplay, type ZebraOverlay, type ZebraOverlayKind, type ZebraSettings } from './cad/surfaceShading';
+import { autoRange, clampLineWidth, defaultZebra, defaultZebraLightPlacement, defaultZebraLightSize, curvatureValues, DEFAULT_OUT_OF_RANGE, MAX_ZEBRA_STRIPES, type CurvatureKind, type SurfaceDisplay, type ZebraOverlay, type ZebraOverlayKind, type ZebraSettings } from './cad/surfaceShading';
 
 const KIND_LABEL: Record<CadKind, MessageKey> = {
   face: 'cad.kind.face',
@@ -1932,7 +1935,42 @@ function CadViewerPanel({
     save,
     saveState,
     runAlign,
-    alignState
+    alignState,
+    alignTarget,
+    datumMode,
+    padRadius,
+    effCurvRange,
+    effDevRange,
+    effPanelRange,
+    rangeLinked,
+    tolerance,
+    panelSettings,
+    panelThreshold,
+    outRange,
+    zebraOverlayKind,
+    valuePins,
+    valueRegion,
+    valueLinked,
+    holeAngle,
+    holeSizeOn,
+    holeSize,
+    connectedAngleOn,
+    connectedAngle,
+    boxMode,
+    sewTol,
+    diffVisible,
+    sidebarOpen,
+    alignOpen,
+    compareVisible,
+    compareOpacity,
+    compareEdges,
+    compareColors,
+    modelVisible,
+    modelColor,
+    paneModels,
+    saveCurrentView,
+    callViews,
+    savedViewsError
   };
   const aiLiveRef = useRef(aiLive);
   aiLiveRef.current = aiLive;
@@ -2460,11 +2498,39 @@ function CadViewerPanel({
               lines.push(`${n}: error: there is no compared model to align`);
               break;
             }
+            // 設定（合わせ直すモデル・データムの扱い・当て面の半径）だけのときは合わせ直さない。
+            const notes: string[] = [];
+            if ('target' in a) {
+              const target = typeof a.target === 'number' ? a.target : -1;
+              if (target >= 0 && !alignModels.includes(target)) notes.push(`target ${target} not available (${alignModels.join(', ')})`);
+              else {
+                setAlignTarget(target);
+                notes.push(`target ${target < 0 ? 'all' : MODEL_MARKS[target + 1]}`);
+              }
+            }
+            if (a.datum_mode === 'priority' || a.datum_mode === 'average') {
+              setDatumMode(a.datum_mode);
+              notes.push(`datum_mode ${a.datum_mode}`);
+            }
+            if (typeof a.pad_radius === 'number' && a.pad_radius > 0) {
+              setPadRadius(a.pad_radius);
+              notes.push(`pad_radius ${a.pad_radius}`);
+            }
+            setAlignOpen(true);
+            if (a.method === undefined && notes.length) {
+              lines.push(`${n}: ${notes.join(', ')} (not re-aligned; give method to align)`);
+              break;
+            }
             await commit();
+            await waitRender();
             await aiLiveRef.current.runAlign(a.method === 'faces' || a.method === 'reset' ? a.method : 'bestfit');
             await waitRender();
             const st = aiLiveRef.current.alignState;
-            lines.push(st.kind === 'error' ? `${n}: error: ${st.message}` : `${n}: aligned (${String(a.method ?? 'bestfit')}); deviation colors shown`);
+            lines.push(
+              st.kind === 'error'
+                ? `${n}: error: ${st.message}`
+                : `${n}: aligned (${String(a.method ?? 'bestfit')})${notes.length ? ` with ${notes.join(', ')}` : ''}; deviation colors shown`
+            );
             break;
           }
           case 'compare': {
@@ -2489,6 +2555,33 @@ function CadViewerPanel({
               setCompareVisible((cur) => cur.map((x, k) => (usable[k] ? (vis[k] ?? x) : x)));
               parts.push(`visible ${JSON.stringify(vis)}`);
             }
+            if (typeof a.edges === 'boolean') {
+              setCompareEdges(a.edges);
+              parts.push(`edges ${a.edges}`);
+            }
+            if (typeof a.model_visible === 'boolean') {
+              setModelVisible(a.model_visible);
+              parts.push(`① visible ${a.model_visible}`);
+            }
+            if (a.model_color !== undefined) {
+              const hex = toHex(a.model_color);
+              if (hex) {
+                setModelColor(hex);
+                parts.push(`① color ${hex}`);
+              } else parts.push(`unknown color ${JSON.stringify(a.model_color)}`);
+            }
+            if (Array.isArray(a.colors)) {
+              const hexes = (a.colors as unknown[]).map(toHex);
+              setCompareColors((cur) => cur.map((x, k) => hexes[k] ?? x));
+              parts.push(`colors ${JSON.stringify(hexes)}`);
+            }
+            if (Array.isArray(a.panes)) {
+              const panes = (a.panes as number[]).filter((m) => shownModels.includes(m));
+              if (panes.length) {
+                setPaneModels((cur) => cur.map((x, k) => panes[k] ?? x));
+                parts.push(`panes ${JSON.stringify(panes)}`);
+              } else parts.push(`panes must be among ${shownModels.join(', ')}`);
+            }
             lines.push(`${n}: ${parts.join(', ') || 'nothing changed'}`);
             break;
           }
@@ -2504,6 +2597,212 @@ function CadViewerPanel({
             lines.push(st.kind === 'saved' ? `${n}: saved ${st.path}${st.notes.length ? ` (${st.notes.join(' / ')})` : ''}` : st.kind === 'error' ? `${n}: error: ${st.message}` : `${n}: done`);
             break;
           }
+          case 'zebra': {
+            const L = aiLiveRef.current;
+            let z: ZebraSettings = { ...L.zebra };
+            const viewFixed = typeof a.view_fixed === 'boolean' ? a.view_fixed : z.viewFixed;
+            if (a.reset_light === true) z = { ...z, ...defaultZebraLightPlacement(data.bbox, viewFixed), ...defaultZebraLightSize(data.bbox) };
+            const clamp = (v: unknown, lo: number, hi: number) => (typeof v === 'number' ? Math.max(lo, Math.min(hi, v)) : undefined);
+            const vec = (v: unknown) => (Array.isArray(v) && v.length === 3 && v.every((x) => typeof x === 'number') ? ([v[0], v[1], v[2]] as [number, number, number]) : undefined);
+            const nonNeg = (v: unknown) => (typeof v === 'number' ? Math.max(0, v) : undefined);
+            const color = a.base_line_color === undefined ? undefined : toHex(a.base_line_color);
+            const patch: Partial<ZebraSettings> = {
+              light: a.light as ZebraSettings['light'] | undefined,
+              orientation: a.orientation as ZebraSettings['orientation'] | undefined,
+              stripes: typeof a.stripes === 'number' ? Math.round(Math.max(1, Math.min(MAX_ZEBRA_STRIPES, a.stripes))) : undefined,
+              width: clamp(a.width, 0.05, 0.95),
+              rotXDeg: typeof a.rot_x_deg === 'number' ? a.rot_x_deg : undefined,
+              rotYDeg: typeof a.rot_y_deg === 'number' ? a.rot_y_deg : undefined,
+              rotZDeg: typeof a.rot_z_deg === 'number' ? a.rot_z_deg : undefined,
+              planeBase: vec(a.plane_base),
+              planeOffset: vec(a.plane_offset),
+              planeAnchor: a.plane_anchor as ZebraSettings['planeAnchor'] | undefined,
+              tubeLength: nonNeg(a.tube_length),
+              planeWidth: nonNeg(a.plane_width),
+              planeHeight: nonNeg(a.plane_height),
+              viewFixed: typeof a.view_fixed === 'boolean' ? a.view_fixed : undefined,
+              showLights: typeof a.show_lights === 'boolean' ? a.show_lights : undefined,
+              gloss: typeof a.gloss === 'boolean' ? a.gloss : undefined,
+              soft: typeof a.soft === 'boolean' ? a.soft : undefined,
+              softness: clamp(a.softness, 0.05, 1),
+              frozen: typeof a.frozen === 'boolean' ? a.frozen : undefined,
+              baseLines: typeof a.base_lines === 'boolean' ? a.base_lines : undefined,
+              baseLineColor: color ?? undefined,
+              lineWidth: typeof a.line_width === 'number' ? clampLineWidth(a.line_width) : undefined
+            };
+            const set = Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)) as Partial<ZebraSettings>;
+            z = { ...z, ...set };
+            setZebra(z);
+            // show: false はカラーマップに重ねるゼブラの設定だけを変えるとき（表示はそのまま）。
+            const show = a.show !== false;
+            if (show) setAnalysisMode('zebra');
+            if (color === null) lines.push(`${n}: unknown base_line_color ${JSON.stringify(a.base_line_color)}`);
+            lines.push(`${n}: zebra settings now ${JSON.stringify(zebraForAi(z))}${show ? '; zebra shown' : ''}`);
+            break;
+          }
+          case 'curvature': {
+            if (!hasCurvature) {
+              lines.push(`${n}: error: this model has no curvature data`);
+              break;
+            }
+            const L = aiLiveRef.current;
+            if (typeof a.kind === 'string') setCurvatureKind(a.kind as CurvatureKind);
+            if (a.range === 'auto' || (typeof a.kind === 'string' && a.range === undefined)) setCurvRange(null);
+            else if (a.range && typeof a.range === 'object') {
+              const r = a.range as { min?: number; max?: number };
+              setCurvRange({ min: r.min ?? L.effCurvRange.min, max: r.max ?? L.effCurvRange.max, auto: false });
+            }
+            if (typeof a.linked === 'boolean') setRangeLinked(a.linked);
+            setAnalysisMode('curvature');
+            lines.push(`${n}: curvature ${String(a.kind ?? L.curvatureKind)}${a.range ? ` range ${JSON.stringify(a.range)}` : ''}`);
+            break;
+          }
+          case 'deviation': {
+            if (!hasReference) {
+              lines.push(`${n}: error: there is no compared model with deviations`);
+              break;
+            }
+            const L = aiLiveRef.current;
+            if (typeof a.tolerance === 'number' && a.tolerance > 0) setTolerance(a.tolerance);
+            if (a.range === 'auto') setDevRange(null);
+            else if (a.range && typeof a.range === 'object') {
+              const r = a.range as { min?: number; max?: number };
+              setDevRange({ min: r.min ?? L.effDevRange.min, max: r.max ?? L.effDevRange.max, auto: false });
+            }
+            if (typeof a.linked === 'boolean') setRangeLinked(a.linked);
+            setAnalysisMode('deviation');
+            lines.push(`${n}: deviation shown${typeof a.tolerance === 'number' ? `, tolerance ±${a.tolerance}` : ''}${a.range ? `, range ${JSON.stringify(a.range)}` : ''}`);
+            break;
+          }
+          case 'panel_check': {
+            const kind = a.kind === 'stoning' ? 'stoning' : 'gauge';
+            if (!data.mesh?.indices) {
+              lines.push(`${n}: error: this model has no surface mesh for ${kind}`);
+              break;
+            }
+            const L = aiLiveRef.current;
+            const cur = L.panelSettings[kind];
+            const notes: string[] = [];
+            const next: PanelCheckSettings = { ...cur };
+            if (typeof a.length === 'number' && a.length > 0) next.length = a.length;
+            if (typeof a.width === 'number' && a.width >= 0) next.width = a.width;
+            if (typeof a.spacing === 'number' && a.spacing >= 0) next.spacing = a.spacing;
+            if (typeof a.edge_shrink === 'boolean') next.edgeShrink = a.edge_shrink;
+            if (a.side === 'low' || a.side === 'high' || a.side === 'both') next.side = a.side;
+            if (a.reference === 'deviation' && !hasReference) notes.push('reference deviation needs a compared model; kept shape');
+            else if (a.reference === 'shape' || a.reference === 'deviation') next.reference = a.reference;
+            let lineDir: [number, number, number] | null = null;
+            if (Array.isArray(a.line_direction)) {
+              const d = a.line_direction as number[];
+              const len = Math.hypot(d[0], d[1], d[2]);
+              if (len > 0) lineDir = [d[0] / len, d[1] / len, d[2] / len];
+            }
+            if (typeof a.direction === 'string') next.direction = a.direction as PanelCheckSettings['direction'];
+            else if (lineDir) next.direction = 'line';
+            if (lineDir) next.lineDirection = lineDir;
+            if (next.direction === 'line' && !next.lineDirection) notes.push('direction line needs line_direction [x, y, z]');
+            setPanelSettings((s) => {
+              const both = lineDir ? { gauge: { ...s.gauge, lineDirection: lineDir }, stoning: { ...s.stoning, lineDirection: lineDir } } : s;
+              return { ...both, [kind]: next };
+            });
+            if (typeof a.threshold === 'number' && a.threshold > 0) setPanelThreshold(a.threshold);
+            if (a.range === 'auto') setPanelRange(null);
+            else if (a.range && typeof a.range === 'object') {
+              const r = a.range as { min?: number; max?: number };
+              setPanelRange({ min: r.min ?? L.effPanelRange.min, max: r.max ?? L.effPanelRange.max, auto: false });
+            }
+            setAnalysisMode(kind);
+            lines.push(`${n}: ${kind} settings now ${JSON.stringify(panelForAi(next))}${notes.length ? `; ${notes.join('; ')}` : ''} (the map is computed in a moment)`);
+            break;
+          }
+          case 'colormap': {
+            const L = aiLiveRef.current;
+            const notes: string[] = [];
+            const over = a.over_color === undefined ? undefined : toHex(a.over_color);
+            const under = a.under_color === undefined ? undefined : toHex(a.under_color);
+            if (over === null || under === null) notes.push('unknown color (use #rrggbb)');
+            if (typeof a.out_of_range === 'boolean' || over || under)
+              setOutRange({ on: typeof a.out_of_range === 'boolean' ? a.out_of_range : L.outRange.on, over: over ?? L.outRange.over, under: under ?? L.outRange.under });
+            if (a.zebra_overlay === 'off' || a.zebra_overlay === 'stripes' || a.zebra_overlay === 'lines') setZebraOverlayKind(a.zebra_overlay);
+            if (typeof a.value_pins === 'boolean') setValuePins(a.value_pins);
+            if (typeof a.value_region === 'boolean') setValueRegion(a.value_region);
+            if (typeof a.value_linked === 'boolean') setValueLinked(a.value_linked);
+            if (a.clear_value_labels === true) sceneRef.current?.clearValueLabels();
+            const shown = L.analysisMode === 'curvature' || L.analysisMode === 'deviation' || isPanelMode(L.analysisMode);
+            if (!shown) notes.push('no color map is shown now (use curvature / deviation / panel_check to show one)');
+            const changed = Object.keys(a).filter((k) => k !== 'op');
+            lines.push(`${n}: set ${changed.join(', ') || 'nothing'}${notes.length ? `; ${notes.join('; ')}` : ''}`);
+            break;
+          }
+          case 'selection_settings': {
+            const notes: string[] = [];
+            if (typeof a.hole_angle_deg === 'number') {
+              setHoleAngle(Math.max(0, Math.min(90, a.hole_angle_deg)));
+              notes.push(`hole_angle_deg ${Math.max(0, Math.min(90, a.hole_angle_deg))}`);
+            }
+            if ('hole_size_tol' in a) {
+              if (typeof a.hole_size_tol === 'number' && a.hole_size_tol > 0) {
+                setHoleSizeOn(true);
+                setHoleSize(a.hole_size_tol);
+                notes.push(`hole_size_tol ${a.hole_size_tol}`);
+              } else {
+                setHoleSizeOn(false);
+                notes.push('hole_size_tol off');
+              }
+            }
+            if ('connected_angle_deg' in a) {
+              if (typeof a.connected_angle_deg === 'number') {
+                const v = Math.max(0, Math.min(180, a.connected_angle_deg));
+                setConnectedAngleOn(true);
+                setConnectedAngle(v);
+                notes.push(`connected_angle_deg ${v}${faceAngles ? '' : ' (this model has no bend angles between faces, so it is not used)'}`);
+              } else {
+                setConnectedAngleOn(false);
+                notes.push('connected_angle_deg off');
+              }
+            }
+            if (a.box_mode === 'off' || a.box_mode === 'window' || a.box_mode === 'crossing') {
+              setBoxMode(a.box_mode);
+              if (a.box_mode !== 'off') chooseMeasureTool(null);
+              notes.push(`box_mode ${a.box_mode}`);
+            }
+            lines.push(`${n}: ${notes.join(', ') || 'nothing changed'}`);
+            break;
+          }
+          case 'display': {
+            const notes: string[] = [];
+            if (typeof a.diff === 'boolean') {
+              if (hasDiff) {
+                setDiffVisible(a.diff);
+                notes.push(`diff ${a.diff}`);
+              } else notes.push('diff: there is no compare_with difference');
+            }
+            if (typeof a.sidebar === 'boolean') {
+              setSidebarOpen(a.sidebar);
+              notes.push(`sidebar ${a.sidebar}`);
+            }
+            if (typeof a.align_panel === 'boolean') {
+              if (hasReference) {
+                setAlignOpen(a.align_panel);
+                notes.push(`align_panel ${a.align_panel}`);
+              } else notes.push('align_panel: there is no compared model');
+            }
+            lines.push(`${n}: ${notes.join(', ') || 'nothing changed'}`);
+            break;
+          }
+          case 'save_view': {
+            await commit();
+            await aiLiveRef.current.saveCurrentView(String(a.name));
+            await waitRender();
+            lines.push(!aiLiveRef.current.savedViewsError ?`${n}: saved the current view and zebra settings as ${String(a.name)}` : `${n}: error: ${aiLiveRef.current.savedViewsError || 'could not save'}`);
+            break;
+          }
+          case 'delete_view': {
+            const ok = await aiLiveRef.current.callViews({ op: 'delete', name: String(a.name) });
+            await waitRender();
+            lines.push(ok ? `${n}: deleted ${String(a.name)}` : `${n}: error: ${aiLiveRef.current.savedViewsError || 'could not delete'}`);
+            break;
+          }
           default:
             lines.push(`${n}: error: unknown operation`);
         }
@@ -2513,6 +2812,54 @@ function CadViewerPanel({
     }
     await commit();
     return lines;
+  };
+
+  /** AI へ渡す今の設定（開いているパネルの値だけ。項目名は src/cad/viewer_ai.py の操作の引数と同じ）。 */
+  const aiSettings = (L: typeof aiLive): Record<string, unknown> => {
+    const range = (r: RangeState) => ({ min: r.min, max: r.max, auto: r.auto });
+    const colormapShown = L.analysisMode === 'curvature' || L.analysisMode === 'deviation' || isPanelMode(L.analysisMode);
+    const out: Record<string, unknown> = {
+      selection_settings: {
+        hole_angle_deg: L.holeAngle,
+        hole_size_tol: L.holeSizeOn ? L.holeSize : null,
+        connected_angle_deg: L.connectedAngleOn ? L.connectedAngle : null,
+        box_mode: L.boxMode,
+        ...(canSew ? { sew_tolerance: L.sewTol } : {})
+      },
+      display: {
+        sidebar: L.sidebarOpen,
+        ...(hasDiff ? { diff: L.diffVisible } : {}),
+        ...(hasReference ? { align_panel: L.alignOpen } : {})
+      }
+    };
+    if (L.analysisMode === 'zebra' || (colormapShown && L.zebraOverlayKind !== 'off')) out.zebra = zebraForAi(L.zebra);
+    if (L.analysisMode === 'curvature') out.curvature = { kind: L.curvatureKind, range: range(L.effCurvRange), linked: L.rangeLinked };
+    if (L.analysisMode === 'deviation') out.deviation = { tolerance: L.tolerance, range: range(L.effDevRange), linked: L.rangeLinked };
+    if (isPanelMode(L.analysisMode))
+      out.panel_check = { ...panelForAi(L.panelSettings[L.analysisMode]), threshold: L.panelThreshold, range: range(L.effPanelRange) };
+    if (colormapShown)
+      out.colormap = {
+        out_of_range: L.outRange.on,
+        over_color: L.outRange.over,
+        under_color: L.outRange.under,
+        zebra_overlay: L.zebraOverlayKind,
+        value_pins: L.valuePins,
+        value_region: L.valueRegion,
+        value_linked: L.valueLinked
+      };
+    if (hasRefModel)
+      out.compare = {
+        opacity: L.compareOpacity,
+        visible: L.compareVisible,
+        edges: L.compareEdges,
+        model_visible: L.modelVisible,
+        model_color: L.modelColor,
+        colors: L.compareColors,
+        split: L.split,
+        panes: L.paneModels
+      };
+    if (hasReference) out.align = { target: L.alignTarget < 0 ? null : L.alignTarget, datum_mode: L.datumMode, pad_radius: L.padRadius };
+    return out;
   };
 
   /** AI へ 1 手を頼む（app.py の cad_viewer_ai）。 */
@@ -2546,12 +2893,13 @@ function CadViewerPanel({
       pmiCount: pmiItems.length,
       canSew,
       canAlign: canAlign && !!saveId && hasReference,
-      canSave: !!saveId
+      canSave: !!saveId,
+      settings: aiSettings(L)
     });
     const action: IAction = {
       id: '',
       name: 'cad_viewer_ai',
-      payload: { save_id: saveId, log: logForAi(aiLogRef.current), context },
+      payload: { save_id: saveId, log: logForAi(aiLogRef.current), context, client_ops: CLIENT_OPS },
       label: '',
       tooltip: '',
       forId: '',

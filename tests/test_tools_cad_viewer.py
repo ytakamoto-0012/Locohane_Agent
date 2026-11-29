@@ -1511,6 +1511,7 @@ class _FakeAiModel:
 async def test_viewer_ai_step_while_the_viewer_is_open(env, tmp_path, monkeypatch) -> None:
     # 右のパネルの AI: ビューアを出している間だけ（save_id が生きている間・同じ会話から）1 手を返す。
     import src.llm as llm
+    from src.cad import viewer_ai as viewer_ai_mod
 
     model = _FakeAiModel(
         [
@@ -1535,7 +1536,11 @@ async def test_viewer_ai_step_while_the_viewer_is_open(env, tmp_path, monkeypatc
 
     async def on_show(props):
         assert props["ai_enabled"] is True and props["ai_max_rounds"] == 6
-        payload = {"save_id": props["save_id"], "log": [{"role": "user", "text": "上の面を選んで"}], "context": {"model": {"counts": {"faces": 6}}}}
+        payload = {"save_id": props["save_id"], "log": [{"role": "user", "text": "上の面を選んで"}], "context": {"model": {"counts": {"faces": 6}}}, "client_ops": list(viewer_ai_mod._OPS)}
+        # 古い画面（当てられる操作が足りない・送ってこない）は AI を呼ばずに再読み込みを頼む。
+        stale = await cad_viewer.viewer_ai_step({**payload, "client_ops": ["select"]})
+        assert stale["ok"] is False and "F5" in stale["error"]
+        assert (await cad_viewer.viewer_ai_step({k: v for k, v in payload.items() if k != "client_ops"}))["ok"] is False
         ok = await cad_viewer.viewer_ai_step(payload)
         # 別の会話からは使えない。
         env.set("thread_id", "other-thread")
@@ -1577,7 +1582,7 @@ async def test_viewer_ai_can_be_disabled(env, tmp_path, monkeypatch) -> None:
 
     async def on_show(props):
         assert props["ai_enabled"] is False
-        return await cad_viewer.viewer_ai_step({"save_id": props["save_id"], "log": [{"role": "user", "text": "x"}]})
+        return await cad_viewer.viewer_ai_step({"save_id": props["save_id"], "log": [{"role": "user", "text": "x"}], "client_ops": ["zebra"]})
 
     _viewer.on_show = on_show
     await _call(file_path=str(_cube_stl(tmp_path)))

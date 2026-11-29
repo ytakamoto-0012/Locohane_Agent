@@ -1055,6 +1055,11 @@ async def viewer_ai_step(payload: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "error": "This viewer is no longer waiting for an answer."}
     if (cl.user_session.get("thread_id") or "_no_session") != target.thread_id:
         return {"ok": False, "error": "This viewer belongs to another conversation."}
+    # サーバーを更新した後、開いていたタブは読み込み直さずに通信だけつなぎ直すので、古い画面が新しい操作を当てられない
+    # （「unknown operation」になる）。画面が当てられる操作（client_ops）が足りなければ、AI を呼ばずに再読み込みを頼む。
+    client_ops = payload.get("client_ops")
+    if not isinstance(client_ops, list) or not viewer_ai.client_supports_all(client_ops):
+        return {"ok": False, "error": t("cad.ai_reload")}
     log = viewer_ai.normalize_log(payload.get("log"))
     if not any(item["role"] == "user" for item in log):
         return {"ok": False, "error": "There is no request for the AI."}

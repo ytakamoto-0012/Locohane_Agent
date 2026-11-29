@@ -276,6 +276,10 @@ MESSAGES: dict[str, dict[str, str]] = {
     "cad.kind.outer": {"ja": "外周", "en": "Outer boundary"},
     "cad.count": {"ja": "{kind} {count} 件", "en": "{count} {kind}(s)"},
     "cad.selected_summary": {"ja": "{items}を選択", "en": "Selected {items}"},
+    "cad.ai_reload": {
+        "ja": "画面が古い版のままです（アプリの更新後に再読み込みしていません）。ブラウザを再読み込み（F5）してから、もう一度指示してください。",
+        "en": "This page is from an older version (it was not reloaded after the app was updated). Reload the browser (F5) and send the instruction again.",
+    },
     "cad.color_changes": {"ja": "色の変更 {count} 件", "en": "{count} color change(s)"},
     "cad.attribute_changes": {"ja": "属性の変更 {count} 件", "en": "{count} attribute change(s)"},
     "cad.measurements": {"ja": "計測 {count} 件", "en": "{count} measurement(s)"},

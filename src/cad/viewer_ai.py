@@ -74,9 +74,74 @@ _OPS: dict[str, dict[str, str]] = {
     "undo": {"steps": "int"},
     "redo": {"steps": "int"},
     "sew": {"tolerance": "num"},
-    "align": {"method": "align"},
-    "compare": {"opacity": "num", "split": "split", "visible": "bools"},
+    "align": {"method": "align", "target": "int_or_null", "datum_mode": "datum_mode", "pad_radius": "num"},
+    "compare": {
+        "opacity": "num",
+        "split": "split",
+        "visible": "bools",
+        "edges": "bool",
+        "model_visible": "bool",
+        "model_color": "str",
+        "colors": "strs",
+        "panes": "ints",
+    },
     "save": {},
+    # 右のパネル・ツールバーの設定（数値・オン/オフ・選択肢）。どれも省いた項目は今の値のまま。
+    "zebra": {
+        "show": "bool",
+        "light": "zebra_light",
+        "orientation": "zebra_orientation",
+        "stripes": "int",
+        "width": "num",
+        "rot_x_deg": "num",
+        "rot_y_deg": "num",
+        "rot_z_deg": "num",
+        "plane_base": "vec3",
+        "plane_offset": "vec3",
+        "plane_anchor": "plane_anchor",
+        "tube_length": "num",
+        "plane_width": "num",
+        "plane_height": "num",
+        "view_fixed": "bool",
+        "show_lights": "bool",
+        "gloss": "bool",
+        "soft": "bool",
+        "softness": "num",
+        "frozen": "bool",
+        "base_lines": "bool",
+        "base_line_color": "str",
+        "line_width": "num",
+        "reset_light": "bool",
+    },
+    "curvature": {"kind": "curvature", "range": "range_auto", "linked": "bool"},
+    "deviation": {"tolerance": "num", "range": "range_auto", "linked": "bool"},
+    "panel_check": {
+        "kind": "panel_kind",
+        "length": "num",
+        "width": "num",
+        "direction": "panel_direction",
+        "line_direction": "vec3",
+        "side": "stoning_side",
+        "reference": "panel_reference",
+        "spacing": "num",
+        "edge_shrink": "bool",
+        "threshold": "num",
+        "range": "range_auto",
+    },
+    "colormap": {
+        "out_of_range": "bool",
+        "over_color": "str",
+        "under_color": "str",
+        "zebra_overlay": "zebra_overlay",
+        "value_pins": "bool",
+        "value_region": "bool",
+        "value_linked": "bool",
+        "clear_value_labels": "bool",
+    },
+    "selection_settings": {"hole_angle_deg": "num", "hole_size_tol": "num_or_null", "connected_angle_deg": "num_or_null", "box_mode": "box_mode"},
+    "display": {"diff": "bool", "sidebar": "bool", "align_panel": "bool"},
+    "save_view": {"name": "str"},
+    "delete_view": {"name": "str"},
 }
 
 _ENUMS: dict[str, tuple[str, ...]] = {
@@ -93,6 +158,16 @@ _ENUMS: dict[str, tuple[str, ...]] = {
     "same_by": ("color", "part"),
     "fit_target": ("all", "selection"),
     "feature_type": ("hole", "boss"),
+    "datum_mode": ("priority", "average"),
+    "zebra_light": ("dome", "cylinder", "plane"),
+    "zebra_orientation": ("horizontal", "vertical"),
+    "plane_anchor": ("center", "bottom"),
+    "panel_kind": ("gauge", "stoning"),
+    "panel_direction": ("auto", "x", "y", "z", "line"),
+    "stoning_side": ("low", "high", "both"),
+    "panel_reference": ("shape", "deviation"),
+    "zebra_overlay": ("off", "stripes", "lines"),
+    "box_mode": ("off", "window", "crossing"),
 }
 
 # where（要素を選ぶ条件）で受け付ける項目。範囲は {"min", "max"}、向きは {"dir": [x, y, z] か "+Z" 等, "tol_deg"}。
@@ -120,6 +195,99 @@ _HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
 _DIR_TEXT = re.compile(r"^[+-]?[XYZxyz]$")
 
 
+def client_supports_all(client_ops: list[Any]) -> bool:
+    """ブラウザが当てられる操作（frontend の aiOps.ts の CLIENT_OPS）に、AI に使わせる操作がすべてあるか。"""
+    return set(_OPS) <= {str(op) for op in client_ops}
+
+
+def _where_schema() -> dict[str, Any]:
+    """where（要素を選ぶ条件）の JSON Schema。"""
+    rng = {"type": "object", "properties": {"min": {"type": "number"}, "max": {"type": "number"}}, "additionalProperties": False}
+    direction = {
+        "type": "object",
+        "properties": {
+            "dir": {"anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}]},
+            "tol_deg": {"type": "number"},
+        },
+        "required": ["dir"],
+        "additionalProperties": False,
+    }
+    by_type: dict[str, dict[str, Any]] = {
+        "strs": {"type": "array", "items": {"type": "string"}},
+        "range": rng,
+        "dir": direction,
+        "str": {"type": "string"},
+        "bool": {"type": "boolean"},
+        "ints": {"type": "array", "items": {"type": "integer"}},
+        "int": {"type": "integer"},
+    }
+    return {"type": "object", "properties": {k: by_type[t] for k, t in _WHERE_KEYS.items()}, "additionalProperties": False}
+
+
+def _field_schema(kind: str) -> dict[str, Any]:
+    """引数の型（_OPS の値）→ JSON Schema。llama-server はこれで出力を縛るので、操作ごとに項目が分かる。"""
+    if kind in _ENUMS:
+        return {"type": "string", "enum": list(_ENUMS[kind])}
+    simple: dict[str, dict[str, Any]] = {
+        "bool": {"type": "boolean"},
+        "num": {"type": "number"},
+        "int": {"type": "integer"},
+        "int_or_null": {"type": ["integer", "null"]},
+        "num_or_null": {"type": ["number", "null"]},
+        "str": {"type": "string"},
+        "strs": {"type": "array", "items": {"type": "string"}},
+        "bools": {"type": "array", "items": {"type": "boolean"}},
+        "ints": {"type": "array", "items": {"type": "integer"}},
+        "vec3": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+        "where": _where_schema(),
+        "items": {
+            "type": "array",
+            "items": {"type": "object", "properties": {"kind": {"type": "string", "enum": list(KINDS)}, "id": {"type": "integer"}}, "required": ["kind", "id"]},
+        },
+        "range_auto": {
+            "anyOf": [
+                {"type": "string", "enum": ["auto"]},
+                {"type": "object", "properties": {"min": {"type": "number"}, "max": {"type": "number"}}},
+            ]
+        },
+        "measure_or_null": {"type": ["string", "null"], "enum": [*MEASURE_TOOLS, None]},
+    }
+    return simple.get(kind, {})
+
+
+# 操作ごとの必須の引数（validate_actions の確かめと同じ）。
+_REQUIRED: dict[str, tuple[str, ...]] = {
+    "select": ("kind",),
+    "select_all": ("kind",),
+    "set_mode": ("kind",),
+    "view": ("name",),
+    "analysis": ("mode",),
+    "measure": ("tool",),
+    "query": ("target",),
+    "color": ("color",),
+    "rotate": ("deg",),
+    "saved_view": ("name",),
+    "save_view": ("name",),
+    "delete_view": ("name",),
+    "panel_check": ("kind",),
+}
+
+
+def action_schema() -> dict[str, Any]:
+    """actions の 1 つの JSON Schema（操作ごとに op と受け付ける項目を並べた anyOf）。"""
+    return {
+        "anyOf": [
+            {
+                "type": "object",
+                "properties": {"op": {"type": "string", "enum": [op]}, **{k: _field_schema(t) for k, t in spec.items()}},
+                "required": ["op", *_REQUIRED.get(op, ())],
+                "additionalProperties": False,
+            }
+            for op, spec in _OPS.items()
+        ]
+    }
+
+
 def tool_schema() -> dict[str, Any]:
     """LLM に呼ばせる 1 つの関数（viewer_step）の OpenAI 形式の定義。"""
     return {
@@ -137,11 +305,7 @@ def tool_schema() -> dict[str, Any]:
                     "actions": {
                         "type": "array",
                         "description": "Operations to run in order (see the system message for the list). Empty to only reply.",
-                        "items": {
-                            "type": "object",
-                            "properties": {"op": {"type": "string", "enum": list(_OPS)}},
-                            "required": ["op"],
-                        },
+                        "items": action_schema(),
                     },
                     "reply": {"type": "string", "description": "A short message for the user, in the user's language."},
                     "done": {
@@ -195,7 +359,9 @@ Operations (fields other than 'op' are optional unless marked required):
 - view {name: iso|xy+|yz+|zx+|xy-|yz-|zx-} (xy+ = looking from +Z, X right, Y up; yz+ = from +X; zx+ = from +Y; '-' = from the other side)
 - fit {target: all|selection}, rotate {axis: up|right|view, deg}, expand {on}
 - origin_axes {on}, local_axis {id or null for world}, pmi_labels {on}
-- analysis {mode: normal|zebra|curvature|deviation|gauge|stoning, curvature: mean|gauss|k1|k2|absmax}
+- analysis {mode: normal|zebra|curvature|deviation|gauge|stoning, curvature: mean|gauss|k1|k2|absmax}: only switches which display
+    is shown. To change the settings of a display (light, stripes, ranges, lengths, ...) use zebra / curvature / deviation /
+    panel_check below; they also switch the display, so analysis is not needed then.
 - saved_view {name} (a saved zebra view setting)
 - measure {tool: radius|distance|pointEdge|planes, items: [{kind, id}]} (no items = the current selection; radius: 1 cylinder /
     sphere / cone / torus face or circle edge; distance: 2 vertices (or elements, measured between their centers); pointEdge:
@@ -204,9 +370,39 @@ Operations (fields other than 'op' are optional unless marked required):
 - query {target: faces|edges|vertices|parts|holes|outers|features|selection|measurements|colors, where, limit (default 20, max 50)}:
     lists matching elements with their values (no change to the view). Use it to look before you act.
 - undo {steps}, redo {steps}
-- sew {tolerance} (open surfaces / meshes), align {method: bestfit|faces|reset} (compared models ②③④; faces = best fit on the
-    selected faces of ①), compare {opacity 0..1, split: single|lr2|tb2|..., visible: [true, false, ...]}
+- sew {tolerance} (open surfaces / meshes), align {method: bestfit|faces|reset, target: 0|1|2 (②|③|④) or null (all),
+    datum_mode: priority|average, pad_radius} (compared models ②③④; faces = best fit on the selected faces of ①)
+- compare {opacity 0..1, split: single|lr2|tb2|..., visible: [true, false, ...] (②③④), edges (draw edges of ②③④),
+    model_visible (①), model_color "#rrggbb" (①), colors: ["#rrggbb", ...] (②③④), panes: [model per pane, 0 = ①, 1..3 = ②③④]}
 - save: export the model with the current colors and hidden parts (a download button appears in the chat)
+
+Settings of the panels (every field is optional; fields you leave out keep their current value, shown in state.settings):
+- zebra {show (default true: switch the display to zebra), light: dome|cylinder|plane, orientation: horizontal|vertical (stripe
+    direction of cylinder / plane lights), stripes (number of light tubes), width (bright part 0.05..0.95), rot_x_deg, rot_y_deg,
+    rot_z_deg (turn the light), plane_base [x, y, z] (base point of the plane light), plane_offset [dx, dy, dz] (plane light position
+    from the base point), plane_anchor: center|bottom, tube_length, plane_width, plane_height, view_fixed, show_lights, gloss, soft,
+    softness 0.05..1, frozen (freeze the reflection), base_lines, base_line_color, line_width, reset_light (back to the default placement)}
+    Coordinates: with view_fixed false (fixed to the model) the axes of rot_* and plane_offset are the world X, Y, Z, and with no
+    rotation a plane light faces the model from the -Y side (its default plane_offset is [0, -d, 0]). With view_fixed true the axes are the
+    screen right, up and toward you. So "a plane light at Y = -1000 from the origin" = {light: plane, view_fixed: false, plane_base: [0, 0, 0],
+    plane_offset: [0, -1000, 0], rot_x_deg: 0, rot_y_deg: 0, rot_z_deg: 0}.
+- curvature {kind: mean|gauss|k1|k2|absmax, range: {min, max} or "auto", linked (keep min = -max)}: shows the curvature map
+- deviation {tolerance (±), range: {min, max} or "auto", linked}: shows the deviation map of ②③④
+- panel_check {kind (required): gauge|stoning, length, width (stone width, 0 = line), direction: auto|x|y|z|line,
+    line_direction [x, y, z] (with direction line), side: low|high|both (stoning), reference: shape|deviation, spacing (0 = auto),
+    edge_shrink, threshold (± green band), range: {min, max} or "auto"}: shows the 3-point gauge / stoning map
+- colormap {out_of_range (color values outside the range), over_color, under_color, zebra_overlay: off|stripes|lines (zebra over the
+    color map), value_pins (click shows a value label), value_region, value_linked, clear_value_labels}
+- selection_settings {hole_angle_deg (holes grouped as the same direction), hole_size_tol (number, or null = off),
+    connected_angle_deg (largest bend for connected faces, or null = off), box_mode: off|window|crossing (drag-box selection)}
+- display {diff (added / removed material of compare_with), sidebar (left panel), align_panel (alignment settings)}
+- save_view {name} / delete_view {name}: save the current view and zebra settings under a name / delete one
+
+Every number, on/off switch and choice in the viewer's toolbar and panels can be set with the operations above. Before telling the
+user that something cannot be done, look for a matching operation and field here (positions, sizes, angles, colors, counts, ranges).
+Only things that need a click on a point of the model (pivot, datum points, the 2 points of a gauge line) are left to the user: then open
+the mode and tell the user what to click. If a field is ignored, the results say why; fix it and try again.
+Do only what was asked: when the user asks to change a setting, change that setting and do not also select, hide or move things.
 
 Keep 'reply' short (1-3 sentences). Report numbers from the results, never invent them."""
 
@@ -415,6 +611,28 @@ def _arg(kind: str, v: Any) -> Any:
         return _where(v)
     if kind == "items":
         return _items(v)
+    if kind == "vec3":
+        if isinstance(v, dict):
+            v = [v.get("x"), v.get("y"), v.get("z")]
+        return [float(x) for x in v] if isinstance(v, list) and len(v) == 3 and all(_num(x) is not None for x in v) else None
+    if kind == "num_or_null":
+        return _num(v)
+    if kind == "range_auto":
+        # "auto" = 値の分布から自動で決める。範囲は {min, max}（片方だけなら、もう片方は今の値のまま）。
+        if isinstance(v, str) and v.strip().lower() == "auto":
+            return "auto"
+        if isinstance(v, dict):
+            out = {k: x for k in ("min", "max") if (x := _num(v.get(k))) is not None}
+            return out or None
+        if isinstance(v, list) and len(v) == 2 and all(_num(x) is not None for x in v):
+            return {"min": float(v[0]), "max": float(v[1])}
+        return None
+    if kind == "ints":
+        items = v if isinstance(v, list) else None
+        if items is None:
+            return None
+        out_i = [i for i in (_int(x) for x in items) if i is not None and i >= 0]
+        return out_i[:10] or None
     return None
 
 
@@ -449,8 +667,14 @@ def validate_actions(raw: Any) -> tuple[list[dict[str, Any]], list[str]]:
             val = _arg(kind, src[key])
             if val is not None:
                 out[key] = val
-            elif kind in ("int_or_null", "measure_or_null") and src[key] is None:
+            elif kind in ("int_or_null", "measure_or_null", "num_or_null") and src[key] is None:
                 out[key] = None
+            else:
+                dropped.append(f"#{i + 1} {op}: ignored {key}={_clip(json.dumps(src[key], ensure_ascii=False), 80)} (wrong type or value)")
+        # 知らない項目は黙って捨てず、AI へ返す（別の名前の項目で設定し直せるように）。
+        unknown = [k for k in src if k not in spec and k not in ("op", "args")]
+        if unknown:
+            dropped.append(f"#{i + 1} {op}: ignored unknown field(s) {', '.join(unknown[:8])} (fields of {op}: {', '.join(spec) or 'none'})")
         if op in ("select", "select_all", "set_mode") and "kind" not in out:
             dropped.append(f"#{i + 1} {op}: 'kind' is required ({'|'.join(KINDS)})")
             continue
@@ -472,8 +696,11 @@ def validate_actions(raw: Any) -> tuple[list[dict[str, Any]], list[str]]:
         if op == "rotate" and "deg" not in out:
             dropped.append(f"#{i + 1} rotate: 'deg' is required")
             continue
-        if op == "saved_view" and "name" not in out:
-            dropped.append(f"#{i + 1} saved_view: 'name' is required")
+        if op in ("saved_view", "save_view", "delete_view") and "name" not in out:
+            dropped.append(f"#{i + 1} {op}: 'name' is required")
+            continue
+        if op == "panel_check" and "kind" not in out:
+            dropped.append(f"#{i + 1} panel_check: 'kind' must be gauge or stoning")
             continue
         actions.append(out)
     return actions, dropped
