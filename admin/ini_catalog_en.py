@@ -1536,6 +1536,10 @@ DESCRIPTIONS: dict[str, str] = {
     'cad_viewer.cache_max_mb': (
         'Upper limit of the total size of that cache (MB). When it is exceeded, the least recently used entries are deleted. 0 or less disables the cache (the cached data is deleted when the app starts).'
     ),
+    'cad_viewer.views_dir': (
+        'Folder for the "Saved settings" of the zebra panel (named views: the camera and the light and stripe settings). One <user>.json file per user.\n'
+        'It is included in the data backup.'
+    ),
     'cad_viewer.hole_topology_tolerance': (
         'Topology tolerance (model units, mm) for finding holes inside an open surface (a shape whose faces are not closed) or an open mesh (STL).\n'
         'Borders with a gap up to this value are treated as connected, and slits narrower than it and holes smaller than it are not holes.\n'

@@ -18,6 +18,7 @@ import {
 } from './cadData';
 import { fmtNum, fmtScalar } from './measure';
 import { NumberInput } from './NumberInput';
+import { SavedViewsRow, type SavedViewsProps } from './SavedViewsRow';
 import { PANEL_DIRECTIONS, STONING_SIDES, effectiveSpacing, type PanelCheckSettings } from './panelInspection';
 import { CURVATURE_KINDS, MAX_LINE_WIDTH, MAX_ZEBRA_STRIPES, MIN_LINE_WIDTH, ZEBRA_OVERLAY_KINDS, clampLineWidth, legendGradient, type ZebraOverlayKind, type CurvatureKind, type OutOfRangeColors, type ScalarScheme, type ZebraLight, type ZebraOrientation, type ZebraPlaneAnchor, type ZebraSettings } from './surfaceShading';
 
@@ -146,6 +147,8 @@ interface SettingsProps {
   /** カラーマップに重ねるゼブラ（off なら重ねない）。 */
   zebraOverlay: ZebraOverlayKind | 'off';
   onZebraOverlay: (k: ZebraOverlayKind | 'off') => void;
+  /** ゼブラの「保存した設定」（視点と光源・縞の設定。SavedViewsRow.tsx）。 */
+  savedViews: SavedViewsProps;
 }
 
 /** 範囲外の色の設定（on なら最大を超える値を over、最小を下回る値を under で塗る）。 */
@@ -161,6 +164,8 @@ export function AnalysisSettingsRow(p: SettingsProps) {
     const z = p.zebra;
     return (
       <div className="cad-viewer-measure-bar cad-viewer-analysis-bar" role="group" aria-label={t('cad.analysis.zebra')}>
+        <SavedViewsRow {...p.savedViews} />
+        <span className="cad-viewer-sep" />
         {ZEBRA_LIGHTS.map((l) => (
           <button
             key={l}

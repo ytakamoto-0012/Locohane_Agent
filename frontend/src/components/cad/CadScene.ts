@@ -38,6 +38,7 @@ import {
   type SplitLayout
 } from './cadData';
 import { asVec3, onCircle, onSphere, unit, type MeasureDraw, type MeasurePick, type MeasureTool, type Vec3 } from './measure';
+import type { CadCameraState } from './savedViews';
 import {
   ZebraLightGuide,
   applySurfaceDisplay,
@@ -2733,6 +2734,57 @@ export class CadScene {
     c._gizmos.position.copy(this.fixedPivot);
     c._gizmos.updateMatrix();
     c._gizmoMatrixState?.copy(c._gizmos.matrix);
+  }
+
+  /** 今の視点（ワールド座標。ゼブラの「保存した設定」で保存する。savedViews.ts）。 */
+  getCameraState(): CadCameraState {
+    return {
+      position: this.camera.position.toArray() as [number, number, number],
+      quaternion: this.camera.quaternion.toArray() as [number, number, number, number],
+      zoom: this.camera.zoom,
+      pivot: this.pivot().toArray() as [number, number, number],
+      fixedPivot: this.fixedPivot ? (this.fixedPivot.toArray() as [number, number, number]) : null,
+      frozenQ: this.zebraFrozenQ ? (this.zebraFrozenQ.toArray() as [number, number, number, number]) : null
+    };
+  }
+
+  /** getCameraState で取った視点に戻す（回転中心・指定した回転中心・ゼブラの投影を固定したときの姿勢も）。 */
+  setCameraState(s: CadCameraState): void {
+    const q = new THREE.Quaternion().fromArray(s.quaternion);
+    if (!(q.lengthSq() > 0) || !s.position.every(Number.isFinite) || !s.pivot.every(Number.isFinite)) return;
+    q.normalize();
+    this.camera.position.fromArray(s.position);
+    this.camera.quaternion.copy(q);
+    this.camera.up.set(0, 1, 0).applyQuaternion(q);
+    if (Number.isFinite(s.zoom) && s.zoom > 0) this.camera.zoom = s.zoom;
+    this.camera.updateProjectionMatrix();
+    // ArcballControls.setCamera は target の方を向かせるので、回転中心の奥行きにある画面の中央の点を target にして
+    // 向きを変えずに読み直させ、その後で回転中心（右ドラッグで画面の中央から外れていることがある）を戻す。
+    const pivot = new THREE.Vector3().fromArray(s.pivot);
+    const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(q);
+    const depth = pivot.clone().sub(this.camera.position).dot(forward);
+    this.arcball().target.copy(this.camera.position).addScaledVector(forward, depth > 0 ? depth : this.radius * CAMERA_DISTANCE);
+    this.controls.setCamera(this.camera);
+    const c = this.arcball();
+    if (c._gizmos) {
+      c._gizmos.position.copy(pivot);
+      c._gizmos.updateMatrix();
+      c._gizmoMatrixState?.copy(c._gizmos.matrix);
+    }
+    this.fixedPivot = s.fixedPivot && s.fixedPivot.every(Number.isFinite) ? new THREE.Vector3().fromArray(s.fixedPivot) : null;
+    if (this.pivotMarker) {
+      if (this.fixedPivot) {
+        const attr = this.pivotMarker.geometry.getAttribute('position') as THREE.BufferAttribute;
+        attr.setXYZ(0, this.fixedPivot.x, this.fixedPivot.y, this.fixedPivot.z);
+        attr.needsUpdate = true;
+        this.pivotMarker.geometry.computeBoundingSphere();
+      }
+      this.pivotMarker.visible = !!this.fixedPivot;
+    }
+    // 投影を固定した設定は、固定したときの姿勢ごと戻す（無ければ、ゼブラの設定を当てたときに今の姿勢で固定する。updateFrozen）。
+    const fq = s.frozenQ ? new THREE.Quaternion().fromArray(s.frozenQ) : null;
+    this.zebraFrozenQ = fq && fq.lengthSq() > 0 ? fq.normalize() : null;
+    this.requestRender();
   }
 
   /** @types/three に無い ArcballControls のプロパティ（target は公開、_gizmos・_gizmoMatrixState は内部）。 */

@@ -1380,6 +1380,27 @@
   cursor: default;
 }
 
+/* ゼブラの「保存した設定」（SavedViewsRow.tsx）。一覧は右のパネルの幅いっぱい、名前の欄は保存ボタンと 1 行に並べる。 */
+.cad-viewer-views-select {
+  flex: 1 1 100%;
+  min-width: 0;
+  max-width: 100%;
+  color: inherit;
+}
+
+.cad-viewer-views-name {
+  flex: 1 1 8em;
+  min-width: 6em;
+  color: inherit;
+  cursor: text;
+}
+
+.cad-viewer-views-error {
+  flex-basis: 100%;
+  color: var(--danger, #d33);
+  font-size: 11px;
+}
+
 .cad-viewer-align {
   display: flex;
   flex-direction: column;

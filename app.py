@@ -953,6 +953,7 @@ _NON_CHAT_ACTION_NAMES = frozenset(
         "set_language",
         "reasoning_effort_info",
         "cad_viewer_save",
+        "cad_viewer_views",
         "cad_viewer_sew",
         "cad_viewer_align",
     }
@@ -3477,6 +3478,24 @@ async def on_cad_viewer_save(action: cl.Action) -> dict:
     from src.tools.cad_viewer import save_viewer_edits
 
     return await save_viewer_edits(dict(action.payload or {}))
+
+
+@cl.action_callback("cad_viewer_views")
+async def on_cad_viewer_views(action: cl.Action) -> dict:
+    """3D ビューア（CadViewerBar.tsx）のゼブラの「保存した設定」から呼ばれる action_callback。
+
+    視点とゼブラの光源・縞の設定に名前を付けたものを、ユーザーごとのファイルで一覧・保存・削除する
+    （src/tools/cad_viewer.py の viewer_views、src/cad/saved_views.py）。
+
+    Args:
+        action: payload に op（list / save / delete）・name・view・model が入る。
+
+    Returns:
+        {"ok": True, "views"} か {"ok": False, "error"}。
+    """
+    from src.tools.cad_viewer import viewer_views
+
+    return await viewer_views(dict(action.payload or {}))
 
 
 @cl.action_callback("cad_viewer_sew")

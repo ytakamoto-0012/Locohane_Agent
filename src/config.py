@@ -1170,6 +1170,8 @@ class Config:
         cad_viewer_local_axis_angle_tolerance_deg: その 3 本を直交とみなす角度の許容差（度。
             [cad_viewer].local_axis_angle_tolerance_deg）。
         cad_viewer_cache_max_mb: そのキャッシュの合計の上限（MB。[cad_viewer].cache_max_mb）。超えたら使った時刻の古いものから消す。
+        cad_viewer_views_dir: ゼブラの「保存した設定」（視点と光源の設定に名前を付けたもの。src/cad/saved_views.py）の置き場
+            （[cad_viewer].views_dir。ユーザーごとに <ユーザー>.json）。
             0 以下でキャッシュを使わない。
         cad_viewer_surface_analysis: ゼブラ・曲率の表示に使う頂点ごとの法線と主曲率を求めるか
             （[cad_viewer].surface_analysis。src/cad/analysis.py）。
@@ -1708,6 +1710,7 @@ class Config:
     cad_viewer_step_write_schema: str = "auto"
     cad_viewer_cache_dir: Path | None = None
     cad_viewer_cache_max_mb: int = 2048
+    cad_viewer_views_dir: Path | None = None
     cad_viewer_hole_topology_tolerance: float = 0.1
     cad_viewer_hole_normal_angle_deg: float = 3.0
     cad_viewer_hole_size_tolerance: float = 0.3
@@ -4855,6 +4858,14 @@ def load_config(
             ),
         ),
         cad_viewer_cache_max_mb=int(os.getenv("CAD_VIEWER_CACHE_MAX_MB", cad_viewer.get("cache_max_mb", 2048))),
+        cad_viewer_views_dir=_resolve(
+            PROJECT_ROOT,
+            _sub_common_data_dir(
+                (os.getenv("CAD_VIEWER_VIEWS_DIR") or cad_viewer.get("views_dir", "") or "").strip() or "${common_data_dir}/cad_views",
+                common_data_dir,
+                resolved_instance_name,
+            ),
+        ),
         cad_viewer_hole_topology_tolerance=float(
             os.getenv("CAD_VIEWER_HOLE_TOPOLOGY_TOLERANCE", cad_viewer.get("hole_topology_tolerance", 0.1))
         ),

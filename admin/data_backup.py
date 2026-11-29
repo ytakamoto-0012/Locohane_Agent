@@ -234,8 +234,11 @@ def collect_sources(
         if not any(is_inside(cfg.common_data_dir, p) for p in covered):
             sources.append(Source(f"data/{name}", cfg.common_data_dir, excludes))
             covered.append(cfg.common_data_dir)
-        # common_data_dir の外に置かれた SQLite の置き場も入れる。
-        for key, path in (("checkpoint_db", cfg.checkpoint_db), ("thread_store_db", cfg.thread_store_db), ("vector_db_dir", cfg.vector_db_dir)):
+        # common_data_dir の外に置かれた SQLite の置き場と、3D ビューアの「保存した設定」の置き場も入れる。
+        external = [("checkpoint_db", cfg.checkpoint_db), ("thread_store_db", cfg.thread_store_db), ("vector_db_dir", cfg.vector_db_dir)]
+        if getattr(cfg, "cad_viewer_views_dir", None):
+            external.append(("cad_viewer_views_dir", cfg.cad_viewer_views_dir))
+        for key, path in external:
             if path.exists() and not any(is_inside(path, p) for p in covered):
                 sources.append(Source(f"data/{name}/_external/{key}", path, excludes))
                 covered.append(path)

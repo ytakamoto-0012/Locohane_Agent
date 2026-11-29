@@ -54,6 +54,7 @@ import {
   type SplitLayout
 } from './cad/cadData';
 import type { CadScene, CadSceneColors, ViewName } from './cad/CadScene';
+import { applyView, captureView, type SavedView } from './cad/savedViews';
 import {
   MEASURE_TOOLS,
   PICKS_NEEDED,
@@ -691,6 +692,54 @@ function CadViewerPanel({
   const hasReference = comparisons.some((c, i) => usable[i] && !!c.deviation?.values);
   const [analysisMode, setAnalysisMode] = useState<AnalysisMode>('normal');
   const [zebra, setZebra] = useState<ZebraSettings>(() => defaultZebra(data.bbox));
+  // ゼブラの「保存した設定」（視点と光源・縞の設定。サーバーのユーザー別ファイル。savedViews.ts・src/cad/saved_views.py）。
+  const [savedViews, setSavedViews] = useState<SavedView[] | null>(null);
+  const [savedViewName, setSavedViewName] = useState('');
+  const [savedViewsBusy, setSavedViewsBusy] = useState(false);
+  const [savedViewsError, setSavedViewsError] = useState('');
+  const callViews = async (payload: Record<string, unknown>): Promise<boolean> => {
+    setSavedViewsBusy(true);
+    setSavedViewsError('');
+    const action: IAction = { id: '', name: 'cad_viewer_views', payload, label: '', tooltip: '', forId: '', onClick: () => {} };
+    try {
+      const r = (await client.callAction(action, sessionId))?.response;
+      if (!r?.ok) {
+        setSavedViewsError(String(r?.error ?? t('cad.views.failed')));
+        return false;
+      }
+      setSavedViews(Array.isArray(r.views) ? (r.views as SavedView[]) : []);
+      return true;
+    } catch (e) {
+      setSavedViewsError(e instanceof Error ? e.message : String(e));
+      return false;
+    } finally {
+      setSavedViewsBusy(false);
+    }
+  };
+  const applySavedView = (name: string) => {
+    const v = savedViews?.find((x) => x.name === name);
+    const applied = v ? applyView(v.view, data.bbox, zebra) : null;
+    if (!applied) {
+      setSavedViewsError(t('cad.views.broken'));
+      return;
+    }
+    setSavedViewsError('');
+    setSavedViewName(name);
+    // 視点（投影を固定した姿勢を含む）を先に戻してから、ゼブラの設定を当てる（固定の姿勢を今の姿勢で上書きしないように）。
+    sceneRef.current?.setCameraState(applied.camera);
+    setZebra(applied.zebra);
+  };
+  const saveCurrentView = async (name: string) => {
+    const camera = sceneRef.current?.getCameraState();
+    if (!camera) return;
+    const model = (data.source?.path ?? '').split(/[\\/]/).pop() ?? '';
+    if (await callViews({ op: 'save', name, model, view: captureView(data.bbox, camera, zebra) })) setSavedViewName(name);
+  };
+  // ゼブラを初めて開いたときに一覧を読む（読めなかったら、次に開いたときにもう一度読む）。
+  useEffect(() => {
+    if (analysisMode === 'zebra' && savedViews === null && !savedViewsBusy) void callViews({ op: 'list' });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [analysisMode]);
   // ゼブラの平面の光源の「基準点」: 次にクリックした点を基準点にする（その 1 回だけ）。
   const [zebraBasePicking, setZebraBasePicking] = useState(false);
   // ゼブラの「ドラッグで調整」: 光源の中心に X・Y・Z の軸のギズモを出し、輪・矢印のドラッグで光源の向き・位置を動かす。
@@ -2386,6 +2435,15 @@ function CadViewerPanel({
                   mode={analysisMode}
                   zebra={zebra}
                   onZebra={setZebra}
+                  savedViews={{
+                    views: savedViews,
+                    current: savedViewName,
+                    busy: savedViewsBusy,
+                    error: savedViewsError,
+                    onApply: applySavedView,
+                    onSave: (name) => void saveCurrentView(name),
+                    onDelete: (name) => void callViews({ op: 'delete', name })
+                  }}
                   basePicking={basePickingOn}
                   onBasePicking={(on) => {
                     setZebraBasePicking(on);

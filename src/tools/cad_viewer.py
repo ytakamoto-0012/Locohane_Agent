@@ -968,6 +968,44 @@ async def save_viewer_edits(payload: dict[str, Any]) -> dict[str, Any]:
         return await _save_locked(target, payload)
 
 
+async def viewer_views(payload: dict[str, Any]) -> dict[str, Any]:
+    """ゼブラの「保存した設定」の一覧・保存・削除（app.py の action_callback "cad_viewer_views"。src/cad/saved_views.py）。
+
+    設定は会話のユーザーごとのファイルに置く（ビューアの要素は会話の履歴に残らないため）。
+
+    Args:
+        payload: op（"list" / "save" / "delete"）と、save では name・view・model、delete では name。
+
+    Returns:
+        {"ok": True, "views": [{name, model, updated, view}, ...]} か {"ok": False, "error"}。
+    """
+    from .. import skill_drafts
+    from ..cad import saved_views
+
+    views_dir = _setting("cad_viewer_views_dir", None)
+    if views_dir is None:
+        return {"ok": False, "error": "The folder for saved settings is not set ([cad_viewer] views_dir)."}
+    owner = skill_drafts.current_draft_user() or skill_drafts.draft_owner_name(None)
+    op = str(payload.get("op") or "list")
+    try:
+        if op == "save":
+            views = await asyncio.to_thread(
+                saved_views.save_view, Path(views_dir), owner, payload.get("name"), payload.get("view"), payload.get("model")
+            )
+        elif op == "delete":
+            views = await asyncio.to_thread(saved_views.delete_view, Path(views_dir), owner, payload.get("name"))
+        elif op == "list":
+            views = await asyncio.to_thread(saved_views.list_views, Path(views_dir), owner)
+        else:
+            return {"ok": False, "error": f"unknown op: {op}"}
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
+    except OSError as e:
+        logger.warning("show_cad_viewer: could not access the saved settings in %s", views_dir, exc_info=True)
+        return {"ok": False, "error": str(e)}
+    return {"ok": True, "views": views}
+
+
 async def _save_locked(target: _SaveTarget, payload: dict[str, Any]) -> dict[str, Any]:
     """save_viewer_edits の本体（target.lock を持って呼ぶ）。"""
     from ..cad.export_model import output_suffix
