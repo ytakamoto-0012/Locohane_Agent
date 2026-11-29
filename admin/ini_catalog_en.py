@@ -1600,6 +1600,17 @@ DESCRIPTIONS: dict[str, str] = {
         'The weight of datum D when datums are used by "Priority" (the other datums count as 1). D joins the last stage and does not move the directions fixed by earlier stages (A, the datum holes, B).\n'
         'Not used by "Average" (all datums get the same weight).'
     ),
+    'cad_viewer.ai_enabled': (
+        'The "AI" in the right panel of the viewer (a conversation window and an input box; the AI runs the operations you ask for in the viewer: selection, display, colors, view, measurement, analysis display and so on).\n'
+        'While the viewer is open the main assistant is waiting for its answer, so this AI is called from the viewer by itself (it cannot change the shape; confirm and ask the main assistant for that).\n'
+        'false hides the "AI" button.'
+    ),
+    'cad_viewer.ai_model_role': (
+        'The connection that AI uses. main = the [llm] url, sub = the [llm] sub_url (the same as url if not set).'
+    ),
+    'cad_viewer.ai_max_rounds': (
+        'How many times, at most, the AI repeats "operate, then look at the results" for one request (1 to 20). Vague requests use more rounds.'
+    ),
     'plan.allow_badge_unlock': (
         'Behavior when clicking the Plan Mode / Edit Automatically badge shown near the send button.\n'
         'true : can switch both ways (including Plan Mode -> Edit Automatically).\n'

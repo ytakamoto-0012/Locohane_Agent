@@ -1170,6 +1170,11 @@ class Config:
         cad_viewer_local_axis_angle_tolerance_deg: その 3 本を直交とみなす角度の許容差（度。
             [cad_viewer].local_axis_angle_tolerance_deg）。
         cad_viewer_cache_max_mb: そのキャッシュの合計の上限（MB。[cad_viewer].cache_max_mb）。超えたら使った時刻の古いものから消す。
+        cad_viewer_ai_enabled: ビューアの右のパネルの AI（指示した操作をビューアで実行させる。src/cad/viewer_ai.py）を
+            使えるようにするか（[cad_viewer].ai_enabled）。
+        cad_viewer_ai_model_role: その AI が使う接続先（main / sub。[cad_viewer].ai_model_role）。sub は [llm].sub_url が
+            無ければメインと同じ接続先になる。
+        cad_viewer_ai_max_rounds: 1 回の指示で AI が「操作 → 結果を見る」を繰り返す回数の上限（[cad_viewer].ai_max_rounds。1〜20）。
         cad_viewer_views_dir: ゼブラの「保存した設定」（視点と光源の設定に名前を付けたもの。src/cad/saved_views.py）の置き場
             （[cad_viewer].views_dir。ユーザーごとに <ユーザー>.json）。
             0 以下でキャッシュを使わない。
@@ -1725,6 +1730,9 @@ class Config:
     cad_viewer_deviation_tolerance: float = 0.1
     cad_viewer_datum_pad_radius: float = 0.0
     cad_viewer_datum_d_weight: float = 0.3
+    cad_viewer_ai_enabled: bool = True
+    cad_viewer_ai_model_role: str = "sub"
+    cad_viewer_ai_max_rounds: int = 10
     show_cad_viewer_timeout_seconds: int = 3600
 
     # --- AI の人物設定（[persona]。system_prompt.md の {{persona}}、render_persona_block 参照） ---
@@ -1982,6 +1990,14 @@ def _cad_step_schema(value: Any) -> str:
     if upper in ("AP203", "AP214", "AP242"):
         return upper
     raise ValueError(f"[cad_viewer].step_write_schema must be auto, AP203, AP214 or AP242 (got {text!r})")
+
+
+def _cad_ai_role(value: Any) -> str:
+    """[cad_viewer].ai_model_role を main / sub のどちらかにする（それ以外はエラー）。"""
+    text = str(value or "sub").strip().lower()
+    if text in ("main", "sub"):
+        return text
+    raise ValueError(f"[cad_viewer].ai_model_role must be main or sub (got {value!r})")
 
 
 def _as_bool(value: bool | str) -> bool:
@@ -4901,6 +4917,9 @@ def load_config(
         ),
         cad_viewer_datum_pad_radius=max(0.0, float(os.getenv("CAD_VIEWER_DATUM_PAD_RADIUS", cad_viewer.get("datum_pad_radius", 0)))),
         cad_viewer_datum_d_weight=max(0.0, float(os.getenv("CAD_VIEWER_DATUM_D_WEIGHT", cad_viewer.get("datum_d_weight", 0.3)))),
+        cad_viewer_ai_enabled=_as_bool(os.getenv("CAD_VIEWER_AI_ENABLED", cad_viewer.get("ai_enabled", True))),
+        cad_viewer_ai_model_role=_cad_ai_role(os.getenv("CAD_VIEWER_AI_MODEL_ROLE", cad_viewer.get("ai_model_role", "sub"))),
+        cad_viewer_ai_max_rounds=max(1, min(20, int(os.getenv("CAD_VIEWER_AI_MAX_ROUNDS", cad_viewer.get("ai_max_rounds", 10))))),
         # 3D ビューア専用のタイムアウト。以前の [user_response_timeouts] show_cad_viewer_seconds は、
         # [cad_viewer] timeout_seconds が無いときだけ使う。環境変数はほかの設定と同じく ini より優先し、
         # 以前の SHOW_CAD_VIEWER_TIMEOUT_SECONDS も CAD_VIEWER_TIMEOUT_SECONDS が無ければ使う（同梱の config.ini には

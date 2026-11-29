@@ -70,6 +70,24 @@ import {
   type Vec3
 } from './cad/measure';
 import { CadSidebar } from './cad/CadSidebar';
+import { CadAiPanel, type CadAiBusy } from './cad/CadAiPanel';
+import {
+  buildAiContext,
+  CLIENT_OPS,
+  featureMatches,
+  featureSummary,
+  filterIds,
+  itemSummary,
+  logForAi,
+  panelForAi,
+  toHex,
+  zebraForAi,
+  type AiAction,
+  type AiLogEntry,
+  type AiMatchContext,
+  type AiStep,
+  type AiWhere
+} from './cad/aiOps';
 import { NumberInput } from './cad/NumberInput';
 import type { CadAttributeEdits } from './cad/CadStepPanel';
 import { restoreHistory, serializeHistory, type EditSnapshot } from './cad/editHistory';
@@ -87,7 +105,7 @@ import {
   type RangeState
 } from './cad/CadAnalysisPanel';
 import { computePanelCheck, normalsFromInt16, type PanelCheckKind, type PanelCheckSettings, type PanelMeshInput } from './cad/panelInspection';
-import { autoRange, defaultZebra, defaultZebraLightPlacement, defaultZebraLightSize, curvatureValues, DEFAULT_OUT_OF_RANGE, type CurvatureKind, type SurfaceDisplay, type ZebraOverlay, type ZebraOverlayKind, type ZebraSettings } from './cad/surfaceShading';
+import { autoRange, clampLineWidth, defaultZebra, defaultZebraLightPlacement, defaultZebraLightSize, curvatureValues, DEFAULT_OUT_OF_RANGE, MAX_ZEBRA_STRIPES, type CurvatureKind, type SurfaceDisplay, type ZebraOverlay, type ZebraOverlayKind, type ZebraSettings } from './cad/surfaceShading';
 
 const KIND_LABEL: Record<CadKind, MessageKey> = {
   face: 'cad.kind.face',
@@ -303,6 +321,10 @@ export function CadViewerBar() {
       canAlign={!!props.can_align}
       deviationToleranceDefault={props.deviation_tolerance ?? data.comparisons?.find((c) => c.deviation?.tolerance)?.deviation?.tolerance ?? 0.1}
       datumPadRadiusDefault={defaultPadRadius(props.datum_pad_radius, data)}
+      aiEnabled={!!props.ai_enabled && !!props.save_id}
+      aiMaxRounds={Math.max(1, props.ai_max_rounds ?? 10)}
+      aiInstruction={props.ai_instruction?.trim() ?? ''}
+      aiAutoConfirm={!!props.ai_auto_confirm}
       onSubmit={(selected, colors, message, view, screenshot, measurements) =>
         askUser.callback({
           submitted: true,
@@ -413,6 +435,14 @@ interface PanelProps {
   deviationToleranceDefault: number;
   /** 点のデータムの当て面の半径の初めの値（モデルの単位）。 */
   datumPadRadiusDefault: number;
+  /** 右のパネルの AI（app.py の cad_viewer_ai）を出すか。 */
+  aiEnabled: boolean;
+  /** 1 回の指示で AI が「操作 → 結果を見る」を繰り返す上限。 */
+  aiMaxRounds: number;
+  /** メインの AI が任せた指示（空でなければ、ビューアの準備ができたらすぐ AI に実行させる）。 */
+  aiInstruction: string;
+  /** aiInstruction を AI が終えたら自動で確定するか。 */
+  aiAutoConfirm: boolean;
   /** screenshot: 指示があるときだけ撮った今の画面（PNG の data URL）。measurements: ビューアで測った結果。 */
   onSubmit: (
     selected: CadSelection[],
@@ -441,6 +471,10 @@ interface CadViewState {
   sewn?: boolean;
   /** 基準モデルとの偏差の公差（±）。基準モデルがあるときだけ（backend は統計をこの公差で求める）。 */
   deviation_tolerance?: number;
+  /** 右のパネルの AI とのやり取り（確定のときだけ。backend はメインの AI へ伝える）。 */
+  ai_log?: { role: 'user' | 'ai' | 'result'; text: string }[];
+  /** メインの AI が任せた指示を AI が終え、利用者の代わりに自動で確定した。 */
+  ai_auto_confirmed?: boolean;
 }
 
 /** 点のデータムの当て面の半径の初めの値。設定が 0 以下なら形の対角線の 1/50（src/cad/align.py の PAD_RADIUS_RATIO）を 2 桁に丸める。 */
@@ -604,6 +638,10 @@ function CadViewerPanel({
   canAlign,
   deviationToleranceDefault,
   datumPadRadiusDefault,
+  aiEnabled,
+  aiMaxRounds,
+  aiInstruction,
+  aiAutoConfirm,
   onSubmit,
   onCancel,
   onSwap
@@ -729,11 +767,14 @@ function CadViewerPanel({
     sceneRef.current?.setCameraState(applied.camera);
     setZebra(applied.zebra);
   };
-  const saveCurrentView = async (name: string) => {
+  /** 今の視点とゼブラの設定を name で保存する。保存できたら true（視点が取れない・サーバーで失敗したら false）。 */
+  const saveCurrentView = async (name: string): Promise<boolean> => {
     const camera = sceneRef.current?.getCameraState();
-    if (!camera) return;
+    if (!camera) return false;
     const model = (data.source?.path ?? '').split(/[\\/]/).pop() ?? '';
-    if (await callViews({ op: 'save', name, model, view: captureView(data.bbox, camera, zebra) })) setSavedViewName(name);
+    const ok = await callViews({ op: 'save', name, model, view: captureView(data.bbox, camera, zebra) });
+    if (ok) setSavedViewName(name);
+    return ok;
   };
   // ゼブラを初めて開いたときに一覧を読む（読めなかったら、次に開いたときにもう一度読む）。
   useEffect(() => {
@@ -1695,17 +1736,21 @@ function CadViewerPanel({
     setClosing('swap');
     onSwap(model);
   };
-  const submit = () => {
+  /** auto: メインの AI が任せた指示をビューアの AI が終えたので、利用者の代わりに確定する。 */
+  const submit = (auto = false) => {
     if (closing) return;
     setClosing('submit');
     const text = message.trim();
     // 指示があるときだけ、今の画面（選んだ要素の強調を含む）を低解像度で撮って AI へ一緒に見せる。
     const screenshot = text ? (sceneRef.current?.snapshot(screenshotLongSide) ?? null) : null;
+    // 右のパネルの AI のループは止め、そのやり取りをメインの AI へ一緒に伝える（ビューアの中で何をしたかの文脈）。
+    aiRun.current++;
+    const aiEntries = logForAi(aiLogRef.current);
     onSubmit(
       selection,
       colorChanges(),
       text,
-      viewState(),
+      { ...viewState(), ...(aiEntries.length ? { ai_log: aiEntries } : {}), ...(auto ? { ai_auto_confirmed: true } : {}) },
       screenshot,
       measurements.map((m) => m.result)
     );
@@ -1861,6 +1906,1172 @@ function CadViewerPanel({
   const closeMeasure = () => {
     setMeasureOpen(false);
     chooseMeasureTool(null);
+  };
+
+  // ---- 右のパネルの AI（指示した操作をビューアで実行する。app.py の cad_viewer_ai、src/cad/viewer_ai.py、cad/aiOps.ts） ----
+  // ループはここで回す: 指示とモデルの概要を送る → AI が操作の並びを返す → ここで当てて結果をやり取りに足す → 終わるまで繰り返す。
+  // 既定で開いておく（AI が使えるとき＝aiEnabled のときだけ表示される）。
+  const [aiOpen, setAiOpen] = useState(true);
+  // 開いた当初だけ AI のパネルをチュートリアルのように光らせる（パネルに触れる・閉じると消え、以後は出さない）。
+  const [aiIntro, setAiIntro] = useState(true);
+  const [aiLog, setAiLog] = useState<AiLogEntry[]>([]);
+  const [aiBusy, setAiBusy] = useState<CadAiBusy | null>(null);
+  const aiLogRef = useRef<AiLogEntry[]>([]);
+  // 走っているループの番号（停止・会話を消す・確定で進め、古いループの答えを捨てる）。
+  const aiRun = useRef(0);
+  const pushAi = (e: AiLogEntry) => {
+    aiLogRef.current = [...aiLogRef.current, e];
+    setAiLog(aiLogRef.current);
+  };
+  const analysisAvailable = [
+    'zebra',
+    ...(hasCurvature ? ['curvature'] : []),
+    ...(hasReference ? ['deviation'] : []),
+    ...(data.mesh?.indices ? ['gauge', 'stoning'] : [])
+  ];
+  // 操作を当てる途中の await の後は、最新の描画の値・関数を読む（このレンダーの値は古くなる）。
+  const aiLive = {
+    selection,
+    colors,
+    hiddenParts,
+    hiddenItems,
+    kindVisible,
+    mode,
+    hiddenSpace,
+    zebra,
+    savedViews,
+    measurements,
+    history,
+    analysisMode,
+    curvatureKind,
+    localAxisId,
+    expanded,
+    split,
+    sew,
+    sewState,
+    save,
+    saveState,
+    runAlign,
+    alignState,
+    alignTarget,
+    datumMode,
+    padRadius,
+    effCurvRange,
+    effDevRange,
+    effPanelRange,
+    rangeLinked,
+    tolerance,
+    panelSettings,
+    panelThreshold,
+    outRange,
+    zebraOverlayKind,
+    valuePins,
+    valueRegion,
+    valueLinked,
+    holeAngle,
+    holeSizeOn,
+    holeSize,
+    connectedAngleOn,
+    connectedAngle,
+    boxMode,
+    sewTol,
+    diffVisible,
+    sidebarOpen,
+    alignOpen,
+    compareVisible,
+    compareOpacity,
+    compareEdges,
+    compareColors,
+    modelVisible,
+    modelColor,
+    paneModels,
+    saveCurrentView,
+    callViews,
+    savedViewsError,
+    chooseMeasureTool,
+    closeMeasure
+  };
+  const aiLiveRef = useRef(aiLive);
+  aiLiveRef.current = aiLive;
+  // 描いた回数（状態を当てた後、React が描き直して CadScene へ反映したかを見分ける）。
+  const renderCount = useRef(0);
+  renderCount.current++;
+  // waitRender が必ず描き直させるための値（変わらない値だけを当てたときも、待たずに次へ進めるように）。
+  const [, setRenderTick] = useState(0);
+  /**
+   * 状態を当てた後、描き直し（CadScene への反映は描いた後の effect）を待つ。大きなモデルでは描き直しに時間がかかるので、
+   * 決まった時間ではなく描いた回数が増えるのを待つ。描き直しは必ず起こす（setRenderTick）ので、上限の約 2 秒は
+   * 描けないときの保険。
+   */
+  const waitRender = async () => {
+    const start = renderCount.current;
+    setRenderTick((x) => x + 1);
+    const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
+    for (let k = 0; k < 100 && renderCount.current === start; k++) await sleep(20);
+    await sleep(20);
+  };
+
+  /** AI の操作の並びを順に当て、操作ごとの結果（AI へ送り返す 1 行）を返す。 */
+  const runAiActions = async (actions: AiAction[], runId: number): Promise<string[]> => {
+    const lines: string[] = [];
+    const fresh = () => {
+      const L = aiLiveRef.current;
+      return { selection: L.selection, colors: L.colors, hiddenParts: L.hiddenParts, hiddenItems: L.hiddenItems, kindVisible: L.kindVisible, mode: L.mode };
+    };
+    // 選択・色・表示は手元の写しに当ててまとめて反映する（元に戻すの 1 回分になるように）。視点・サーバーの処理・元に戻すの前には
+    // 反映して描き直しを待つ。
+    let w = fresh();
+    let dirty = false;
+    const commit = async () => {
+      if (!dirty) return;
+      setSelection(w.selection);
+      setColors(w.colors);
+      setHiddenParts(w.hiddenParts);
+      setHiddenItems(w.hiddenItems);
+      setKindVisible(w.kindVisible);
+      setMode(w.mode);
+      dirty = false;
+      // 手元の写しは当てた値そのものなので読み直さない（ほかで状態が変わる元に戻す・縫合の後だけ fresh で読み直す）。
+      await waitRender();
+    };
+    const key = (s: CadSelection) => selectionKey(s.kind, s.id, s.model);
+    const matchCtx = (): AiMatchContext => ({ data, colors: w.colors, selected: new Set(w.selection.map(key)) });
+    const hiddenByPart = (kind: CadKind, id: number) => {
+      if (kind === 'part') return w.hiddenParts.has(id);
+      const p = partOf(data, { kind, id });
+      return p !== null && w.hiddenParts.has(p);
+    };
+    // 見えている要素（CadScene は反映済みの表示で答えるので、手元の写しで隠したものも除く。非表示領域では隠したものが見えている）。
+    const visibleIds = (kind: CadKind) => {
+      const ids = sceneRef.current?.selectableIds(kind) ?? itemsOf(data, kind).map((_, i) => i);
+      return aiLiveRef.current.hiddenSpace ? ids : ids.filter((id) => !w.hiddenItems.has(selectionKey(kind, id)) && !hiddenByPart(kind, id));
+    };
+    const applySelection = (items: CadSelection[], how: unknown) => {
+      if (how === 'remove') {
+        const drop = new Set(items.map(key));
+        w.selection = w.selection.filter((s) => !drop.has(key(s)));
+      } else if (how === 'add') {
+        const have = new Set(w.selection.map(key));
+        w.selection = [...w.selection, ...items.filter((i) => !have.has(key(i)))];
+      } else w.selection = items;
+      dirty = true;
+    };
+    const byKind = () => {
+      const out: Record<string, number> = {};
+      for (const s of w.selection) out[s.kind] = (out[s.kind] ?? 0) + 1;
+      return JSON.stringify(out);
+    };
+    const examples = (kind: CadKind, ids: number[]) =>
+      ids.length ? ` e.g. ${JSON.stringify(ids.slice(0, 3).map((id) => itemSummary(kind, id, itemsOf(data, kind)[id], matchCtx())))}` : '';
+    const partIds = (names: unknown): { ids: number[]; missing: string[] } => {
+      const ids: number[] = [];
+      const missing: string[] = [];
+      const parts = data.parts ?? [];
+      for (const n of Array.isArray(names) ? names.map(String) : []) {
+        const q = n.trim().toLowerCase();
+        if (!q) continue;
+        // 名前（・パスの最後）がぴったり合う部品を先に探す。部分一致だけだと "Part1" で Part10〜Part19 まで巻き込む。
+        const exact = parts.flatMap((p, i) => {
+          const labels = [p.name, p.path, p.path?.split(/[\\/]/).pop()].filter((x): x is string => !!x).map((x) => x.trim().toLowerCase());
+          return labels.includes(q) ? [i] : [];
+        });
+        const hit = exact.length ? exact : parts.flatMap((p, i) => (`${p.name ?? ''} ${p.path ?? ''}`.toLowerCase().includes(q) ? [i] : []));
+        if (hit.length) ids.push(...hit);
+        else missing.push(n);
+      }
+      return { ids: [...new Set(ids)], missing };
+    };
+    const kindOk = (k: unknown): k is CadKind => typeof k === 'string' && (kinds as string[]).includes(k);
+    const pointOf = (s: CadSelection): Vec3 | null => {
+      const info = infoOf(s);
+      const vec = (v: unknown): Vec3 | null =>
+        Array.isArray(v) && v.length === 3 && v.every((x) => typeof x === 'number' && Number.isFinite(x)) ? [v[0], v[1], v[2]] : null;
+      for (const k of ['point', 'center', 'circleCenter', 'sphereCenter']) {
+        const v = vec(info?.[k]);
+        if (v) return v;
+      }
+      // 中心の無いエッジ（直線等）は両端の中点（AI へは「要素どうしは中心で測る」と伝えている）。
+      const a0 = vec(info?.start);
+      const a1 = vec(info?.end);
+      if (a0 && a1) return [(a0[0] + a1[0]) / 2, (a0[1] + a1[1]) / 2, (a0[2] + a1[2]) / 2];
+      return a0;
+    };
+    // 選択・色・表示（手元の写し w）以外の状態を set する操作の後は、次の操作の前に描き直しを待つ。描き直すまで
+    // aiLiveRef は前の値のままなので、続けて同じ設定を変える（zebra を 2 回・zebra の後に save_view 等）と前の変更が消えるため。
+    const W_ONLY = new Set(['select', 'select_features', 'select_all', 'clear_selection', 'select_same', 'select_connected', 'set_mode', 'hide', 'isolate', 'show_parts', 'color', 'reset_colors', 'visibility', 'query']);
+    let settle = false;
+
+    for (let i = 0; i < actions.length; i++) {
+      if (aiRun.current !== runId) break;
+      const a = actions[i];
+      if (settle) {
+        settle = false;
+        await waitRender();
+        if (aiRun.current !== runId) break;
+      }
+      if (!W_ONLY.has(a.op)) settle = true;
+      const n = `${i + 1}. ${a.op}`;
+      try {
+        switch (a.op) {
+          case 'select': {
+            if (!kindOk(a.kind)) {
+              lines.push(`${n}: error: this model has no ${String(a.kind)} to select (available: ${kinds.join(', ')})`);
+              break;
+            }
+            const where = a.where as AiWhere | undefined;
+            let ids = filterIds(a.kind, visibleIds(a.kind), where, matchCtx());
+            if (typeof a.limit === 'number') ids = ids.slice(0, a.limit);
+            applySelection(
+              ids.map((id) => ({ kind: a.kind as CadKind, id })),
+              a.how
+            );
+            w.mode = a.kind;
+            lines.push(`${n} ${a.kind}: ${ids.length} matched; selection now ${w.selection.length} ${byKind()}${examples(a.kind, ids)}`);
+            break;
+          }
+          case 'select_features': {
+            const type = a.type === 'boss' ? 'boss' : 'hole';
+            if (!kindOk('face')) {
+              lines.push(`${n}: error: this model has no faces`);
+              break;
+            }
+            const feats = (data.features ?? []).filter((f) => featureMatches(f, type, a.where as AiWhere | undefined));
+            const visible = new Set(visibleIds('face'));
+            const faces = [...new Set(feats.flatMap((f) => f.faces))].filter((f) => visible.has(f));
+            applySelection(
+              faces.map((id) => ({ kind: 'face' as const, id })),
+              a.how
+            );
+            w.mode = 'face';
+            const sample = feats.slice(0, 3).map(featureSummary);
+            lines.push(`${n}: ${feats.length} ${type}(s) matched (${faces.length} faces); selection now ${w.selection.length}${sample.length ? ` e.g. ${JSON.stringify(sample)}` : ''}`);
+            break;
+          }
+          case 'select_all': {
+            const kind = kindOk(a.kind) ? a.kind : w.mode;
+            const ids = visibleIds(kind);
+            applySelection(
+              ids.map((id) => ({ kind, id })),
+              'add'
+            );
+            w.mode = kind;
+            lines.push(`${n} ${kind}: selection now ${w.selection.length} ${byKind()}`);
+            break;
+          }
+          case 'clear_selection':
+            applySelection([], 'replace');
+            lines.push(`${n}: selection cleared`);
+            break;
+          case 'select_same': {
+            const by = a.by === 'part' ? 'part' : 'color';
+            const colorSet = new Set<string>();
+            const partSet = new Set<number>();
+            for (const s of w.selection) {
+              if (s.model) continue;
+              const c = attributeColor(data, w.colors, s);
+              if (c) colorSet.add(c);
+              const p = partOf(data, s);
+              if (p !== null) partSet.add(p);
+            }
+            if (by === 'color' ? !colorSet.size : !partSet.size) {
+              lines.push(`${n}: error: nothing selected that has a ${by}`);
+              break;
+            }
+            const ids = visibleIds(w.mode).filter((id) => {
+              const s = { kind: w.mode, id };
+              if (by === 'part') {
+                const p = partOf(data, s);
+                return p !== null && partSet.has(p);
+              }
+              const c = attributeColor(data, w.colors, s);
+              return c !== null && colorSet.has(c);
+            });
+            applySelection(
+              ids.map((id) => ({ kind: w.mode, id })),
+              'add'
+            );
+            lines.push(`${n} ${by}: ${ids.length} ${w.mode}(s) matched; selection now ${w.selection.length}`);
+            break;
+          }
+          case 'select_connected': {
+            const start = new Set<number>();
+            for (const s of w.selection) {
+              if (s.model) continue;
+              if (s.kind === 'face') start.add(s.id);
+              else if (s.kind === 'hole' || s.kind === 'outer') {
+                const fs = itemsOf(data, s.kind)[s.id]?.faces;
+                if (Array.isArray(fs)) for (const f of fs as number[]) start.add(f);
+              } else if (s.kind === 'part') data.faces.forEach((f, k) => f.part === s.id && start.add(k));
+            }
+            if (!start.size) {
+              lines.push(`${n}: error: select a face (or hole / outer / part) first`);
+              break;
+            }
+            // 折れ角の設定は今の値を読む（同じ指示の中で selection_settings で変えたときのため）。折れ角があるかも、縫合で
+            // data が書き換わるのでその場で確かめる。
+            const L = aiLiveRef.current;
+            const angle = typeof a.max_angle_deg === 'number' ? a.max_angle_deg : L.connectedAngleOn ? L.connectedAngle : null;
+            const visible = new Set(visibleIds('face'));
+            const ids = connectedFaces(data, start, hasFaceAngles(data) ? angle : null).filter((id) => visible.has(id));
+            applySelection(
+              ids.map((id) => ({ kind: 'face' as const, id })),
+              'add'
+            );
+            w.mode = 'face';
+            lines.push(`${n}: ${ids.length} connected faces; selection now ${w.selection.length}`);
+            break;
+          }
+          case 'set_mode':
+            if (!kindOk(a.kind)) lines.push(`${n}: error: available kinds are ${kinds.join(', ')}`);
+            else {
+              w.mode = a.kind;
+              dirty = true;
+              lines.push(`${n}: clicks now select ${a.kind}`);
+            }
+            break;
+          case 'hide': {
+            if (Array.isArray(a.parts) && a.parts.length) {
+              const { ids, missing } = partIds(a.parts);
+              w.hiddenParts = new Set([...w.hiddenParts, ...ids]);
+              dirty = true;
+              lines.push(`${n}: hid ${ids.length} part(s)${missing.length ? `; not found: ${missing.join(', ')}` : ''}`);
+              break;
+            }
+            if (!w.selection.length) {
+              lines.push(`${n}: error: nothing is selected`);
+              break;
+            }
+            const parts = new Set(w.hiddenParts);
+            const items = new Set(w.hiddenItems);
+            for (const s of w.selection) {
+              if (s.model) continue;
+              if (s.kind === 'part') parts.add(s.id);
+              else items.add(selectionKey(s.kind, s.id));
+            }
+            const count = parts.size - w.hiddenParts.size + items.size - w.hiddenItems.size;
+            w.hiddenParts = parts;
+            w.hiddenItems = items;
+            w.selection = [];
+            dirty = true;
+            lines.push(`${n}: hid ${count} selected element(s)`);
+            break;
+          }
+          case 'isolate': {
+            const base = w.selection.filter((s) => !s.model);
+            if (!base.length) {
+              lines.push(`${n}: error: select what to keep first`);
+              break;
+            }
+            const owners = base.map((s) => partOf(data, s));
+            const keepParts = new Set(owners.filter((p): p is number => p !== null));
+            if ((data.parts?.length ?? 0) > 1 && owners.every((p) => p !== null)) {
+              // 部品のあるモデル: 選んだ要素を含む部品だけを残す。
+              const hide = (data.parts ?? []).flatMap((_, k) => (keepParts.has(k) ? [] : [k]));
+              w.hiddenParts = new Set([...w.hiddenParts, ...hide]);
+              dirty = true;
+              lines.push(`${n}: kept ${keepParts.size} part(s), hid ${hide.length}`);
+            } else {
+              // 部品が無ければ、選んでいない面を隠す。
+              const keep = new Set(base.filter((s) => s.kind === 'face').map((s) => s.id));
+              if (!keep.size) {
+                lines.push(`${n}: error: select faces or parts to keep`);
+                break;
+              }
+              const hide = visibleIds('face').filter((id) => !keep.has(id));
+              w.hiddenItems = new Set([...w.hiddenItems, ...hide.map((id) => selectionKey('face', id))]);
+              dirty = true;
+              lines.push(`${n}: kept ${keep.size} face(s), hid ${hide.length}`);
+            }
+            break;
+          }
+          case 'show_parts': {
+            const { ids, missing } = partIds(a.parts);
+            const parts = new Set(w.hiddenParts);
+            ids.forEach((id) => parts.delete(id));
+            w.hiddenParts = parts;
+            dirty = true;
+            // 表示に戻したものを、続く選択の操作で選べるように反映しておく（CadScene の selectableIds は反映済みの表示で答える）。
+            await commit();
+            lines.push(`${n}: showed ${ids.length} part(s)${missing.length ? `; not found: ${missing.join(', ')}` : ''}`);
+            break;
+          }
+          case 'show_all':
+            w.hiddenParts = new Set();
+            w.hiddenItems = new Set();
+            // 非表示領域にいたら元の画面に戻り、入る前の選択に戻す（leaveHiddenSpace が戻した選択を commit が
+            // 非表示領域の中の選択で上書きしないよう、手元の写しに入れる）。
+            if (aiLiveRef.current.hiddenSpace) {
+              w.selection = stashedSelection.current;
+              stashedSelection.current = [];
+              setHiddenSpace(false);
+            }
+            dirty = true;
+            await commit();
+            lines.push(`${n}: everything is shown`);
+            break;
+          case 'color': {
+            const hex = toHex(a.color);
+            if (!hex) {
+              lines.push(`${n}: error: unknown color ${JSON.stringify(a.color)} (use #rrggbb)`);
+              break;
+            }
+            const faces = new Map(w.colors.faces);
+            const parts = new Map(w.colors.parts);
+            let count = 0;
+            if (Array.isArray(a.parts) && a.parts.length) {
+              const { ids, missing } = partIds(a.parts);
+              ids.forEach((id) => parts.set(id, hex));
+              count = ids.length;
+              if (missing.length) lines.push(`${n}: not found: ${missing.join(', ')}`);
+            } else
+              for (const s of w.selection) {
+                if (s.model) continue;
+                if (s.kind === 'face') faces.set(s.id, hex);
+                else if (s.kind === 'part') parts.set(s.id, hex);
+                else continue;
+                count++;
+              }
+            if (!count) {
+              lines.push(`${n}: error: select faces or parts (or give parts) to color`);
+              break;
+            }
+            w.colors = dropUnchangedPartColors(data, { faces, parts });
+            dirty = true;
+            lines.push(`${n}: colored ${count} element(s) ${hex}`);
+            break;
+          }
+          case 'reset_colors':
+            w.colors = { faces: new Map(), parts: new Map() };
+            dirty = true;
+            lines.push(`${n}: colors reset to the file's colors`);
+            break;
+          case 'visibility': {
+            const next = { ...w.kindVisible };
+            for (const k of ['face', 'edge', 'vertex'] as const) if (typeof a[k] === 'boolean') next[k] = a[k] as boolean;
+            w.kindVisible = next;
+            dirty = true;
+            lines.push(`${n}: ${JSON.stringify(next)}`);
+            break;
+          }
+          case 'view':
+            await commit();
+            sceneRef.current?.setView(a.name as ViewName);
+            lines.push(`${n}: ${String(a.name)}`);
+            break;
+          case 'fit':
+            await commit();
+            if (a.target === 'selection') {
+              const ok = sceneRef.current?.fitItems(w.selection.filter((s) => !s.model)) ?? false;
+              lines.push(ok ? `${n}: zoomed to the selection` : `${n}: error: nothing selected to zoom to`);
+            } else {
+              sceneRef.current?.fitAll();
+              lines.push(`${n}: zoomed to the whole model`);
+            }
+            break;
+          case 'rotate': {
+            await commit();
+            const axis = a.axis === 'right' || a.axis === 'view' ? a.axis : 'up';
+            sceneRef.current?.rotateView(axis, Number(a.deg));
+            lines.push(`${n}: rotated ${Number(a.deg)}° about the screen ${axis} axis`);
+            break;
+          }
+          case 'expand':
+            setExpanded(a.on !== false);
+            lines.push(`${n}: ${a.on !== false ? 'expanded' : 'normal size'}`);
+            break;
+          case 'origin_axes':
+            setOriginAxes(a.on !== false);
+            lines.push(`${n}: ${a.on !== false ? 'on' : 'off'}`);
+            break;
+          case 'local_axis': {
+            const id = typeof a.id === 'number' ? a.id : null;
+            if (id !== null && !localAxes[id]) {
+              lines.push(`${n}: error: there are ${localAxes.length} local axes (ids 0..${localAxes.length - 1})`);
+              break;
+            }
+            await commit();
+            setLocalAxisId(id);
+            sceneRef.current?.setLocalAxis(id === null ? null : localAxes[id]);
+            sceneRef.current?.setView('iso');
+            lines.push(`${n}: ${id === null ? 'world coordinates' : `local axis ${id}`}`);
+            break;
+          }
+          case 'pmi_labels':
+            if (!pmiItems.length) lines.push(`${n}: error: this model has no PMI`);
+            else {
+              setPmiLabels(a.on !== false);
+              lines.push(`${n}: ${a.on !== false ? 'on' : 'off'}`);
+            }
+            break;
+          case 'analysis': {
+            const m = String(a.mode) as AnalysisMode;
+            if (m !== 'normal' && !analysisAvailable.includes(m)) {
+              lines.push(`${n}: error: ${m} is not available for this model (available: ${analysisAvailable.join(', ')})`);
+              break;
+            }
+            setAnalysisMode(m);
+            if (typeof a.curvature === 'string') {
+              setCurvatureKind(a.curvature as CurvatureKind);
+              setCurvRange(null);
+            }
+            lines.push(`${n}: ${m}${m === 'curvature' && typeof a.curvature === 'string' ? ` (${a.curvature})` : ''}`);
+            break;
+          }
+          case 'saved_view': {
+            await commit();
+            const action: IAction = { id: '', name: 'cad_viewer_views', payload: { op: 'list' }, label: '', tooltip: '', forId: '', onClick: () => {} };
+            const r = (await client.callAction(action, sessionId))?.response;
+            if (!r?.ok) {
+              // 読めなかったときは今の一覧を空で上書きせず、「保存した設定が無い」とも言わない（読めなかったと返す）。
+              lines.push(`${n}: error: could not read the saved views (${String(r?.error ?? 'no answer')})`);
+              break;
+            }
+            const views = Array.isArray(r.views) ? (r.views as SavedView[]) : [];
+            setSavedViews(views);
+            const want = String(a.name ?? '').trim().toLowerCase();
+            const v = want ? (views.find((x) => x.name.toLowerCase() === want) ?? views.find((x) => x.name.toLowerCase().includes(want))) : undefined;
+            const applied = v ? applyView(v.view, data.bbox, aiLiveRef.current.zebra) : null;
+            if (!v || !applied) {
+              lines.push(`${n}: error: no saved view named ${JSON.stringify(a.name)} (saved: ${views.map((x) => x.name).join(', ') || 'none'})`);
+              break;
+            }
+            setAnalysisMode('zebra');
+            await waitRender();
+            sceneRef.current?.setCameraState(applied.camera);
+            setZebra(applied.zebra);
+            setSavedViewName(v.name);
+            lines.push(`${n}: applied ${v.name}`);
+            break;
+          }
+          case 'measure': {
+            const tool = a.tool as MeasureTool;
+            const given = Array.isArray(a.items) ? (a.items as CadSelection[]) : w.selection.filter((s) => !s.model);
+            const need = PICKS_NEEDED[tool];
+            if (given.length < need) {
+              lines.push(`${n} ${tool}: error: needs ${need} element(s), got ${given.length}`);
+              break;
+            }
+            const picks: MeasurePick[] = [];
+            for (const s of given.slice(0, need)) {
+              const p = pointOf(s);
+              if (!p) break;
+              picks.push({ point: p, item: s, exact: true });
+            }
+            if (picks.length < need) {
+              lines.push(`${n} ${tool}: error: an element has no point to measure from`);
+              break;
+            }
+            if (tool === 'planes' && !picks.every((p) => isPlane(infoOf(p.item)))) {
+              lines.push(`${n} planes: error: both elements must be planar faces`);
+              break;
+            }
+            const out = measure(tool, picks, infoOf, (id, model) => sceneRef.current?.edgePointsOf(model, id) ?? []);
+            if ('error' in out) {
+              lines.push(`${n} ${tool}: error: ${out.error}`);
+              break;
+            }
+            setMeasurements((list) => [...list, out.ok].slice(-MEASUREMENTS_MAX));
+            setMeasureOpen(true);
+            // 要素の参照・拾った点は AI が渡したものなので、値だけを返す。
+            const values = Object.fromEntries(Object.entries(out.ok.result).filter(([k]) => k !== 'items' && k !== 'points'));
+            lines.push(`${n} ${tool}: ${out.ok.draw.label} ${JSON.stringify(values)}`);
+            break;
+          }
+          case 'measure_mode':
+            if (a.tool === null || a.tool === undefined) {
+              aiLiveRef.current.closeMeasure();
+              lines.push(`${n}: measuring off`);
+            } else {
+              setMeasureOpen(true);
+              aiLiveRef.current.chooseMeasureTool(a.tool as MeasureTool);
+              lines.push(`${n}: the user can now measure ${String(a.tool)} by clicking`);
+            }
+            break;
+          case 'clear_measurements':
+            setMeasurements([]);
+            setPending([]);
+            lines.push(`${n}: measurements cleared`);
+            break;
+          case 'query': {
+            const limit = Math.min(50, typeof a.limit === 'number' ? a.limit : 20);
+            const where = a.where as AiWhere | undefined;
+            const target = String(a.target);
+            const kindOf: Record<string, CadKind> = { faces: 'face', edges: 'edge', vertices: 'vertex', parts: 'part', holes: 'hole', outers: 'outer' };
+            if (kindOf[target]) {
+              const kind = kindOf[target];
+              const all = itemsOf(data, kind).map((_, k) => k);
+              const ids = filterIds(kind, all, where, matchCtx());
+              const hidden = ids.filter((id) => w.hiddenItems.has(selectionKey(kind, id)) || hiddenByPart(kind, id)).length;
+              lines.push(
+                `${n} ${target}: ${ids.length} match${hidden ? ` (${hidden} hidden)` : ''}: ${JSON.stringify(ids.slice(0, limit).map((id) => itemSummary(kind, id, itemsOf(data, kind)[id], matchCtx())))}`
+              );
+            } else if (target === 'features') {
+              const feats = (data.features ?? []).filter((f) => (where ? featureMatches(f, f.type, where) : true));
+              lines.push(`${n} features: ${feats.length} match: ${JSON.stringify(feats.slice(0, limit).map(featureSummary))}`);
+            } else if (target === 'selection') {
+              const sel = w.selection.slice(0, limit).map((s) => (s.model ? { model: s.model, kind: s.kind, id: s.id } : itemSummary(s.kind, s.id, itemsOf(data, s.kind)[s.id], matchCtx())));
+              lines.push(`${n} selection: ${w.selection.length} ${byKind()}: ${JSON.stringify(sel)}`);
+            } else if (target === 'measurements') {
+              const list = aiLiveRef.current.measurements.map((m, k) => `${k + 1}: ${m.tool} ${m.draw.label}`);
+              lines.push(`${n} measurements: ${list.length ? list.join(' / ') : 'none'}`);
+            } else {
+              const counts = new Map<string, number>();
+              data.faces.forEach((_, k) => {
+                const c = attributeColor(data, w.colors, { kind: 'face', id: k }) ?? 'none';
+                counts.set(c, (counts.get(c) ?? 0) + 1);
+              });
+              lines.push(`${n} colors: ${JSON.stringify([...counts.entries()].sort((x, y) => y[1] - x[1]).slice(0, limit).map(([color, faces]) => ({ color, faces })))}`);
+            }
+            break;
+          }
+          case 'undo':
+          case 'redo': {
+            await commit();
+            const steps = Math.min(50, typeof a.steps === 'number' ? a.steps : 1);
+            let done = 0;
+            for (let k = 0; k < steps; k++) {
+              const h = aiLiveRef.current.history;
+              if (a.op === 'undo' ? !h.canUndo : !h.canRedo) break;
+              if (a.op === 'undo') h.undo();
+              else h.redo();
+              done++;
+              await waitRender();
+            }
+            w = fresh();
+            lines.push(`${n}: ${done} step(s)`);
+            break;
+          }
+          case 'sew': {
+            if (!canSew) {
+              lines.push(`${n}: error: sewing is only for open surfaces / meshes with holes or outer boundaries`);
+              break;
+            }
+            await commit();
+            // 省いたら今の縫合トレランス（送信した時点の値ではなく、前の手で変えた値も含む今の値）。
+            const tol = typeof a.tolerance === 'number' ? a.tolerance : aiLiveRef.current.sewTol;
+            // sew は負・無限のトレランスを黙って受け付けない（その場合、前の状態のまま「縫合した」と報告してしまう）。
+            if (!Number.isFinite(tol) || tol < 0) {
+              lines.push(`${n}: error: tolerance must be 0 or more (got ${tol})`);
+              break;
+            }
+            if (aiLiveRef.current.sewState.kind === 'sewing') {
+              lines.push(`${n}: error: sewing is already running; try again after it finishes`);
+              break;
+            }
+            setSewTol(tol);
+            await aiLiveRef.current.sew(tol);
+            await waitRender();
+            const st = aiLiveRef.current.sewState;
+            w = fresh();
+            lines.push(st.kind === 'error' ? `${n}: error: ${st.message}` : `${n}: tolerance ${tol}: ${data.holeList?.length ?? 0} holes, ${data.outerList?.length ?? 0} outers`);
+            break;
+          }
+          case 'align': {
+            if (!(canAlign && saveId && hasReference)) {
+              lines.push(`${n}: error: there is no compared model to align`);
+              break;
+            }
+            // 設定（合わせ直すモデル・データムの扱い・当て面の半径）だけのときは合わせ直さない。
+            const notes: string[] = [];
+            if ('target' in a) {
+              const target = typeof a.target === 'number' ? a.target : -1;
+              if (target >= 0 && !alignModels.includes(target)) notes.push(`target ${target} not available (${alignModels.join(', ')})`);
+              else {
+                setAlignTarget(target);
+                notes.push(`target ${target < 0 ? 'all' : MODEL_MARKS[target + 1]}`);
+              }
+            }
+            if (a.datum_mode === 'priority' || a.datum_mode === 'average') {
+              setDatumMode(a.datum_mode);
+              notes.push(`datum_mode ${a.datum_mode}`);
+            }
+            if (typeof a.pad_radius === 'number' && a.pad_radius > 0) {
+              setPadRadius(a.pad_radius);
+              notes.push(`pad_radius ${a.pad_radius}`);
+            }
+            setAlignOpen(true);
+            if (a.method === undefined && notes.length) {
+              lines.push(`${n}: ${notes.join(', ')} (not re-aligned; give method to align)`);
+              break;
+            }
+            await commit();
+            await waitRender();
+            await aiLiveRef.current.runAlign(a.method === 'faces' || a.method === 'reset' ? a.method : 'bestfit');
+            await waitRender();
+            const st = aiLiveRef.current.alignState;
+            lines.push(
+              st.kind === 'error'
+                ? `${n}: error: ${st.message}`
+                : `${n}: aligned (${String(a.method ?? 'bestfit')})${notes.length ? ` with ${notes.join(', ')}` : ''}; deviation colors shown`
+            );
+            break;
+          }
+          case 'compare': {
+            if (!hasRefModel) {
+              lines.push(`${n}: error: there are no compared models`);
+              break;
+            }
+            const parts: string[] = [];
+            if (typeof a.opacity === 'number') {
+              const o = Math.max(0, Math.min(1, a.opacity));
+              setCompareOpacity(o);
+              parts.push(`opacity ${o}`);
+            }
+            if (typeof a.split === 'string') {
+              if (splitLayouts.includes(a.split as SplitLayout)) {
+                setSplit(a.split as SplitLayout);
+                parts.push(`split ${a.split}`);
+              } else parts.push(`split ${a.split} not available (${splitLayouts.join(', ')})`);
+            }
+            if (Array.isArray(a.visible)) {
+              const vis = a.visible as boolean[];
+              setCompareVisible((cur) => cur.map((x, k) => (usable[k] ? (vis[k] ?? x) : x)));
+              parts.push(`visible ${JSON.stringify(vis)}`);
+            }
+            if (typeof a.edges === 'boolean') {
+              setCompareEdges(a.edges);
+              parts.push(`edges ${a.edges}`);
+            }
+            if (typeof a.model_visible === 'boolean') {
+              setModelVisible(a.model_visible);
+              parts.push(`① visible ${a.model_visible}`);
+            }
+            if (a.model_color !== undefined) {
+              const hex = toHex(a.model_color);
+              if (hex) {
+                setModelColor(hex);
+                parts.push(`① color ${hex}`);
+              } else parts.push(`unknown color ${JSON.stringify(a.model_color)}`);
+            }
+            if (Array.isArray(a.colors)) {
+              const hexes = (a.colors as unknown[]).map(toHex);
+              setCompareColors((cur) => cur.map((x, k) => hexes[k] ?? x));
+              parts.push(`colors ${JSON.stringify(hexes)}`);
+            }
+            if (Array.isArray(a.panes)) {
+              // 画面ごとに確かめる（使えない番号を捨てて詰めると、後ろの画面の割り当てがずれるため）。使えない画面は今のまま。
+              const want = a.panes as unknown[];
+              const ok = (m: unknown): m is number => typeof m === 'number' && shownModels.includes(m);
+              const bad = want.flatMap((m, k) => (ok(m) ? [] : [`pane ${k + 1}: ${JSON.stringify(m)}`]));
+              if (want.some(ok)) {
+                setPaneModels((cur) => cur.map((x, k) => (ok(want[k]) ? (want[k] as number) : x)));
+                parts.push(`panes ${JSON.stringify(want.map((m) => (ok(m) ? m : null)))}`);
+              }
+              if (bad.length) parts.push(`ignored ${bad.join(', ')} (panes must be among ${shownModels.join(', ')})`);
+            }
+            lines.push(`${n}: ${parts.join(', ') || 'nothing changed'}`);
+            break;
+          }
+          case 'save': {
+            if (!saveId) {
+              lines.push(`${n}: error: saving is not available`);
+              break;
+            }
+            await commit();
+            await aiLiveRef.current.save();
+            await waitRender();
+            const st = aiLiveRef.current.saveState;
+            lines.push(st.kind === 'saved' ? `${n}: saved ${st.path}${st.notes.length ? ` (${st.notes.join(' / ')})` : ''}` : st.kind === 'error' ? `${n}: error: ${st.message}` : `${n}: done`);
+            break;
+          }
+          case 'zebra': {
+            const L = aiLiveRef.current;
+            let z: ZebraSettings = { ...L.zebra };
+            const viewFixed = typeof a.view_fixed === 'boolean' ? a.view_fixed : z.viewFixed;
+            if (a.reset_light === true) z = { ...z, ...defaultZebraLightPlacement(data.bbox, viewFixed), ...defaultZebraLightSize(data.bbox) };
+            const clamp = (v: unknown, lo: number, hi: number) => (typeof v === 'number' ? Math.max(lo, Math.min(hi, v)) : undefined);
+            const vec = (v: unknown) => (Array.isArray(v) && v.length === 3 && v.every((x) => typeof x === 'number') ? ([v[0], v[1], v[2]] as [number, number, number]) : undefined);
+            const nonNeg = (v: unknown) => (typeof v === 'number' ? Math.max(0, v) : undefined);
+            const color = a.base_line_color === undefined ? undefined : toHex(a.base_line_color);
+            const patch: Partial<ZebraSettings> = {
+              light: a.light as ZebraSettings['light'] | undefined,
+              orientation: a.orientation as ZebraSettings['orientation'] | undefined,
+              stripes: typeof a.stripes === 'number' ? Math.round(Math.max(1, Math.min(MAX_ZEBRA_STRIPES, a.stripes))) : undefined,
+              width: clamp(a.width, 0.05, 0.95),
+              rotXDeg: typeof a.rot_x_deg === 'number' ? a.rot_x_deg : undefined,
+              rotYDeg: typeof a.rot_y_deg === 'number' ? a.rot_y_deg : undefined,
+              rotZDeg: typeof a.rot_z_deg === 'number' ? a.rot_z_deg : undefined,
+              planeBase: vec(a.plane_base),
+              planeOffset: vec(a.plane_offset),
+              planeAnchor: a.plane_anchor as ZebraSettings['planeAnchor'] | undefined,
+              tubeLength: nonNeg(a.tube_length),
+              planeWidth: nonNeg(a.plane_width),
+              planeHeight: nonNeg(a.plane_height),
+              viewFixed: typeof a.view_fixed === 'boolean' ? a.view_fixed : undefined,
+              showLights: typeof a.show_lights === 'boolean' ? a.show_lights : undefined,
+              gloss: typeof a.gloss === 'boolean' ? a.gloss : undefined,
+              soft: typeof a.soft === 'boolean' ? a.soft : undefined,
+              softness: clamp(a.softness, 0.05, 1),
+              frozen: typeof a.frozen === 'boolean' ? a.frozen : undefined,
+              baseLines: typeof a.base_lines === 'boolean' ? a.base_lines : undefined,
+              baseLineColor: color ?? undefined,
+              lineWidth: typeof a.line_width === 'number' ? clampLineWidth(a.line_width) : undefined
+            };
+            const set = Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)) as Partial<ZebraSettings>;
+            z = { ...z, ...set };
+            setZebra(z);
+            // show: false はカラーマップに重ねるゼブラの設定だけを変えるとき（表示はそのまま）。
+            const show = a.show !== false;
+            if (show) setAnalysisMode('zebra');
+            if (color === null) lines.push(`${n}: unknown base_line_color ${JSON.stringify(a.base_line_color)}`);
+            lines.push(`${n}: zebra settings now ${JSON.stringify(zebraForAi(z))}${show ? '; zebra shown' : ''}`);
+            break;
+          }
+          case 'curvature': {
+            if (!hasCurvature) {
+              lines.push(`${n}: error: this model has no curvature data`);
+              break;
+            }
+            const L = aiLiveRef.current;
+            if (typeof a.kind === 'string') setCurvatureKind(a.kind as CurvatureKind);
+            if (a.range === 'auto' || (typeof a.kind === 'string' && a.range === undefined)) setCurvRange(null);
+            else if (a.range && typeof a.range === 'object') {
+              const r = a.range as { min?: number; max?: number };
+              setCurvRange({ min: r.min ?? L.effCurvRange.min, max: r.max ?? L.effCurvRange.max, auto: false });
+            }
+            if (typeof a.linked === 'boolean') setRangeLinked(a.linked);
+            setAnalysisMode('curvature');
+            lines.push(`${n}: curvature ${String(a.kind ?? L.curvatureKind)}${a.range ? ` range ${JSON.stringify(a.range)}` : ''}`);
+            break;
+          }
+          case 'deviation': {
+            if (!hasReference) {
+              lines.push(`${n}: error: there is no compared model with deviations`);
+              break;
+            }
+            const L = aiLiveRef.current;
+            if (typeof a.tolerance === 'number' && a.tolerance > 0) setTolerance(a.tolerance);
+            if (a.range === 'auto') setDevRange(null);
+            else if (a.range && typeof a.range === 'object') {
+              const r = a.range as { min?: number; max?: number };
+              setDevRange({ min: r.min ?? L.effDevRange.min, max: r.max ?? L.effDevRange.max, auto: false });
+            }
+            if (typeof a.linked === 'boolean') setRangeLinked(a.linked);
+            setAnalysisMode('deviation');
+            lines.push(`${n}: deviation shown${typeof a.tolerance === 'number' ? `, tolerance ±${a.tolerance}` : ''}${a.range ? `, range ${JSON.stringify(a.range)}` : ''}`);
+            break;
+          }
+          case 'panel_check': {
+            const kind = a.kind === 'stoning' ? 'stoning' : 'gauge';
+            if (!data.mesh?.indices) {
+              lines.push(`${n}: error: this model has no surface mesh for ${kind}`);
+              break;
+            }
+            const L = aiLiveRef.current;
+            const cur = L.panelSettings[kind];
+            const notes: string[] = [];
+            const next: PanelCheckSettings = { ...cur };
+            if (typeof a.length === 'number' && a.length > 0) next.length = a.length;
+            if (typeof a.width === 'number' && a.width >= 0) next.width = a.width;
+            if (typeof a.spacing === 'number' && a.spacing >= 0) next.spacing = a.spacing;
+            if (typeof a.edge_shrink === 'boolean') next.edgeShrink = a.edge_shrink;
+            if (a.side === 'low' || a.side === 'high' || a.side === 'both') next.side = a.side;
+            if (a.reference === 'deviation' && !hasReference) notes.push('reference deviation needs a compared model; kept shape');
+            else if (a.reference === 'shape' || a.reference === 'deviation') next.reference = a.reference;
+            let lineDir: [number, number, number] | null = null;
+            if (Array.isArray(a.line_direction)) {
+              const d = a.line_direction as number[];
+              const len = Math.hypot(d[0], d[1], d[2]);
+              if (len > 0) lineDir = [d[0] / len, d[1] / len, d[2] / len];
+            }
+            if (typeof a.direction === 'string') next.direction = a.direction as PanelCheckSettings['direction'];
+            else if (lineDir) next.direction = 'line';
+            if (lineDir) next.lineDirection = lineDir;
+            if (next.direction === 'line' && !next.lineDirection) notes.push('direction line needs line_direction [x, y, z]');
+            setPanelSettings((s) => {
+              const both = lineDir ? { gauge: { ...s.gauge, lineDirection: lineDir }, stoning: { ...s.stoning, lineDirection: lineDir } } : s;
+              return { ...both, [kind]: next };
+            });
+            if (typeof a.threshold === 'number' && a.threshold > 0) setPanelThreshold(a.threshold);
+            if (a.range === 'auto') setPanelRange(null);
+            else if (a.range && typeof a.range === 'object') {
+              const r = a.range as { min?: number; max?: number };
+              setPanelRange({ min: r.min ?? L.effPanelRange.min, max: r.max ?? L.effPanelRange.max, auto: false });
+            }
+            setAnalysisMode(kind);
+            lines.push(`${n}: ${kind} settings now ${JSON.stringify(panelForAi(next))}${notes.length ? `; ${notes.join('; ')}` : ''} (the map is computed in a moment)`);
+            break;
+          }
+          case 'colormap': {
+            const L = aiLiveRef.current;
+            const notes: string[] = [];
+            const over = a.over_color === undefined ? undefined : toHex(a.over_color);
+            const under = a.under_color === undefined ? undefined : toHex(a.under_color);
+            if (over === null || under === null) notes.push('unknown color (use #rrggbb)');
+            if (typeof a.out_of_range === 'boolean' || over || under)
+              setOutRange({ on: typeof a.out_of_range === 'boolean' ? a.out_of_range : L.outRange.on, over: over ?? L.outRange.over, under: under ?? L.outRange.under });
+            if (a.zebra_overlay === 'off' || a.zebra_overlay === 'stripes' || a.zebra_overlay === 'lines') setZebraOverlayKind(a.zebra_overlay);
+            if (typeof a.value_pins === 'boolean') setValuePins(a.value_pins);
+            if (typeof a.value_region === 'boolean') setValueRegion(a.value_region);
+            if (typeof a.value_linked === 'boolean') setValueLinked(a.value_linked);
+            if (a.clear_value_labels === true) sceneRef.current?.clearValueLabels();
+            const shown = L.analysisMode === 'curvature' || L.analysisMode === 'deviation' || isPanelMode(L.analysisMode);
+            if (!shown) notes.push('no color map is shown now (use curvature / deviation / panel_check to show one)');
+            const changed = Object.keys(a).filter((k) => k !== 'op');
+            lines.push(`${n}: set ${changed.join(', ') || 'nothing'}${notes.length ? `; ${notes.join('; ')}` : ''}`);
+            break;
+          }
+          case 'selection_settings': {
+            const notes: string[] = [];
+            if (typeof a.hole_angle_deg === 'number') {
+              setHoleAngle(Math.max(0, Math.min(90, a.hole_angle_deg)));
+              notes.push(`hole_angle_deg ${Math.max(0, Math.min(90, a.hole_angle_deg))}`);
+            }
+            if ('hole_size_tol' in a) {
+              if (typeof a.hole_size_tol === 'number' && a.hole_size_tol > 0) {
+                setHoleSizeOn(true);
+                setHoleSize(a.hole_size_tol);
+                notes.push(`hole_size_tol ${a.hole_size_tol}`);
+              } else {
+                setHoleSizeOn(false);
+                notes.push('hole_size_tol off');
+              }
+            }
+            if ('connected_angle_deg' in a) {
+              if (typeof a.connected_angle_deg === 'number') {
+                const v = Math.max(0, Math.min(180, a.connected_angle_deg));
+                setConnectedAngleOn(true);
+                setConnectedAngle(v);
+                notes.push(`connected_angle_deg ${v}${faceAngles ? '' : ' (this model has no bend angles between faces, so it is not used)'}`);
+              } else {
+                setConnectedAngleOn(false);
+                notes.push('connected_angle_deg off');
+              }
+            }
+            if (a.box_mode === 'off' || a.box_mode === 'window' || a.box_mode === 'crossing') {
+              setBoxMode(a.box_mode);
+              if (a.box_mode !== 'off') aiLiveRef.current.chooseMeasureTool(null);
+              notes.push(`box_mode ${a.box_mode}`);
+            }
+            lines.push(`${n}: ${notes.join(', ') || 'nothing changed'}`);
+            break;
+          }
+          case 'display': {
+            const notes: string[] = [];
+            if (typeof a.diff === 'boolean') {
+              if (hasDiff) {
+                setDiffVisible(a.diff);
+                notes.push(`diff ${a.diff}`);
+              } else notes.push('diff: there is no compare_with difference');
+            }
+            if (typeof a.sidebar === 'boolean') {
+              setSidebarOpen(a.sidebar);
+              notes.push(`sidebar ${a.sidebar}`);
+            }
+            if (typeof a.align_panel === 'boolean') {
+              if (hasReference) {
+                setAlignOpen(a.align_panel);
+                notes.push(`align_panel ${a.align_panel}`);
+              } else notes.push('align_panel: there is no compared model');
+            }
+            lines.push(`${n}: ${notes.join(', ') || 'nothing changed'}`);
+            break;
+          }
+          case 'save_view': {
+            await commit();
+            const saved = await aiLiveRef.current.saveCurrentView(String(a.name));
+            await waitRender();
+            lines.push(
+              saved
+                ? `${n}: saved the current view and zebra settings as ${String(a.name)}`
+                : `${n}: error: ${aiLiveRef.current.savedViewsError || 'could not read the current view'}`
+            );
+            break;
+          }
+          case 'delete_view': {
+            const ok = await aiLiveRef.current.callViews({ op: 'delete', name: String(a.name) });
+            await waitRender();
+            lines.push(ok ? `${n}: deleted ${String(a.name)}` : `${n}: error: ${aiLiveRef.current.savedViewsError || 'could not delete'}`);
+            break;
+          }
+          default:
+            lines.push(`${n}: error: unknown operation`);
+        }
+      } catch (err) {
+        lines.push(`${n}: error: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    await commit();
+    return lines;
+  };
+
+  /** AI へ渡す今の設定（開いているパネルの値だけ。項目名は src/cad/viewer_ai.py の操作の引数と同じ）。 */
+  const aiSettings = (L: typeof aiLive): Record<string, unknown> => {
+    const range = (r: RangeState) => ({ min: r.min, max: r.max, auto: r.auto });
+    const colormapShown = L.analysisMode === 'curvature' || L.analysisMode === 'deviation' || isPanelMode(L.analysisMode);
+    const out: Record<string, unknown> = {
+      selection_settings: {
+        hole_angle_deg: L.holeAngle,
+        hole_size_tol: L.holeSizeOn ? L.holeSize : null,
+        connected_angle_deg: L.connectedAngleOn ? L.connectedAngle : null,
+        box_mode: L.boxMode
+      },
+      // 縫合トレランスは sew 操作の tolerance（selection_settings の項目ではないので、そこに置くと AI が
+      // selection_settings で変えようとして捨てられる）。
+      ...(canSew ? { sew: { tolerance: L.sewTol } } : {}),
+      display: {
+        sidebar: L.sidebarOpen,
+        ...(hasDiff ? { diff: L.diffVisible } : {}),
+        ...(hasReference ? { align_panel: L.alignOpen } : {})
+      }
+    };
+    if (L.analysisMode === 'zebra' || (colormapShown && L.zebraOverlayKind !== 'off')) out.zebra = zebraForAi(L.zebra);
+    if (L.analysisMode === 'curvature') out.curvature = { kind: L.curvatureKind, range: range(L.effCurvRange), linked: L.rangeLinked };
+    if (L.analysisMode === 'deviation') out.deviation = { tolerance: L.tolerance, range: range(L.effDevRange), linked: L.rangeLinked };
+    if (isPanelMode(L.analysisMode))
+      out.panel_check = { ...panelForAi(L.panelSettings[L.analysisMode]), threshold: L.panelThreshold, range: range(L.effPanelRange) };
+    if (colormapShown)
+      out.colormap = {
+        out_of_range: L.outRange.on,
+        over_color: L.outRange.over,
+        under_color: L.outRange.under,
+        zebra_overlay: L.zebraOverlayKind,
+        value_pins: L.valuePins,
+        value_region: L.valueRegion,
+        value_linked: L.valueLinked
+      };
+    if (hasRefModel)
+      out.compare = {
+        opacity: L.compareOpacity,
+        visible: L.compareVisible,
+        edges: L.compareEdges,
+        model_visible: L.modelVisible,
+        model_color: L.modelColor,
+        colors: L.compareColors,
+        split: L.split,
+        panes: L.paneModels
+      };
+    if (hasReference) out.align = { target: L.alignTarget < 0 ? null : L.alignTarget, datum_mode: L.datumMode, pad_radius: L.padRadius };
+    return out;
+  };
+
+  /** AI へ 1 手を頼む（app.py の cad_viewer_ai）。 */
+  const callAi = async (): Promise<{ ok: true; step: AiStep } | { ok: false; error: string }> => {
+    const L = aiLiveRef.current;
+    const context = buildAiContext(data, {
+      kinds,
+      mode: L.mode,
+      selection: L.selection,
+      colors: L.colors,
+      hiddenParts: L.hiddenParts,
+      hiddenItems: L.hiddenItems,
+      kindVisible: L.kindVisible,
+      hiddenSpace: L.hiddenSpace,
+      analysisMode: L.analysisMode,
+      analysisAvailable,
+      curvatureKind: L.curvatureKind,
+      localAxisId: L.localAxisId,
+      measurements: L.measurements.map((m) => `${m.tool} ${m.draw.label}`),
+      savedViews: L.savedViews ? L.savedViews.map((v) => v.name) : null,
+      canUndo: L.history.canUndo,
+      canRedo: L.history.canRedo,
+      expanded: L.expanded,
+      split: L.split,
+      splitLayouts,
+      comparisons: comparisons.map((c, i) => ({
+        mark: MODEL_MARKS[i + 1],
+        name: (c.source?.path ?? c.inputPath ?? '').split(/[\\/]/).pop() ?? '',
+        ...(c.error ? { error: c.error } : {})
+      })),
+      pmiCount: pmiItems.length,
+      canSew,
+      canAlign: canAlign && !!saveId && hasReference,
+      canSave: !!saveId,
+      settings: aiSettings(L)
+    });
+    const action: IAction = {
+      id: '',
+      name: 'cad_viewer_ai',
+      payload: { save_id: saveId, log: logForAi(aiLogRef.current), context, client_ops: CLIENT_OPS },
+      label: '',
+      tooltip: '',
+      forId: '',
+      onClick: () => {}
+    };
+    try {
+      const r = (await client.callAction(action, sessionId))?.response;
+      if (!r?.ok) return { ok: false, error: String(r?.error ?? t('cad.ai.failedUnknown')) };
+      return {
+        ok: true,
+        step: {
+          actions: Array.isArray(r.actions) ? (r.actions as AiAction[]) : [],
+          reply: typeof r.reply === 'string' ? r.reply : '',
+          done: r.done !== false,
+          dropped: Array.isArray(r.dropped) ? r.dropped.map((d: unknown) => String(d)) : []
+        }
+      };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  };
+
+  /**
+   * 指示を受けて、AI が終わるまで（上限の回数まで）「AI に頼む → 操作を当てる」を繰り返す。
+   * 戻り値: 'done' = AI が終えた、'failed' = AI を呼べなかった、'stopped' = 停止・会話を消す・確定で止まった、
+   * 'max' = 上限の回数に達した、'busy' = 別の指示を実行中・閉じる途中で受け付けなかった。
+   * from: 'agent' = メインの AI が show_cad_viewer の viewer_ai_instruction で任せた指示（会話の窓での名前を変える）。
+   */
+  const askAi = async (text: string, from?: 'agent'): Promise<'done' | 'failed' | 'stopped' | 'max' | 'busy'> => {
+    if (aiBusy || closing) return 'busy';
+    const runId = ++aiRun.current;
+    pushAi({ role: 'user', text, ...(from ? { from } : {}) });
+    try {
+      for (let round = 1; round <= aiMaxRounds; round++) {
+        setAiBusy({ round, phase: 'thinking' });
+        const r = await callAi();
+        if (aiRun.current !== runId) return 'stopped';
+        if (!r.ok) {
+          pushAi({ role: 'error', text: t('cad.ai.failed', { error: r.error }) });
+          return 'failed';
+        }
+        const { actions, reply, done, dropped } = r.step;
+        pushAi({ role: 'ai', text: reply, actions });
+        const lines = dropped.map((d) => `ignored: ${d}`);
+        if (actions.length) {
+          setAiBusy({ round, phase: 'running' });
+          lines.push(...(await runAiActions(actions, runId)));
+          if (aiRun.current !== runId) return 'stopped';
+        }
+        if (lines.length) pushAi({ role: 'result', text: lines.join('\n') });
+        if (done) return 'done';
+        if (round === aiMaxRounds) pushAi({ role: 'error', text: t('cad.ai.maxRounds', { max: aiMaxRounds }) });
+      }
+      return 'max';
+    } finally {
+      if (aiRun.current === runId) setAiBusy(null);
+    }
+  };
+  // メインの AI が任せた指示（viewer_ai_instruction）は、ビューアの準備ができたらすぐ実行する（サブエージェントへの委譲と同じ）。
+  // 任されたとおり終えたら、auto_confirm のときは利用者の代わりに確定して結果をメインの AI へ返す。失敗・停止・上限のときは
+  // 確定せず、利用者が続きを指示するか確定する。開き直し（要素の作り直し）でなければ 1 回だけ。
+  const delegated = useRef(false);
+  const submitRef = useRef(submit);
+  submitRef.current = submit;
+  const askAiRef = useRef(askAi);
+  askAiRef.current = askAi;
+  useEffect(() => {
+    if (delegated.current || status !== 'ready' || !aiEnabled || !aiInstruction) return;
+    delegated.current = true;
+    setAiOpen(true);
+    void (async () => {
+      const outcome = await askAiRef.current(aiInstruction, 'agent');
+      if (outcome !== 'done' || !aiAutoConfirm) return;
+      // 最後の手で当てた選択・表示を描き直してから確定する（submit は最新の描画の値を読む）。
+      await waitRender();
+      submitRef.current(true);
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 準備ができたときに 1 回だけ
+  }, [status, aiEnabled, aiInstruction, aiAutoConfirm]);
+  const stopAi = () => {
+    aiRun.current++;
+    setAiBusy(null);
+    pushAi({ role: 'error', text: t('cad.ai.stopped') });
+  };
+  const clearAi = () => {
+    aiRun.current++;
+    aiLogRef.current = [];
+    setAiLog([]);
+    setAiBusy(null);
   };
 
   return (
@@ -2208,6 +3419,18 @@ function CadViewerPanel({
           )}
         </div>
         <div className="cad-viewer-panels">
+          {aiEnabled && (
+            <button
+              type="button"
+              className={`cad-viewer-chip cad-viewer-ai-toggle${aiOpen ? ' active' : ''}`}
+              aria-pressed={aiOpen}
+              title={t('cad.aiTitle')}
+              onClick={() => setAiOpen((x) => !x)}
+            >
+              {t('cad.ai')}
+              {aiBusy && <span className="cad-viewer-spinner" aria-hidden="true" />}
+            </button>
+          )}
           <button
             type="button"
             className={`cad-viewer-chip${sidebarOpen ? ' active' : ''}`}
@@ -2337,9 +3560,26 @@ function CadViewerPanel({
             </div>
           )}
         </div>
-        {toolsOpen && (
-          // 右のパネル: 計測・解析表示（ゼブラ・曲率・偏差）・位置合わせの設定。開いているものだけを縦に並べる。
-          <aside className="cad-sidebar cad-tools-panel" aria-label={t('cad.tools')}>
+        {(toolsOpen || (aiEnabled && aiOpen)) && (
+          // 右のパネル: AI（会話の窓と指示の入力欄）・計測・解析表示（ゼブラ・曲率・偏差）・位置合わせの設定。開いているものだけを縦に並べる。
+          <aside className={`cad-sidebar cad-tools-panel${aiEnabled && aiOpen ? ' cad-tools-panel-ai' : ''}`} aria-label={t('cad.tools')}>
+            {aiEnabled && aiOpen && (
+              <CadAiPanel
+                log={aiLog}
+                busy={aiBusy}
+                maxRounds={aiMaxRounds}
+                disabled={!!closing}
+                onSend={(text) => void askAi(text)}
+                onStop={stopAi}
+                onClear={clearAi}
+                onClose={() => {
+                  setAiOpen(false);
+                  setAiIntro(false);
+                }}
+                intro={aiIntro}
+                onIntroEnd={() => setAiIntro(false)}
+              />
+            )}
             {measureOpen && (
               <section>
                 <h4>
@@ -2620,7 +3860,7 @@ function CadViewerPanel({
               {saveState.kind === 'saving' ? t('cad.saving') : t('cad.save')}
             </button>
           )}
-          <button type="button" className="ask-form-submit" title={t('cad.confirmTitle')} disabled={!!closing} onClick={submit}>
+          <button type="button" className="ask-form-submit" title={t('cad.confirmTitle')} disabled={!!closing} onClick={() => submit()}>
             {closing === 'submit' && <span className="cad-viewer-spinner" aria-hidden="true" />}
             {closing === 'submit' ? t('cad.submitting') : t('cad.confirm', { count: selection.length })}
           </button>
