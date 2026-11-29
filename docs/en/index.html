@@ -4,12 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Locohane Agent — a local AI agent that runs on your own server</title>
-  <meta name="description" content="Locohane Agent is an AI agent that runs entirely on your company server or your own PC. Hand off Excel, Word, PowerPoint, PDF and 3D CAD work to AI without sending data outside.">
+  <meta name="description" content="Locohane Agent is an AI agent that runs on your own PC or server. Hand off Excel, Word, PowerPoint, PDF and 3D CAD work to AI without sending data outside.">
   <meta property="og:title" content="Locohane Agent — local AI agent">
-  <meta property="og:description" content="An open-source AI agent for trying out handing work to AI, without sending internal data outside.">
+  <meta property="og:description" content="An open-source AI agent that lets you hand work to AI while your files and conversations stay in your own environment.">
   <meta property="og:type" content="website">
   <meta property="og:image" content="../assets/icon.png">
-  <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
   <link rel="icon" href="../assets/favicon.png" type="image/png">
   <link rel="alternate" hreflang="ja" href="../">
   <link rel="stylesheet" href="../assets/style.css">
@@ -35,7 +34,7 @@
   <section class="hero">
     <div class="wrap">
       <div>
-        <h1>An AI agent you can <span class="accent">hand work to</span>,<br>running only on your own server</h1>
+        <h1>An AI agent you can <span class="accent">hand work to</span>,<br>running on your own PC or server</h1>
         <p class="lead">
           Just talk to it in the browser chat, and the AI plans and carries out tasks such as reading and creating
           Excel, Word, PowerPoint and PDF files, checking images, and processing many files in a folder at once.
@@ -60,27 +59,26 @@
 
   <section id="poc">
     <div class="wrap">
-      <h2>A PoC before adopting a full AI platform</h2>
+      <h2>Try it out on your own first</h2>
       <p class="section-lead">
-        Try out how an AI agent works for your company and what it brings, on your own work, without sending internal data outside.
-        If you are considering handing tasks to AI, such as Copilot Cowork in Microsoft 365 Copilot or Claude Cowork,
-        you can try that idea out on your own work first.
+        Find out for yourself how far an AI agent can take over your work, without sending your files or conversations outside.
+        It is also a good fit if you want to try handing tasks to AI.
       </p>
       <div class="grid grid-2">
         <div class="card">
           <div class="icon">🧪</div>
-          <h3>Skill development for your own work</h3>
-          <p>Staff turn their usual procedure into a draft skill just by talking it through in the chat. A developer then uses the "Skill Lab" to build evaluation cases, let the AI fix its problems, and publish it as an official skill for the department once it passes repeated evaluations.</p>
+          <h3>Skills tailored to your work</h3>
+          <p>Just talk through your usual procedure in the chat to create a draft skill (a written work procedure). In the "Skill Lab", evaluation cases are used to let the AI fix its own problems, and a skill that passes repeated evaluations can be published as an official skill.</p>
         </div>
         <div class="card">
           <div class="icon">📊</div>
           <h3>Admin dashboard</h3>
-          <p>Change AI endpoints and settings, start and stop instances per department, and check status, conversations and logs in the browser. Describe a problem in "Ask AI" and it tells you which setting to change.</p>
+          <p>Change AI endpoints and settings, start and stop instances for each purpose, and check status, conversations and logs in the browser. Describe a problem in "Ask AI" and it tells you which setting to change.</p>
         </div>
         <div class="card">
           <div class="icon">💴</div>
           <h3>Estimating AI usage costs</h3>
-          <p>Token usage is totaled by month, department and user. Enter your AWS pricing (hourly GPU instances or per-token pricing such as Bedrock) to estimate the cost of a full rollout.</p>
+          <p>Token usage is totaled by month, instance and user. Enter your AWS pricing (hourly GPU instances or per-token pricing such as Bedrock) to estimate the cost of full-scale AI use.</p>
         </div>
         <div class="card">
           <div class="icon">📐</div>
@@ -167,10 +165,10 @@
           <h3>For administrators: settings dashboard</h3>
           <ul>
             <li>Change AI endpoints, settings and sign-in users in the browser</li>
-            <li>Start, stop and restart multiple instances per department or role</li>
+            <li>Start, stop and restart multiple instances for different purposes</li>
             <li>Usage and cost estimates; status, conversations and logs</li>
             <li>Skill Lab: evaluate draft skills, let the AI fix them, and promote them</li>
-            <li>Manage memory and knowledge (semantic search of internal documents)</li>
+            <li>Manage memory and knowledge (semantic search of documents)</li>
           </ul>
         </div>
         <figure class="shot">
@@ -197,7 +195,7 @@
             <tr><td>3D CAD</td><td>Show STEP, IGES, BREP, DXF, STL or shapes the AI made with CadQuery in 3D, and click to tell the AI which part you mean</td></tr>
             <tr><td>Many files</td><td>Apply the same processing to many files in a folder, split among several AIs in parallel</td></tr>
             <tr><td>Memory</td><td>Remember what you asked it to remember and use it in other conversations (persistent memory)</td></tr>
-            <tr><td>Internal document search</td><td>Find relevant parts of rules and manuals the administrator ingested, and answer with sources (vector DB)</td></tr>
+            <tr><td>Document search</td><td>Find relevant parts of rules and manuals the administrator ingested, and answer with sources (vector DB)</td></tr>
             <tr><td>Web search</td><td>Only when a Tavily API key is set (no external communication by default)</td></tr>
             <tr><td>Your own skills</td><td>Create your own procedures (draft skills) by consulting with the AI in chat</td></tr>
           </tbody>

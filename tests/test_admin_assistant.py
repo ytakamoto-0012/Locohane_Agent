@@ -69,7 +69,7 @@ def _ids(keys: list[KeyInfo]) -> list[str]:
 
 _README = """# 詳細
 
-## ベクターDB（社内文書の意味検索）
+## ベクターDB（文書の意味検索）
 
 社内文書を検索させるには [vector_db] enabled を true にする。
 
@@ -112,7 +112,7 @@ def test_choose_context_ranks_by_question(tmp_path):
 
 def test_choose_context_returns_related_docs(tmp_path):
     _, docs, _ = _choose(tmp_path, "社内文書を検索させたい")
-    assert docs[0].title == "ベクターDB（社内文書の意味検索）"
+    assert docs[0].title == "ベクターDB（文書の意味検索）"
 
 
 def test_choose_context_puts_named_keys_first(tmp_path):
@@ -333,7 +333,7 @@ def test_chat_uses_embedding_and_reports_sources(tmp_path):
     done = _events(res)[-1]
     assert done["search"] == "embedding"
     assert asked == [("org_a", "org_a")]
-    assert {"source": "README_DETAIL.md", "title": "ベクターDB（社内文書の意味検索）"} in done["sources"]
+    assert {"source": "README_DETAIL.md", "title": "ベクターDB（文書の意味検索）"} in done["sources"]
     system = model.calls[0][0].content
     assert "### [vector_db] enabled" in system
     assert "社内文書を検索させるには" in system

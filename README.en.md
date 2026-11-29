@@ -4,32 +4,31 @@
 
 ![Locohane](public/settings/icon.png)
 
-Locohane Agent is an **AI agent that runs entirely on your company server or your own PC**.
+Locohane Agent is an **AI agent that runs on your own PC or server**.
 Just talk to it in the browser chat, and the AI plans and carries out tasks such as reading and creating
 Excel, Word, PowerPoint and PDF files, checking images, and processing many files in a folder at once.
-Companies can also use it as a PoC (proof of concept) before adopting a full AI platform, to try out how
-an AI agent works for them and what it brings, without sending internal data outside. If you are considering
-a way of working where you hand tasks to AI, such as Copilot Cowork in Microsoft 365 Copilot or Claude Cowork,
-you can also try that idea out on your own work with it first. It has these features that help with a PoC:
+Your files and conversations stay in your own environment, so it is handy for personal work as well as for
+trying things out together with a small team. It is also a good way to find out for yourself
+how far you can hand work over to AI. Its main features are:
 
-- **Skill development for your own work**: staff turn their usual procedure into a draft skill (a written work procedure)
-  just by talking it through in the chat. A developer then uses the admin tool's "Skill Lab" to build evaluation cases for it,
-  let the AI fix its problems, and publish it as an official skill for that department once it passes repeated evaluations.
-  This lets the PoC find out which tasks the AI can take over by building skills for real work in your company. The skills follow
-  the [Agent Skills standard](https://agentskills.io/specification), so you can take them to the AI platform you adopt later
+- **Skills tailored to your work**: just talk through your usual procedure in the chat, and a draft skill (a written work procedure)
+  is created. In the admin tool's "Skill Lab", evaluation cases are used to let the AI fix its own problems, and a skill that passes
+  repeated evaluations can be published as an official skill.
+  You can find out which tasks the AI can take over by building skills for real work. The skills follow
+  the [Agent Skills standard](https://agentskills.io/specification), so you can take them to other compatible tools
   ([Create your own skills](#create-your-own-skills)).
-- **Admin dashboard**: change the AI endpoints and settings, start and stop instances for each department, and check the running
-  status, conversations and logs in the browser, so administrators can follow how the trial is going
+- **Admin dashboard**: change the AI endpoints and settings, start and stop instances for each purpose, and check the running
+  status, conversations and logs in the browser
   ([For administrators: settings dashboard](#for-administrators-settings-dashboard)).
   Describe a problem in the dashboard's "Ask AI" (e.g. "it is slow when two people use it at once") and the AI tells you which
-  screen and setting to change, so you can start a trial without staff who know how to run an AI platform (the AI only reads
+  screen and setting to change, so you can revise the settings without deep AI platform knowledge (the AI only reads
   the settings; administrators make the changes).
-- **Estimating AI usage costs**: token usage is totaled by month, by instance (department) and by user and shown in charts and
+- **Estimating AI usage costs**: token usage is totaled by month, by instance and by user and shown in charts and
   tables. Enter your AWS pricing (monthly bill, hourly GPU instances, or per-token pricing such as Bedrock) to see an estimated
-  cost (also in yen). Use it to estimate the cost of a full rollout.
+  cost (also in yen). It is also useful for estimating the cost of full-scale AI use.
 - **CAD features for design work**: show CAD data such as STEP, IGES, DXF and STL in a 3D viewer in the chat, and click faces or
   parts to point at them when asking the AI. It also handles numeric checks of holes and volumes, differences from the previous
-  version, and STEP PMI (dimensions and tolerances) and attributes, so design departments can try it out
+  version, and STEP PMI (dimensions and tolerances) and attributes, so design work can try it out
   ([Get the results](#get-the-results)).
 
 - **Fully offline**: The AI model also runs on your own server, so conversations and files are never sent outside.
@@ -59,7 +58,7 @@ So rather than raw AI capability, it puts "**getting the same result every time 
   prepared skills and Python code with safety guards.
 - The AI never rewrites its own skills during a conversation with a user. Skills that users create are "draft skills"
   that only they can use. Only after a developer lets the AI fix them in the admin tool's "Skill Lab", they pass repeated
-  evaluations and are approved, are they published as official skills of that instance (per department or role).
+  evaluations and are approved, are they published as official skills of that instance (per purpose).
 
 ---
 
@@ -75,7 +74,7 @@ So rather than raw AI capability, it puts "**getting the same result every time 
 | 3D CAD | Rotate CAD files (STEP, IGES, BREP, DXF, STL including colored STL) or shapes the AI made with CadQuery in a 3D viewer in the chat, and click faces, edges, vertices or parts to tell the AI which ones you mean ("make a hole in this face", etc.) |
 | Many files | Apply the same processing to many files in a folder, split among several AIs in parallel |
 | Memory | Remember what you asked it to remember and use it in other conversations (persistent memory) |
-| Internal document search | Find the relevant parts of rules, manuals, etc. that the administrator ingested, and answer with sources (vector DB, when enabled by the administrator) |
+| Document search | Find the relevant parts of rules, manuals, etc. that the administrator ingested, and answer with sources (vector DB, when enabled by the administrator) |
 | Web search | Only when a Tavily API key is set (no external communication by default) |
 | Your own skills | Create your own procedures (draft skills) by consulting with the AI in chat |
 
@@ -281,7 +280,7 @@ The admin tool started by `admin.bat` lets you do the following in the browser.
 - Add and change sign-in users
 - Change the screen header, welcome message and icon
 - Set the AI's name, gender and personality (speaking style) per instance (the instance's "Display settings" tab; the name is also shown in the chat screen and can be inserted into the welcome message; takes effect after a restart)
-- Start, stop and restart Locohane-Agent as **multiple instances** (different models, different departments, etc.) at the same time
+- Start, stop and restart Locohane-Agent as **multiple instances** (different models, different purposes, etc.) at the same time
 - Check the running status, conversations and logs, and the change history of settings
 - **Usage & cost**: total token usage by month, instance and user, and estimate the cost from the AWS pricing you enter
   (see [README_DETAIL.en.md "Usage & cost"](README_DETAIL.en.md#usage--cost-monthly-token-usage-and-aws-charges))
@@ -289,17 +288,17 @@ The admin tool started by `admin.bat` lets you do the following in the browser.
   (the AI only reads settings; you make the changes. Setting keys in the answer open the settings screen with one click)
 - **Skill Lab**: build user draft skills or new skills and sub-agents together with evaluation cases,
   let the AI fix their own problems until they are ready for production, and promote the approved ones to that instance
-  (research themes are separate for each instance and do not mix with other departments' or roles' instances)
+  (research themes are separate for each instance and do not mix with instances for other purposes)
 - **Memory**: check, fix, delete or translate with AI (into the dashboard's display language) the persistent memory the AI saved (such as what you asked it to
   remember), per user (memory is per user; only "shared" ones such as tips for tasks are also used in other users'
   searches. Personal or confidential matters are never used for anyone but the owner). You can also have the AI draft a
   draft skill from selected memories (the user it is created for defaults to anonymous and can be chosen from a list).
   The list can be sorted by its column headers, shows the start of each content, and is paged when there are many
   memories. Editing opens in a pop-up
-- **Knowledge**: register folders of internal documents as collections and ingest them so the AI can search them
+- **Knowledge**: register folders of your documents as collections and ingest them so the AI can search them
   (when documents are added or updated, only the differences are re-ingested. Ingested collections can also be copied to another instance
   without re-ingesting, or referenced from another instance without copying. For settings, see
-  [README_DETAIL.en.md "Vector DB (semantic search of internal documents)"](README_DETAIL.en.md#vector-db-semantic-search-of-internal-documents))
+  [README_DETAIL.en.md "Vector DB (semantic search of documents)"](README_DETAIL.en.md#vector-db-semantic-search-of-documents))
 
 The admin tool also works in smartphone browsers (tabs scroll horizontally and the settings screen uses one column).
 
@@ -319,8 +318,8 @@ Sign-in, conversation logs, data locations and deletion, adding skills, etc. are
 - By default it makes no external communication at all. The only destination is the inference server you prepared.
   Only if you set an API key for the web search skill or configure external tool integration (MCP servers) yourself
   may those communicate externally.
-- If you enable internal document search (vector DB), the contents of ingested documents are sent to the embedding
-  inference server specified by the administrator and (when using Qdrant) the Qdrant server. Specify servers inside your company for both.
+- If you enable document search (vector DB), the contents of ingested documents are sent to the embedding
+  inference server you specify and (when using Qdrant) the Qdrant server. Specify servers you run yourself for both.
   If no embedding server is specified, embeddings are computed by the app's built-in embeddings (CPU) and sent nowhere.
 
 For details, see [README_DETAIL.en.md "About external communication (complete offline guarantee)"](README_DETAIL.en.md#about-external-communication-complete-offline-guarantee).

@@ -285,7 +285,7 @@ Tool descriptions and return values are written in English (the LLM relays them 
 | `AskUserQuestion` / `ask_user_choice` | Asks the user for additional information needed to continue the conversation (`AskUserQuestion` is free text: a single input when `labels` is omitted, several items presented together when given. `ask_user_choice` is multiple choice, and "✏️ Other (free input)" and "❌ Cancel" are always added automatically to the displayed choices) |
 | `create_memory` / `update_memory` / `delete_memory` / `read_memory` / `search_memory` / `list_memories` | Save, update, delete, read in full, search and list persistent memory across threads (`src/memory.py`). The main agent has all 6 tools. `dispatch_agent` sub-agents get narrowed sets per kind: `explore` and `worker` have all 6 plus `save_glossary_term` (memory is the only thing `explore` can write, so that it records what it found on the spot instead of handing it to `worker`), and `verifier` has only the reading tools (see `tools:` of `agents/*.md`). Glossary entries cannot be saved with `create_memory`/`update_memory` |
 | `save_glossary_term` | Registers one term in the glossary as one file (`src/glossary.py`). The meaning (a text that only points to a file is rejected) and the sources are required. The name is made from the term. A saved entry with the same term or alias is updated instead (merging duplicates), and related terms are written into both entries. After saving it returns a few passages of the knowledge that mention the term (see "Glossary" under "Persistent memory") |
-| `list_document_collections` / `search_documents` / `search_document_paths` | The collection list and semantic search of internal documents ingested into the vector DB (`src/vector_db/`) (read-only; `search_document_paths` searches by file and folder names). Search results carry the source path (`@N`), page, etc., and the whole is truncated to `[vector_db] max_result_chars`. While `[vector_db] enabled = false`, they return that it is disabled (see "Vector DB (semantic search of internal documents)") |
+| `list_document_collections` / `search_documents` / `search_document_paths` | The collection list and semantic search of internal documents ingested into the vector DB (`src/vector_db/`) (read-only; `search_document_paths` searches by file and folder names). Search results carry the source path (`@N`), page, etc., and the whole is truncated to `[vector_db] max_result_chars`. While `[vector_db] enabled = false`, they return that it is disabled (see "Vector DB (semantic search of documents)") |
 | `help` | Returns the user-facing help text (`system_prompt/help.md`) as is |
 
 `run_script` (including `run_script_background`) and `execute_python_code` (including `execute_python_code_background`)
@@ -444,7 +444,7 @@ Locohane/
 │   ├── memory.py            # reading and writing persistent memory, rebuilding the index
 │   ├── memory_recall.py     # automatic memory search at the start of a conversation
 │   ├── memory_review.py     # review of what to remember at the end of a task (recorder)
-│   ├── vector_db/            # vector DB (semantic search of internal documents; the "Vector DB (semantic search of internal documents)" section)
+│   ├── vector_db/            # vector DB (semantic search of internal documents; the "Vector DB (semantic search of documents)" section)
 │   │   ├── extract.py / chunking.py # extracting text from documents, splitting into chunks
 │   │   ├── render.py         # rendering pages and image files as images for image_input (Office goes through PDF via COM)
 │   │   ├── embeddings.py     # computing embeddings with /v1/embeddings
@@ -1365,7 +1365,7 @@ The persistent memory above is for long-term memory across threads, but separate
 
 ---
 
-## Vector DB (semantic search of internal documents)
+## Vector DB (semantic search of documents)
 
 A feature (RAG) that ingests internal documents such as regulations, procedures and specifications per instance, so the LLM can search for passages close in meaning and use them in answers.
 Disabled by default (`[vector_db] enabled = false`). The logic is centralized in `src/vector_db/`, and for the LLM,
@@ -1649,7 +1649,7 @@ Image files (`.png`, `.jpg`/`.jpeg`, `.gif`, `.bmp`, `.webp`, `.tif`/`.tiff`, `.
   The source is only the original file and page position; to check the content of figures and tables, render that page as an image
   with a render skill (`pdf-tools`, `docx-render`, etc.) and look at it with `analyze_image` (for image files, pass the source `@N` as is to `analyze_image`).
 - **Merging in search**: page images at or above `image_min_score` are merged by rank with the results of text embeddings and keywords
-  (see "Search" in "Vector DB (semantic search of internal documents)"). If the same page matches in both text and image, they are merged into one and summed.
+  (see "Search" in "Vector DB (semantic search of documents)"). If the same page matches in both text and image, they are merged into one and summed.
 - **Embedding model**: start a multimodal embedding model that supports image input (e.g. Qwen3-VL-Embedding) on llama-server with
   `--mmproj`. Images are sent one at a time, regardless of `embedding_batch_size`, in the image input format of llama-server's `/v1/embeddings`
   (`{"input": [{"content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,..."}}]}]}`) (without `document_prefix`).
@@ -2620,7 +2620,7 @@ The comments in config.ini are written in Japanese (authoritative). The settings
 | `[path_memory]` | `cleanup_interval_hours` | Interval (hours) of the path memory automatic deletion check | `PATH_MEMORY_CLEANUP_INTERVAL_HOURS` |
 | `[path_memory]` | `max_entries` | Maximum number of path memory registrations per conversation | `PATH_MEMORY_MAX_ENTRIES` |
 | `[path_memory]` | `search_min_score` | Lower limit of the similarity (0.0-1.0) shown in path memory similarity search results (`search_path_memory`, candidates presented on "not found" errors) (default 0.3) | `PATH_MEMORY_SEARCH_MIN_SCORE` |
-| `[vector_db]` | `enabled` | Enables/disables the vector DB (semantic search of internal documents) (default false). While false, `search_documents`/`list_document_collections` return that it is disabled, and ingestion from the dashboard cannot be done either (see "Vector DB (semantic search of internal documents)") | `VECTOR_DB_ENABLED` |
+| `[vector_db]` | `enabled` | Enables/disables the vector DB (semantic search of internal documents) (default false). While false, `search_documents`/`list_document_collections` return that it is disabled, and ingestion from the dashboard cannot be done either (see "Vector DB (semantic search of documents)") | `VECTOR_DB_ENABLED` |
 | `[vector_db]` | `backend` | Where vectors are stored (`sqlite_vec` default / `qdrant`) | `VECTOR_DB_BACKEND` |
 | `[vector_db]` | `distance` | Distance function of collections (`Cosine` default / `Euclid` / `Manhattan` / `Dot`; `Dot` only with `backend = qdrant`). **Existing collections need a rebuild after changing it**. The similarity of `Euclid`/`Manhattan` is converted to `1 / (1 + distance)` | `VECTOR_DB_DISTANCE` |
 | `[vector_db]` | `dir` | Where `catalog.sqlite` (collection definitions, records of ingested files), `vectors.sqlite` with `sqlite_vec`, and the keyword index `keywords/` (one `.sqlite` per collection) are saved (default `${common_data_dir}/vector_db`) | `VECTOR_DB_DIR` |

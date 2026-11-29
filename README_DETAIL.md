@@ -288,7 +288,7 @@ LLM は `read_skill`/`read_skill_file`/`run_script` という**ビルトイン�
 | `show_cad_viewer` | チャット内の 3D ビューアで形（CAD ファイル・CadQuery コード）を回転・拡大して見せ、利用者がクリックで選んで確定した面・エッジ・頂点・部品の幾何情報（種類・面積・法線・半径・CadQuery セレクタ等）を返す。CadQuery コードを渡す場合は `execute_python_code` と同じく計画の承認が要る（後述「3D ビューア（CAD）」参照） |
 | `create_memory` / `update_memory` / `delete_memory` / `read_memory` / `search_memory` / `list_memories` | スレッドをまたぐ永続メモリー（`src/memory.py`）の保存・更新・削除・全文読込・検索・一覧。主エージェントは全6ツールを持つ。`dispatch_agent` のサブエージェントには種別ごとに絞って委譲し、`explore`・`worker` は全6ツールと `save_glossary_term` を持ち（`explore` が書き込めるのはメモリーだけ。調べた結果を `worker` へ渡し直さずにその場で記録するため）、`verifier` は読み込み系だけを持つ（`agents/*.md` の `tools:` 参照）。用語集（`glossary`）は `create_memory`/`update_memory` では保存できない |
 | `save_glossary_term` | 用語集へ1語1ファイルで登録する（`src/glossary.py`）。意味（ファイルを指すだけの書き方は拒否）と出典は必須。名前は用語から自動で作る。同じ用語・別名の登録があればそれへまとめ、関連用語は互いの本文に載せる。保存後、ナレッジでその用語が出てくる箇所を数件返す（「永続メモリー」の「用語集」参照） |
-| `list_document_collections` / `search_documents` / `search_document_paths` | ベクターDB（`src/vector_db/`）に取り込んだ社内文書のコレクション一覧と意味検索（読み取り専用。`search_document_paths` はファイル名・フォルダ名で探す）。検索結果には出典のパス（`@N`）・ページ等を添え、全体を `[vector_db] max_result_chars` で切り詰める。`[vector_db] enabled = false` の間は「無効です」を返す（「ベクターDB（社内文書の意味検索）」参照） |
+| `list_document_collections` / `search_documents` / `search_document_paths` | ベクターDB（`src/vector_db/`）に取り込んだ社内文書のコレクション一覧と意味検索（読み取り専用。`search_document_paths` はファイル名・フォルダ名で探す）。検索結果には出典のパス（`@N`）・ページ等を添え、全体を `[vector_db] max_result_chars` で切り詰める。`[vector_db] enabled = false` の間は「無効です」を返す（「ベクターDB（文書の意味検索）」参照） |
 | `help` | ユーザー向けヘルプ本文（`system_prompt/help.md`）をそのまま返す |
 
 `run_script`（`run_script_background` 含む）と `execute_python_code`（`execute_python_code_background`
@@ -448,7 +448,7 @@ Locohane/
 │   ├── memory.py            # 永続メモリーの読み書き・索引再構築
 │   ├── memory_recall.py     # 会話の始めの自動メモリー検索
 │   ├── memory_review.py     # タスクの終わりの記録の見直し（記録係）
-│   ├── vector_db/            # ベクターDB（社内文書の意味検索。「ベクターDB（社内文書の意味検索）」節）
+│   ├── vector_db/            # ベクターDB（文書の意味検索。「ベクターDB（文書の意味検索）」節）
 │   │   ├── extract.py / chunking.py # 文書からのテキスト抽出・チャンク分割
 │   │   ├── render.py         # image_input 時のページ・画像ファイルの画像化（Office は COM で PDF 経由）
 │   │   ├── embeddings.py     # /v1/embeddings による埋め込み計算
@@ -1393,7 +1393,7 @@ YAML frontmatter 付き Markdown ファイルとして保存する。ロジッ�
 
 ---
 
-## ベクターDB（社内文書の意味検索）
+## ベクターDB（文書の意味検索）
 
 規程・手順書・仕様書等の社内文書をインスタンス単位で取り込み、LLM が意味の近い箇所を検索して回答に使えるようにする機能
 （RAG）。既定では無効（`[vector_db] enabled = false`）。ロジックは `src/vector_db/` に集約し、LLM 向けには
@@ -1686,7 +1686,7 @@ Office ファイルは本文・図形の文字・グラフのタイトル・コ�
   出典は元のファイルとページ位置だけで、図表の中身を確かめるときは render 系スキル（`pdf-tools`・`docx-render` 等）で
   そのページを画像にしてから `analyze_image` で見る（画像ファイルは出典の `@N` をそのまま `analyze_image` に渡す）。
 - **検索の統合**: ページ画像は `image_min_score` 以上のものを、本文の埋め込み・キーワードの結果と順位で統合する
-  （「ベクターDB（社内文書の意味検索）」の「検索」参照）。同じページが本文と画像の両方で一致すれば1件にまとめて合算する。
+  （「ベクターDB（文書の意味検索）」の「検索」参照）。同じページが本文と画像の両方で一致すれば1件にまとめて合算する。
 - **埋め込みモデル**: 画像入力に対応したマルチモーダルの埋め込みモデル（例: Qwen3-VL-Embedding）を、llama-server に
   `--mmproj` を付けて起動する。画像は llama-server の `/v1/embeddings` の画像入力形式
   （`{"input": [{"content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,..."}}]}]}`）で、
@@ -2652,7 +2652,7 @@ Claude Code から `/tune-prompt system_prompt` のように実行する。
 | `[path_memory]` | `cleanup_interval_hours` | パスメモリーの自動削除チェック間隔（時間） | `PATH_MEMORY_CLEANUP_INTERVAL_HOURS` |
 | `[path_memory]` | `max_entries` | 1会話あたりのパスメモリー登録上限件数 | `PATH_MEMORY_MAX_ENTRIES` |
 | `[path_memory]` | `search_min_score` | パスメモリー類似検索（`search_path_memory`・「見つかりません」エラー時の候補提示）で結果に出す類似度（0.0〜1.0）の下限（既定0.3） | `PATH_MEMORY_SEARCH_MIN_SCORE` |
-| `[vector_db]` | `enabled` | ベクターDB（社内文書の意味検索）の有効/無効（既定 false）。false の間は `search_documents`/`list_document_collections` が「無効です」を返し、ダッシュボードからの取り込みもできない（「ベクターDB（社内文書の意味検索）」参照） | `VECTOR_DB_ENABLED` |
+| `[vector_db]` | `enabled` | ベクターDB（文書の意味検索）の有効/無効（既定 false）。false の間は `search_documents`/`list_document_collections` が「無効です」を返し、ダッシュボードからの取り込みもできない（「ベクターDB（文書の意味検索）」参照） | `VECTOR_DB_ENABLED` |
 | `[vector_db]` | `backend` | ベクターの保存先（`sqlite_vec` 既定 / `qdrant`） | `VECTOR_DB_BACKEND` |
 | `[vector_db]` | `distance` | コレクションの距離関数（`Cosine` 既定 / `Euclid` / `Manhattan` / `Dot`。`Dot` は `backend = qdrant` のみ）。**変えた後は既存のコレクションの再構築が必要**。`Euclid`・`Manhattan` の類似度は `1 / (1 + 距離)` に換算 | `VECTOR_DB_DISTANCE` |
 | `[vector_db]` | `dir` | `catalog.sqlite`（コレクション定義・取り込み済みファイルの記録）と、`sqlite_vec` 時の `vectors.sqlite`、キーワード索引 `keywords/`（コレクションごとの `.sqlite`）の保存先（既定 `${common_data_dir}/vector_db`） | `VECTOR_DB_DIR` |
