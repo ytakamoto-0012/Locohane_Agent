@@ -12,6 +12,8 @@
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-11-30
+
 ### 追加
 
 - 3D ビューアに「AI」を追加しました。右のパネルに会話の窓と指示の入力欄が最初から開いており（開いた当初は目に留まるよう光らせ、触れると消えます。ツールバーの「AI」で閉じる・開く）、「φ5 の穴をすべて赤くして上から見せて」の
@@ -2000,7 +2002,8 @@ v0.1.1 の `config.ini`・データをそのまま使う場合は、以下を確
 
 - 最初の公開版です。
 
-[Unreleased]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.9.1...HEAD
+[Unreleased]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.8.1...v0.9.0
 [0.8.1]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.8.0...v0.8.1
