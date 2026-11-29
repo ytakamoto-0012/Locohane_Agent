@@ -12,6 +12,8 @@
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-11-29
+
 ### 追加
 
 - 3D ビューアに、自動車の外板（ドア・フード等）の外観検査で使う「3点ゲージ」と「砥石」（仮想ストーニング）の解析を追加しました。
@@ -179,6 +181,14 @@
 - 以前の環境変数 `SHOW_CAD_VIEWER_TIMEOUT_SECONDS`（3D ビューアの待ち時間）が、同梱の config.ini にある `[cad_viewer] timeout_seconds`
   に負けて効かなくなっていた問題を直しました（`CAD_VIEWER_TIMEOUT_SECONDS` が無ければ使います）。
 - ウェルカムメッセージで、スキルの一覧や AI の性格の文に `{ai_name}` などの文字があると、それまで置き換わってしまう問題を直しました。
+
+### 移行時の注意
+
+- `show_cad_viewer` の引数 `reference`（1 つ）は `compare_models`（最大 3 つ）に置き換わりました。`file_path` のモデルが ① 基準モデル、
+  `compare_models` が ②③④ 比較モデルになり、偏差の向きが逆になります。前の版で自動保存したビューア用データの偏差（`reference`・`deviation`）は
+  使われないので、必要なら開き直して作り直してください。
+- インスタンスの設定で `[user_response_timeouts] show_cad_viewer_seconds` を変えていた場合は、`[cad_viewer] timeout_seconds` に移してください
+  （`[cad_viewer] timeout_seconds` があればそちらが優先されます）。
 
 ## [0.8.1] - 2026-11-25
 
@@ -1967,7 +1977,8 @@ v0.1.1 の `config.ini`・データをそのまま使う場合は、以下を確
 
 - 最初の公開版です。
 
-[Unreleased]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.8.1...v0.9.0
 [0.8.1]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.7.13...v0.8.0
 [0.7.13]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.7.12...v0.7.13
