@@ -21,6 +21,7 @@
     <nav class="nav">
       <a href="#features">Features</a>
       <a href="#screens">Screens</a>
+      <a href="#cad">3D CAD</a>
       <a href="#capabilities">Capabilities</a>
       <a href="#start">Get started</a>
       <a href="https://github.com/ytakamoto-0012/Locohane_Agent">GitHub</a>
@@ -175,6 +176,104 @@
           <img src="../assets/dashboard.png" alt="Settings dashboard" loading="lazy">
           <figcaption>Settings dashboard (admin tool)</figcaption>
         </figure>
+      </div>
+    </div>
+  </section>
+
+  <section id="cad">
+    <div class="wrap">
+      <h2>What the 3D CAD viewer can do <span class="tag">Experimental</span></h2>
+      <p class="section-lead">Open STEP, IGES, BREP, DXF and STL CAD data in the chat, without any dedicated CAD software. Look at the shape, point at it, and have the AI change it, all on one screen. (The viewer's on-screen labels are in Japanese.)</p>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Format</th><th>Extensions</th><th>What is loaded</th></tr></thead>
+          <tbody>
+            <tr><td>STEP</td><td>.step .stp</td><td>Faces, edges, vertices and parts. Dimensions, geometric tolerances and datums (PMI) are shown too</td></tr>
+            <tr><td>IGES</td><td>.iges .igs</td><td>Faces, edges, vertices and parts</td></tr>
+            <tr><td>BREP</td><td>.brep .brp .bin</td><td>Faces, edges and vertices</td></tr>
+            <tr><td>DXF (2D)</td><td>.dxf</td><td>Closed outlines become faces, open lines become curves, points stay points, and layers become parts</td></tr>
+            <tr><td>STL</td><td>.stl</td><td>Faces (colored STL is supported too)</td></tr>
+            <tr><td>Shapes made by the AI</td><td>CadQuery code</td><td>Shapes the AI made, shown in 3D as they are</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="feature-row">
+        <div class="text">
+          <h3>Select holes and outer edges in one go</h3>
+          <ul>
+            <li>Holes in open surfaces and STL faces are found automatically. Hover over a hole and all holes facing the same way light up together</li>
+            <li>Use "Size ±" to set the tolerance on hole size and narrow down which holes you select</li>
+            <li>The outer-edge mode shows and selects the outer edge of each group of faces</li>
+            <li>"Sew" joins faces that have small gaps between them, and regroups the holes and outer edges</li>
+            <li>Holes (including bosses) are recognized even on closed shapes</li>
+          </ul>
+        </div>
+        <figure class="shot">
+          <img src="../assets/3dview-Hole_Group_detection.png" alt="3D viewer with seven holes facing the same way selected together" loading="lazy">
+          <figcaption>Seven holes facing the same way, selected together</figcaption>
+        </figure>
+      </div>
+
+      <div class="feature-row reverse">
+        <div class="text">
+          <h3>Align models and compare them</h3>
+          <ul>
+            <li>Load a reference model (①) and up to three models to compare (②–④). Overlay them, or show them side by side, stacked, or in four panels</li>
+            <li>"Best fit" aligns the compared models to the reference automatically</li>
+            <li>Align using a selected face, or using datums A, B and C</li>
+            <li>Switch colors, show and hide each model from the sidebar</li>
+          </ul>
+        </div>
+        <figure class="shot">
+          <img src="../assets/3dview-Locating.png" alt="3D viewer aligning four models by datums" loading="lazy">
+          <figcaption>Four models aligned by datums A, B and C</figcaption>
+        </figure>
+      </div>
+
+      <div class="feature-row">
+        <div class="text">
+          <h3>Inspect surface deviation with deviation maps and the 3-point gauge</h3>
+          <ul>
+            <li><strong>Deviation</strong>: within tolerance is green, parts sticking out are yellow to red, and parts sunk in are light blue to blue</li>
+            <li><strong>3-point gauge</strong>: a gauge with a set pitch is laid on the surface and its reading is shown in color. You can change the pitch and direction</li>
+            <li><strong>Curvature</strong>: mean and Gaussian curvature and similar values in a rainbow color map</li>
+            <li><strong>Stone</strong>: shows, in color, the dip that a flat stone would not reach</li>
+          </ul>
+        </div>
+        <figure class="shot">
+          <img src="../assets/3dview-Zebra_analysis.png" alt="3D viewer showing the deviation of a defect shape from a 3-point gauge in color" loading="lazy">
+          <figcaption>3-point gauge readings in color (green = inside the threshold, yellow to red = bulge, light blue to blue = dip)</figcaption>
+        </figure>
+      </div>
+
+      <div class="feature-row reverse">
+        <div class="text">
+          <h3>See surface distortion with zebra stripes</h3>
+          <ul>
+            <li>Reflections of virtual lights are drawn as black and white stripes, so you can check bumps and distortion by eye</li>
+            <li>Choose the light setup: dome, cylinder or plane, and switch between horizontal and vertical</li>
+            <li>Adjust the stripe width and blur</li>
+          </ul>
+        </div>
+        <figure class="shot">
+          <img src="../assets/3dview-3D-Zebra.png" alt="3D viewer comparing a reference shape and a defect shape with zebra stripes" loading="lazy">
+          <figcaption>Zebra stripes (dome light) comparing a reference shape and a defect shape side by side</figcaption>
+        </figure>
+      </div>
+
+      <div class="feature-row">
+        <div class="text">
+          <h3>Point at what you mean, and take the results with you</h3>
+          <ul>
+            <li>Click a face, edge, vertex or part to see its type, area, normal, radius and more</li>
+            <li>Write what you want in the instruction box and press "Confirm" to send the selection to the AI (for example, "Drill a φ5 hole in the selected face")</li>
+            <li>Save the result, with colors changed and parts hidden, as STEP, DXF or colored STL</li>
+            <li>Measure radius, diameter and distance between two points on screen</li>
+            <li>On a phone, the viewer opens full screen</li>
+          </ul>
+        </div>
       </div>
     </div>
   </section>

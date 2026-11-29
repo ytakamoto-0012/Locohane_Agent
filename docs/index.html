@@ -21,6 +21,7 @@
     <nav class="nav">
       <a href="#features">特長</a>
       <a href="#screens">画面</a>
+      <a href="#cad">3D CAD</a>
       <a href="#capabilities">できること</a>
       <a href="#start">はじめかた</a>
       <a href="https://github.com/ytakamoto-0012/Locohane_Agent">GitHub</a>
@@ -175,6 +176,104 @@
           <img src="assets/dashboard.png" alt="設定ダッシュボード" loading="lazy">
           <figcaption>設定ダッシュボード（管理ツール）</figcaption>
         </figure>
+      </div>
+    </div>
+  </section>
+
+  <section id="cad">
+    <div class="wrap">
+      <h2>3D CAD ビューアでできること <span class="tag">機能検証中</span></h2>
+      <p class="section-lead">STEP・IGES・BREP・DXF・STL の CAD データを、専用の CAD ソフトなしでチャットの中で開けます。形を見て、指さして、AI に直してもらうところまでを一画面で行えます。</p>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>形式</th><th>拡張子</th><th>取り込めるもの</th></tr></thead>
+          <tbody>
+            <tr><td>STEP</td><td>.step .stp</td><td>面・エッジ・頂点・部品。寸法・幾何公差・データム（PMI）も表示</td></tr>
+            <tr><td>IGES</td><td>.iges .igs</td><td>面・エッジ・頂点・部品</td></tr>
+            <tr><td>BREP</td><td>.brep .brp .bin</td><td>面・エッジ・頂点</td></tr>
+            <tr><td>DXF（2D）</td><td>.dxf</td><td>閉じた輪郭は面、開いた線は曲線、点、レイヤーは部品</td></tr>
+            <tr><td>STL</td><td>.stl</td><td>面（色付き STL にも対応）</td></tr>
+            <tr><td>AI が作った形</td><td>CadQuery のコード</td><td>AI が作った形をそのまま 3D 表示</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="feature-row">
+        <div class="text">
+          <h3>穴や外周をまとめて選ぶ</h3>
+          <ul>
+            <li>開いた面や STL の面の中にある穴を自動で見つけ、穴にマウスを乗せると、同じ向きの穴がまとめて光ります</li>
+            <li>「サイズ ±」で穴の大きさの許容差を決めて、選ぶ穴を絞り込めます</li>
+            <li>「外周」のモードで、面のまとまりごとの外周を表示・選択できます</li>
+            <li>「縫合」で、すき間の小さい面どうしをつなぎ、穴・外周をまとめ直せます</li>
+            <li>閉じた形でも、穴（ボスを含む）を認識します</li>
+          </ul>
+        </div>
+        <figure class="shot">
+          <img src="assets/3dview-Hole_Group_detection.png" alt="同じ向きの穴が 7 個まとめて選ばれた 3D ビューア" loading="lazy">
+          <figcaption>同じ向きの穴 7 個を、ひとまとめに選択</figcaption>
+        </figure>
+      </div>
+
+      <div class="feature-row reverse">
+        <div class="text">
+          <h3>位置を合わせて比べる</h3>
+          <ul>
+            <li>基準のモデル（①）と、比較するモデル（②〜④）を最大 4 つまで読み込み、重ねたり、左右・上下・4 分割で並べたりできます</li>
+            <li>「ベストフィット」で比較モデルを基準に自動で合わせます</li>
+            <li>面を選んで合わせたり、データム A・B・C を基準に合わせたりできます</li>
+            <li>モデルごとに色や表示・非表示をサイドバーで切り替えられます</li>
+          </ul>
+        </div>
+        <figure class="shot">
+          <img src="assets/3dview-Locating.png" alt="4 つのモデルをデータムで位置合わせしている 3D ビューア" loading="lazy">
+          <figcaption>4 つのモデルを、データム A・B・C で位置合わせ</figcaption>
+        </figure>
+      </div>
+
+      <div class="feature-row">
+        <div class="text">
+          <h3>偏差や 3 点ゲージで外観を検査する</h3>
+          <ul>
+            <li><strong>偏差</strong>：公差の内側を緑、外へ出た部分を黄〜赤、内へ入った部分を水色〜青で色分けします</li>
+            <li><strong>3 点ゲージ</strong>：ピッチの定規を面に当てて、その値を色で表示します。ピッチや向きを変えられます</li>
+            <li><strong>曲率</strong>：平均曲率・ガウス曲率などを虹色で表示します</li>
+            <li><strong>砥石</strong>：砥石を当てたときに触れない凹みを、色で表示します</li>
+          </ul>
+        </div>
+        <figure class="shot">
+          <img src="assets/3dview-Zebra_analysis.png" alt="3 点ゲージで欠陥形状の偏差を色で表示している 3D ビューア" loading="lazy">
+          <figcaption>3 点ゲージの値を色で表示（緑＝しきい値の内側、黄〜赤＝凸、水色〜青＝凹）</figcaption>
+        </figure>
+      </div>
+
+      <div class="feature-row reverse">
+        <div class="text">
+          <h3>ゼブラで面の歪みを見る</h3>
+          <ul>
+            <li>光の映り込みで白黒の縞を描き、面の凹凸や歪みを目で確かめられます</li>
+            <li>照明は「ドーム」「円筒」「平面」から選べ、水平・垂直も切り替えられます</li>
+            <li>縞の幅やぼかしを調整できます</li>
+          </ul>
+        </div>
+        <figure class="shot">
+          <img src="assets/3dview-3D-Zebra.png" alt="ゼブラの縞で基準形状と欠陥形状を比べている 3D ビューア" loading="lazy">
+          <figcaption>ゼブラ（ドーム照明）で、基準形状と欠陥形状を並べて比較</figcaption>
+        </figure>
+      </div>
+
+      <div class="feature-row">
+        <div class="text">
+          <h3>指さして頼み、結果を持ち帰る</h3>
+          <ul>
+            <li>面・エッジ・頂点・部品をクリックで選ぶと、種類・面積・法線・半径などが分かります</li>
+            <li>選んだ箇所を指示欄に書いて「確定」すると、その内容が AI に伝わります（例:「選んだ面に φ5 の穴を開けて」）</li>
+            <li>色を変えたり部品を隠したりした結果を、STEP・DXF・色付き STL として保存できます</li>
+            <li>半径・直径・2 点間の距離などを、画面上で計測できます</li>
+            <li>スマホでは、ビューアが全画面で開きます</li>
+          </ul>
+        </div>
       </div>
     </div>
   </section>
