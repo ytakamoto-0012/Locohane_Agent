@@ -558,6 +558,10 @@ export interface CadViewerProps {
   deviation_tolerance?: number;
   /** 点のデータムの当て面の半径の既定値（モデルの単位、[cad_viewer].datum_pad_radius。0 以下なら基準モデルの対角線の 1/50）。 */
   datum_pad_radius?: number;
+  /** 右のパネルの AI（app.py の action_callback "cad_viewer_ai"）を出すか（[cad_viewer].ai_enabled）。 */
+  ai_enabled?: boolean;
+  /** 1 回の指示で AI が「操作 → 結果を見る」を繰り返す上限（[cad_viewer].ai_max_rounds）。 */
+  ai_max_rounds?: number;
 }
 
 /** 「縫合」（app.py の action_callback "cad_viewer_sew"）が返す、求め直した穴・外周・面のまとまり。 */

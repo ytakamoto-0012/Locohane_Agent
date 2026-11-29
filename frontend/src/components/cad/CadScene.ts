@@ -2748,6 +2748,27 @@ export class CadScene {
     };
   }
 
+  /**
+   * モデルを回転中心のまわりに deg 度回して見せる（右のパネルの AI の rotate）。up = 画面の縦軸まわり（正で右へ回る）、
+   * right = 画面の横軸まわり（正で手前へ倒れる）、view = 画面の奥行きの軸まわり（正で反時計回り）。実際にはカメラを逆に回す。
+   */
+  rotateView(axis: 'up' | 'right' | 'view', deg: number): void {
+    if (!Number.isFinite(deg) || deg === 0) return;
+    const s = this.getCameraState();
+    const q = new THREE.Quaternion().fromArray(s.quaternion);
+    const local = axis === 'up' ? new THREE.Vector3(0, 1, 0) : axis === 'right' ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 0, 1);
+    const worldAxis = local.applyQuaternion(q).normalize();
+    const r = new THREE.Quaternion().setFromAxisAngle(worldAxis, THREE.MathUtils.degToRad(-deg));
+    const pivot = new THREE.Vector3().fromArray(s.pivot);
+    const position = new THREE.Vector3().fromArray(s.position).sub(pivot).applyQuaternion(r).add(pivot);
+    const quaternion = r.multiply(q);
+    this.setCameraState({
+      ...s,
+      position: position.toArray() as [number, number, number],
+      quaternion: quaternion.toArray() as [number, number, number, number]
+    });
+  }
+
   /** getCameraState で取った視点に戻す（回転中心・指定した回転中心・ゼブラの投影を固定したときの姿勢も）。 */
   setCameraState(s: CadCameraState): void {
     const q = new THREE.Quaternion().fromArray(s.quaternion);

@@ -1487,3 +1487,98 @@ async def test_compare_models_selection_on_the_compared_model(env, tmp_path) -> 
     assert "compare_note" in sel
     # ② の要素だけでもボタンの種類は ① と ② の持つものすべて。
     assert set(_viewer.shown[0]["select"]) >= {"face", "edge"}
+
+
+class _FakeAiModel:
+    """右のパネルの AI（viewer_ai_step）が呼ぶモデルの代わり。bind_tools の引数と受け取ったメッセージを記録する。"""
+
+    def __init__(self, tool_calls, content="") -> None:
+        self.tool_calls = tool_calls
+        self.content = content
+        self.bound: list[tuple[list, dict]] = []
+        self.messages: list = []
+
+    def bind_tools(self, tools_, **kwargs):
+        self.bound.append((tools_, kwargs))
+        return self
+
+    async def ainvoke(self, messages):
+        self.messages = messages
+        return SimpleNamespace(tool_calls=self.tool_calls, content=self.content)
+
+
+@pytest.mark.asyncio
+async def test_viewer_ai_step_while_the_viewer_is_open(env, tmp_path, monkeypatch) -> None:
+    # 右のパネルの AI: ビューアを出している間だけ（save_id が生きている間・同じ会話から）1 手を返す。
+    import src.llm as llm
+
+    model = _FakeAiModel(
+        [
+            {
+                "name": "viewer_step",
+                "args": {
+                    "actions": [{"op": "select", "kind": "face", "where": {"normal": "z"}}, {"op": "teleport"}, {"op": "view", "name": "XY+"}],
+                    "reply": "上の面を選びました",
+                    "done": True,
+                },
+            }
+        ]
+    )
+    roles: list[str] = []
+
+    async def fake_build_model(config, role="main", **kwargs):
+        roles.append(role)
+        return model
+
+    monkeypatch.setattr(llm, "build_model", fake_build_model)
+    monkeypatch.setattr(tools._state, "_LLM_CONFIG", SimpleNamespace(bin_path=[]))
+
+    async def on_show(props):
+        assert props["ai_enabled"] is True and props["ai_max_rounds"] == 6
+        payload = {"save_id": props["save_id"], "log": [{"role": "user", "text": "上の面を選んで"}], "context": {"model": {"counts": {"faces": 6}}}}
+        ok = await cad_viewer.viewer_ai_step(payload)
+        # 別の会話からは使えない。
+        env.set("thread_id", "other-thread")
+        other = await cad_viewer.viewer_ai_step(payload)
+        env.set("thread_id", _THREAD)
+        empty = await cad_viewer.viewer_ai_step({**payload, "log": []})
+        return ok, other, empty
+
+    _viewer.on_show = on_show
+    _viewer.response = {
+        "submitted": True,
+        "selected": [{"kind": "face", "id": 1}],
+        "ai_log": [{"role": "user", "text": "上の面を選んで"}, {"role": "ai", "text": "x" * 2000}, {"role": "bogus", "text": "?"}],
+    }
+    out = json.loads(await _call(file_path=str(_cube_stl(tmp_path))))
+    ok, other, empty = _viewer.on_show_result
+    assert ok["ok"] is True and ok["done"] is True and ok["reply"] == "上の面を選びました"
+    # 知らない操作は捨て、向き・列挙の値は直す。
+    assert ok["actions"] == [{"op": "select", "kind": "face", "where": {"normal": {"dir": "+Z"}}}, {"op": "view", "name": "xy+"}]
+    assert any("teleport" in d for d in ok["dropped"])
+    # 関数を 1 つに絞って必ず呼ばせる（llama-server は関数名を指す tool_choice を無視する）。
+    assert model.bound[0][1] == {"tool_choice": "required"} and model.bound[0][0][0]["function"]["name"] == "viewer_step"
+    assert roles == ["sub"]
+    assert "Current viewer context" in model.messages[-1].content and "上の面を選んで" in model.messages[-1].content
+    assert other == {"ok": False, "error": "This viewer belongs to another conversation."}
+    assert empty["ok"] is False
+    # 確定したら、AI とのやり取りをメインの AI へ伝える（1 件は縮める・知らない role は捨てる）。
+    assert [e["role"] for e in out["viewer_ai_log"]] == ["user", "ai"]
+    assert len(out["viewer_ai_log"][1]["text"]) <= 600
+    assert "do not redo those operations" in out["viewer_ai_note"]
+    # ビューアを閉じた後は使えない。
+    after = await cad_viewer.viewer_ai_step({"save_id": _viewer.shown[0]["save_id"], "log": [{"role": "user", "text": "x"}]})
+    assert after["ok"] is False
+
+
+@pytest.mark.asyncio
+async def test_viewer_ai_can_be_disabled(env, tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(tools._state, "_LLM_CONFIG", SimpleNamespace(bin_path=[], cad_viewer_ai_enabled=False))
+
+    async def on_show(props):
+        assert props["ai_enabled"] is False
+        return await cad_viewer.viewer_ai_step({"save_id": props["save_id"], "log": [{"role": "user", "text": "x"}]})
+
+    _viewer.on_show = on_show
+    await _call(file_path=str(_cube_stl(tmp_path)))
+    assert _viewer.on_show_result["ok"] is False and "ai_enabled" in _viewer.on_show_result["error"]

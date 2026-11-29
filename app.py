@@ -956,6 +956,7 @@ _NON_CHAT_ACTION_NAMES = frozenset(
         "cad_viewer_views",
         "cad_viewer_sew",
         "cad_viewer_align",
+        "cad_viewer_ai",
     }
 )
 
@@ -3532,6 +3533,24 @@ async def on_cad_viewer_align(action: cl.Action) -> dict:
     from src.tools.cad_viewer import align_viewer_model
 
     return await align_viewer_model(dict(action.payload or {}))
+
+
+@cl.action_callback("cad_viewer_ai")
+async def on_cad_viewer_ai(action: cl.Action) -> dict:
+    """3D ビューア（CadViewerBar.tsx）の右のパネルの「AI」から呼ばれる action_callback。
+
+    利用者の指示とこれまでのやり取り（前の手の結果を含む）から、AI が次に行う操作の並びを 1 手分返す
+    （src/tools/cad_viewer.py の viewer_ai_step、src/cad/viewer_ai.py）。操作はブラウザが当て、結果を足してまた呼ぶ。
+
+    Args:
+        action: payload に save_id・log・context が入る。
+
+    Returns:
+        {"ok": True, "actions", "reply", "done", "dropped"} か {"ok": False, "error"}。
+    """
+    from src.tools.cad_viewer import viewer_ai_step
+
+    return await viewer_ai_step(dict(action.payload or {}))
 
 
 @cl.action_callback("work_dir_server_info")

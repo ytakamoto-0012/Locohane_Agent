@@ -1975,6 +1975,36 @@ and does not stop at the top or bottom; in exchange, the up direction is not kep
   center when you pan with the right button or zoom with the wheel (ArcballControls moves its internal gizmo, the rotation center, together with the
   camera in these operations, so it is put back on the chosen point after each one: `CadScene.restoreFixedPivot`). "Fit all" and the view buttons
   return it to the model center.
+- **AI (right panel)**: the toolbar's "AI" opens a conversation window and an input box at the top of the right panel (Enter sends, Shift+Enter
+  starts a new line). Write something like "color all ⌀5 holes red and show them from the top" and the AI runs the viewer operations. While the
+  viewer is open the main agent is waiting for `show_cad_viewer`'s answer, so this AI calls the LLM by itself from the viewer through the
+  action_callback `cad_viewer_ai` (`viewer_ai_step` in `src/tools/cad_viewer.py`; prompt and validation in `src/cad/viewer_ai.py`; the connection is
+  `[cad_viewer] ai_model_role`).
+  - **Loop**: the browser runs it. It sends the request, a summary of the model and the conversation so far → the LLM calls the function
+    `viewer_step` once and returns operations (`actions`), a message for the user (`reply`) and whether it is finished (`done`) → the browser runs the
+    operations and adds one result line per operation (counts, measured values, errors) to the conversation → if not `done`, it sends again. The
+    limit is `[cad_viewer] ai_max_rounds` (default 6). "Stop" stops it at any time, and an ambiguous request ends with a question. llama-server
+    ignores a `tool_choice` that names a function, so the tools are narrowed to that one function with `tool_choice="required"` (if the model writes
+    JSON in the text instead of calling it, the text is read).
+  - **No element lists are sent**: there can be thousands to hundreds of thousands of faces, so the LLM only gets a summary of the model (format,
+    size, element counts, face / edge type counts, colors, part names (up to 60), holes and bosses grouped by shape and size, local axes) and of the
+    current state (selection count and the first few, hidden counts, analysis display, measurements, saved view names) (`buildAiContext` in
+    `frontend/src/components/cad/aiOps.ts`). The LLM returns conditions for what to select (`where`: geometry type, radius, diameter, area, length,
+    depth, normal, axis direction, part name, color, hole shape, through, IDs, the N largest / smallest), and the browser finds the elements by a
+    fixed procedure (`filterIds`). To look closer, `query` returns the values of up to 50 matching elements as a result.
+  - **Operations**: select by condition (`select`; `select_features` for the faces of holes / bosses of solids), select all, clear, same color /
+    same part, connected faces, click mode; hide (selection, part names), hide everything but the selection, show all; colors (`#rrggbb` or a color
+    name), reset colors; face / edge / vertex display; views, fit all, fit the selection, rotation about a screen axis, expand; origin axes, local
+    axes, PMI labels; zebra, curvature, deviation, 3-point gauge, stoning; saved (zebra) views; measuring by elements (R, distance between 2 elements,
+    point to edge, between planes) and opening the measuring mode; undo / redo; sewing, alignment, compared model display and saving. The operations
+    are checked both by the backend (`validate_actions`: unknown operations and ones without a required argument are dropped, and the reasons go back
+    to the LLM in the results) and by the browser. No code is run. It cannot change the shape (holes etc.); for such a request the AI replies that the
+    user should write it in the instruction box and press Confirm.
+  - Selection, color and display changes of one step are applied together, so one "Undo" usually reverts them (a view change, a server operation or
+    an undo in between splits them).
+  - **With Confirm**: on "Confirm", the conversation with the AI (up to 30 entries, 600 characters each) goes to the main agent as `viewer_ai_log`,
+    with a note that the selection and display already include those operations and must not be redone. The instruction box below (for the main agent)
+    works as before.
 - **Measure (📏)**: opens a row of five measuring tools; while one is on, clicks measure instead of selecting (math in `frontend/src/components/cad/measure.ts`).
   - **R / ⌀**: click a cylindrical, spherical, conical (radius at the clicked height) or fillet (torus, the tube radius) face, or a circle / arc edge.
   - **Point distance**: click 2 points; shows the distance and ΔX / ΔY / ΔZ.
@@ -2536,6 +2566,9 @@ The comments in config.ini are written in Japanese (authoritative). The settings
 | `[cad_viewer]` | `connected_face_angle_deg` | Largest bend at a seam that "Connected faces" spreads over (degrees, default 0, at most 180; 0 or less starts with it off; the viewer's "Bend ≤" changes it) | `CAD_VIEWER_CONNECTED_FACE_ANGLE_DEG` |
 | `[cad_viewer]` | `datum_pad_radius` | In "Align by datums", the radius around a point datum picked on ① that is put onto the surface of the compared model (model units, default 0 = 1/50 of the diagonal; the viewer's "Pad R" changes it) | `CAD_VIEWER_DATUM_PAD_RADIUS` |
 | `[cad_viewer]` | `datum_d_weight` | Weight of datum D under "Priority" (A, B and C count as 1; default 0.3; not used by "Average") | `CAD_VIEWER_DATUM_D_WEIGHT` |
+| `[cad_viewer]` | `ai_enabled` | Whether to show the "AI" in the viewer's right panel (the AI runs the operations you ask for in the viewer; default true) | `CAD_VIEWER_AI_ENABLED` |
+| `[cad_viewer]` | `ai_model_role` | The connection that AI uses (`main` = `[llm] url`, `sub` = `[llm] sub_url`, the same as url if not set; default sub) | `CAD_VIEWER_AI_MODEL_ROLE` |
+| `[cad_viewer]` | `ai_max_rounds` | How many times, at most, the AI repeats "operate, then look at the results" for one request (1 to 20, default 6) | `CAD_VIEWER_AI_MAX_ROUNDS` |
 | `[plan]` | `allow_badge_unlock` | Whether to allow switching the Plan Mode badge both ways | `PLAN_ALLOW_BADGE_UNLOCK` |
 | `[plan]` | `reset_approval_on_recreate` | Whether to reset `plan_approved` unconditionally back to Plan Mode when `create_plan` is called again in the approved (Edit Automatically) state. If `false`, only the steps are replaced while keeping the approval | `PLAN_RESET_APPROVAL_ON_RECREATE` |
 | `[plan]` | `reset_approval_on_new_message` | Whether to reset `plan_approved` unconditionally back to Plan Mode on every new user message. If `false`, the approval is kept across messages (after `thinking_loop_guard` reaches its retry limit, re-approval is not needed even when the user sends a message to continue) | `PLAN_RESET_APPROVAL_ON_NEW_MESSAGE` |

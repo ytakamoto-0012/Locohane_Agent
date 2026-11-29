@@ -455,6 +455,8 @@ async def show_cad_viewer(
         colors in the viewer, also color_change_count (the original model file itself is not changed).
         If the user measured in the viewer (R / diameter, point distance, point-to-edge normal distance,
         plane distance or angle, 3-point arc), also measurements: one small entry per measurement with its values.
+        If the user had the viewer's built-in AI operate the viewer, also viewer_ai_log (its conversation; the
+        selection and display already include what it did).
         If the user typed an instruction in the viewer, it comes first as user_instruction: treat it
         as the user's next request about the selected elements. Then a small screenshot of the viewer
         as the user saw it when confirming (selected elements highlighted) is also shown to you as an
@@ -698,7 +700,29 @@ def _finish_answer_body(
         local_axis,
         comparison,
         res.get("_compare_picked") or [],
+        _valid_ai_log(res.get("ai_log")),
     )
+
+
+# 確定したときに LLM へ伝える、右のパネルの AI とのやり取りの件数・1 件の文字数の上限（新しいものを残す）。
+_AI_LOG_MAX_ENTRIES = 30
+_AI_LOG_ENTRY_CHARS = 600
+
+
+def _valid_ai_log(raw: Any) -> list[dict[str, str]]:
+    """ブラウザから来た右のパネルの AI とのやり取り（[{role: user|ai|result, text}]）を、LLM へ伝える大きさに縮める。"""
+    out: list[dict[str, str]] = []
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict) or item.get("role") not in ("user", "ai", "result"):
+            continue
+        text = item.get("text")
+        if not isinstance(text, str) or not text.strip():
+            continue
+        text = text.strip()
+        if len(text) > _AI_LOG_ENTRY_CHARS:
+            text = text[: _AI_LOG_ENTRY_CHARS - 1] + "…"
+        out.append({"role": item["role"], "text": text})
+    return out[-_AI_LOG_MAX_ENTRIES:]
 
 
 def _screenshot_long_side() -> int:
@@ -1004,6 +1028,65 @@ async def viewer_views(payload: dict[str, Any]) -> dict[str, Any]:
         logger.warning("show_cad_viewer: could not access the saved settings in %s", views_dir, exc_info=True)
         return {"ok": False, "error": str(e)}
     return {"ok": True, "views": views}
+
+
+async def viewer_ai_step(payload: dict[str, Any]) -> dict[str, Any]:
+    """右のパネルの AI に 1 手考えさせる（app.py の action_callback "cad_viewer_ai"。src/cad/viewer_ai.py）。
+
+    ビューアを出している間、メインの AI はこのツールの答えを待って止まっているので、ここで LLM を単発で呼ぶ
+    （[cad_viewer] ai_model_role の接続先）。ループはブラウザが回す（操作を当てた結果を log に足して、また呼ぶ）。
+
+    Args:
+        payload: save_id、log（[{role: user|ai|result, text}]）、context（ブラウザが作ったモデルの概要と今の状態）。
+
+    Returns:
+        {"ok": True, "actions", "reply", "done", "dropped"} か {"ok": False, "error"}。
+    """
+    from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+
+    from ..cad import viewer_ai
+    from ..llm import ThinkingLoopDetected, aclose_model_client, build_model
+
+    if not _setting("cad_viewer_ai_enabled", True):
+        return {"ok": False, "error": "The viewer AI is disabled in config.ini ([cad_viewer] ai_enabled=false)."}
+    save_id = str(payload.get("save_id") or "")
+    target = _SAVE_TARGETS.get(save_id)
+    if target is None:
+        return {"ok": False, "error": "This viewer is no longer waiting for an answer."}
+    if (cl.user_session.get("thread_id") or "_no_session") != target.thread_id:
+        return {"ok": False, "error": "This viewer belongs to another conversation."}
+    log = viewer_ai.normalize_log(payload.get("log"))
+    if not any(item["role"] == "user" for item in log):
+        return {"ok": False, "error": "There is no request for the AI."}
+    if _state._LLM_CONFIG is None:
+        return {"ok": False, "error": "The LLM is not configured."}
+    role = "sub" if str(_setting("cad_viewer_ai_model_role", "sub")) == "sub" else "main"
+    kinds = {"system": SystemMessage, "user": HumanMessage, "assistant": AIMessage}
+    messages = [kinds[m["role"]](content=m["content"]) for m in viewer_ai.build_messages(log, viewer_ai.context_text(payload.get("context")))]
+    model = None
+    try:
+        model = await build_model(_state._LLM_CONFIG, role=role)
+        # llama-server は特定の関数名を指す tool_choice を無視するので、関数を 1 つに絞って "required" にする
+        # （src/context_compaction.py の force_thread_note と同じ）。
+        bound = model.bind_tools([viewer_ai.tool_schema()], tool_choice="required")
+        response = await bound.ainvoke(messages)
+    except ThinkingLoopDetected:
+        if model is not None:
+            await aclose_model_client(model)
+        logger.warning("show_cad_viewer: the viewer AI got stuck in a thinking loop")
+        return {"ok": False, "error": "The AI got stuck while thinking. Try a shorter or clearer request."}
+    except Exception as e:  # noqa: BLE001 - LLM の接続・応答の失敗はビューアに出す（ビューアは閉じない）
+        logger.warning("show_cad_viewer: the viewer AI call failed", exc_info=True)
+        return {"ok": False, "error": f"The AI could not be reached ({type(e).__name__}: {e})."}
+    step = viewer_ai.parse_step(getattr(response, "tool_calls", None), getattr(response, "content", ""))
+    logger.info(
+        "show_cad_viewer: viewer AI step: %d action(s) %s, done=%s, dropped=%d",
+        len(step["actions"]),
+        [a["op"] for a in step["actions"]],
+        step["done"],
+        len(step["dropped"]),
+    )
+    return {"ok": True, **step}
 
 
 async def _save_locked(target: _SaveTarget, payload: dict[str, Any]) -> dict[str, Any]:
@@ -2075,6 +2158,9 @@ async def _ask_selection(
                 "deviation_tolerance": _initial_tolerance(data),
                 # 点のデータムの当て面の半径の既定値（モデルの単位。0 ならビューアが基準モデルの大きさから決める）。
                 "datum_pad_radius": float(_setting("cad_viewer_datum_pad_radius", 0.0)),
+                # 右のパネルの AI（app.py の cad_viewer_ai）を出すか、1 回の指示で「操作 → 結果を見る」を繰り返す上限。
+                "ai_enabled": bool(_setting("cad_viewer_ai_enabled", True)) and bool(save_id),
+                "ai_max_rounds": int(_setting("cad_viewer_ai_max_rounds", 6)),
             },
         )
         ask_message = cl.AskElementMessage(content=question, element=element, timeout=timeout)
@@ -2307,6 +2393,7 @@ def _format_result(
     local_axis: dict[str, Any] | None = None,
     comparison: dict[str, Any] | None = None,
     compare_picked: list[tuple[int, str, int]] | None = None,
+    ai_log: list[dict[str, str]] | None = None,
 ) -> str:
     """LLM へ返す概要（JSON 文字列）。
 
@@ -2368,6 +2455,15 @@ def _format_result(
             "approximate: true means a point was on the display triangles of a curved surface, so the value can be off "
             "by the tessellation tolerance (this includes a cone radius taken at a clicked point). The other radii and "
             "plane distances come from the exact model geometry."
+        )
+    if ai_log:
+        # 右のパネルの AI（ビューアの中で操作を実行した AI）とのやり取り。選択・色・表示はその結果を含む今の状態。
+        result["viewer_ai_log"] = ai_log
+        result["viewer_ai_note"] = (
+            "Before confirming, the user asked the viewer's built-in AI to operate the viewer (role user = the user's "
+            "request, ai = what that AI replied and did, result = what the viewer reported). The selection, colors and "
+            "display in this result already include those operations. Use the log to understand the context of the "
+            "user's instruction; do not redo those operations."
         )
     if colors:
         result["color_change_count"] = len(colors)
