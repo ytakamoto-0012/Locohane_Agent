@@ -1557,7 +1557,8 @@ async def test_viewer_ai_step_while_the_viewer_is_open(env, tmp_path, monkeypatc
     }
     out = json.loads(await _call(file_path=str(_cube_stl(tmp_path))))
     ok, other, empty = _viewer.on_show_result
-    assert ok["ok"] is True and ok["done"] is True and ok["reply"] == "上の面を選びました"
+    # 操作を 1 つ捨てたので、AI が done としても続けさせる（捨てた理由を見て直せるように）。
+    assert ok["ok"] is True and ok["done"] is False and ok["reply"] == "上の面を選びました"
     # 知らない操作は捨て、向き・列挙の値は直す。
     assert ok["actions"] == [{"op": "select", "kind": "face", "where": {"normal": {"dir": "+Z"}}}, {"op": "view", "name": "xy+"}]
     assert any("teleport" in d for d in ok["dropped"])

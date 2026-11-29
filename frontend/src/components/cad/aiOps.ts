@@ -351,7 +351,15 @@ export function matchWhere(kind: CadKind, id: number, info: CadItemInfo | undefi
 /** ids のうち条件に合うもの（largest・smallest があれば、大きさの順にその数だけ）。 */
 export function filterIds(kind: CadKind, ids: readonly number[], where: AiWhere | undefined, ctx: AiMatchContext): number[] {
   const items = itemsOf(ctx.data, kind);
-  let out = ids.filter((id) => matchWhere(kind, id, items[id], where, ctx));
+  // ids の条件は先に集合で絞る（matchWhere の includes は要素ごとに配列をなめるので、面が多いと非常に遅い）。
+  let base: readonly number[] = ids;
+  let rest = where;
+  if (where?.ids) {
+    const want = new Set(where.ids);
+    base = ids.filter((id) => want.has(id));
+    rest = { ...where, ids: undefined };
+  }
+  let out = base.filter((id) => matchWhere(kind, id, items[id], rest, ctx));
   const n = where?.largest ?? where?.smallest;
   if (n) {
     const sign = where?.largest ? -1 : 1;
@@ -378,8 +386,16 @@ export function featureMatches(f: CadFeature, type: 'hole' | 'boss', where: AiWh
   return true;
 }
 
+/**
+ * AI へ見せる値を短くする。1 以上は小数 digits 桁、1 未満は有効数字 digits 桁（小数の桁で丸めると、メートル単位の
+ * モデルの寸法・面積や曲率の範囲のような小さな値が 0 になり、AI が条件や範囲を組めなくなるため）。
+ */
 const round = (v: unknown, digits = 4): unknown => {
-  if (typeof v === 'number') return Number(v.toPrecision(digits + 2)) === 0 ? 0 : Math.round(v * 10 ** digits) / 10 ** digits;
+  if (typeof v === 'number') {
+    if (!Number.isFinite(v) || v === 0) return v === 0 ? 0 : v;
+    const r = Math.abs(v) >= 1 ? Math.round(v * 10 ** digits) / 10 ** digits : Number(v.toPrecision(digits));
+    return r === 0 ? 0 : r;
+  }
   if (Array.isArray(v)) return v.map((x) => round(x, digits));
   if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, round(x, digits)]));
   return v;

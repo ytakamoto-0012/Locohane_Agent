@@ -1113,13 +1113,16 @@ async def viewer_ai_step(payload: dict[str, Any]) -> dict[str, Any]:
         bound = model.bind_tools([viewer_ai.tool_schema()], tool_choice="required")
         response = await bound.ainvoke(messages)
     except ThinkingLoopDetected:
-        if model is not None:
-            await aclose_model_client(model)
         logger.warning("show_cad_viewer: the viewer AI got stuck in a thinking loop")
         return {"ok": False, "error": "The AI got stuck while thinking. Try a shorter or clearer request."}
     except Exception as e:  # noqa: BLE001 - LLM の接続・応答の失敗はビューアに出す（ビューアは閉じない）
         logger.warning("show_cad_viewer: the viewer AI call failed", exc_info=True)
         return {"ok": False, "error": f"The AI could not be reached ({type(e).__name__}: {e})."}
+    finally:
+        # 1 手ごとに作る使い捨てのモデルなので、成功・失敗にかかわらずその接続だけを閉じる（指示のたびに最大
+        # ai_max_rounds 個の接続が残らないように。タイムアウト等で応答の途中なら、llama-server 側の生成も止まる）。
+        if model is not None:
+            await aclose_model_client(model)
     step = viewer_ai.parse_step(getattr(response, "tool_calls", None), getattr(response, "content", ""))
     logger.info(
         "show_cad_viewer: viewer AI step: %d action(s) %s, done=%s, dropped=%d",

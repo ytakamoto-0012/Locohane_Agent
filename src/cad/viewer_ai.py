@@ -516,10 +516,11 @@ def build_messages(log: list[dict[str, str]], context: str) -> list[dict[str, st
             turns.append({"role": role, "content": text})
     if not turns or turns[0]["role"] != "user":
         turns.insert(0, {"role": "user", "content": "User: (no request)"})
-    # 今のモデルと状態は最後の利用者側の発言に添える（前の手の後の状態を見て次を決めるため）。
-    last_user = max(i for i, t in enumerate(turns) if t["role"] == "user")
-    turns[last_user]["content"] += "\n\nCurrent viewer context (JSON):\n" + context
-    if turns[-1]["role"] != "user":
+    # 今のモデルと状態は最後の発言（利用者側）に 1 回だけ添える（前の手の後の状態を見て次を決めるため。
+    # 2 回添えると、大きな概要でコンテキストを無駄に使う）。
+    if turns[-1]["role"] == "user":
+        turns[-1]["content"] += "\n\nCurrent viewer context (JSON):\n" + context
+    else:
         # 最後が AI の返事（結果の無い done=false 等）なら、続けるよう促す。
         turns.append({"role": "user", "content": "Continue.\n\nCurrent viewer context (JSON):\n" + context})
     messages.extend(turns)
@@ -687,7 +688,9 @@ def _arg(kind: str, v: Any) -> Any:
         i = _int(v)
         return i if i is not None and i >= 0 else None
     if kind == "str":
-        return _clip(v, 200).strip() if isinstance(v, (str, int, float)) and not isinstance(v, bool) else None
+        # 空の文字列は使えない（saved_view の name="" は部分一致ですべての保存した設定に合い、別の設定を当ててしまう）。
+        s = _clip(v, 200).strip() if isinstance(v, (str, int, float)) and not isinstance(v, bool) else ""
+        return s or None
     if kind == "strs":
         return _strs(v)
     if kind == "bools":
@@ -835,16 +838,29 @@ def parse_step(tool_calls: list[dict[str, Any]] | None, content: Any) -> dict[st
     dropped: list[str] = []
     reply = ""
     done = True
+    # 操作ごと捨てたものがあるか（引数を 1 つ外しただけのものは数えない）。
+    whole_dropped = False
     for args in args_list:
-        acts, drops = validate_actions(args.get("actions"))
+        raw = args.get("actions")
+        acts, drops = validate_actions(raw)
+        n_raw = len(raw) if isinstance(raw, list) else (1 if isinstance(raw, dict) else 0)
+        if n_raw > len(acts):
+            whole_dropped = True
         actions.extend(acts)
         dropped.extend(drops)
         if isinstance(args.get("reply"), str) and args["reply"].strip():
             reply = args["reply"].strip()
         if args.get("done") is False:
             done = False
-    actions = actions[:MAX_ACTIONS_PER_STEP]
-    # 操作が 1 つも無いのに続けるのは、同じ手を繰り返すもとなので終える（質問か報告のはず）。
-    if not actions:
+    if len(actions) > MAX_ACTIONS_PER_STEP:
+        dropped.append(f"more than {MAX_ACTIONS_PER_STEP} actions in one step: the rest were not run")
+        whole_dropped = True
+        actions = actions[:MAX_ACTIONS_PER_STEP]
+    if whole_dropped:
+        # 頼んだ操作が当てられずに終わると、AI は済んだつもりのまま利用者へ報告する。捨てた理由（dropped）を見て
+        # 直せるよう、もう 1 手続けさせる（繰り返しても ai_max_rounds で止まる）。
+        done = False
+    elif not actions:
+        # 操作が 1 つも無いのに続けるのは、同じ手を繰り返すもとなので終える（質問か報告のはず）。
         done = True
     return {"actions": actions, "reply": _clip(reply, MAX_REPLY_CHARS), "done": done, "dropped": dropped}

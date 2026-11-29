@@ -155,6 +155,31 @@ def test_parse_step_without_actions_always_finishes() -> None:
     assert step == {"actions": [], "reply": "どの部品ですか？", "done": True, "dropped": []}
 
 
+def test_parse_step_continues_when_an_action_was_dropped() -> None:
+    # 頼んだ操作を捨てたまま終えると、AI は済んだつもりで報告する。理由を見て直せるよう、もう 1 手続ける。
+    step = viewer_ai.parse_step([{"name": "viewer_step", "args": {"actions": [{"op": "view", "name": "top"}], "reply": "上から", "done": True}}], "")
+    assert step["actions"] == [] and step["done"] is False and step["dropped"]
+    step = viewer_ai.parse_step(
+        [{"name": "viewer_step", "args": {"actions": [{"op": "fit"}, {"op": "bogus"}], "reply": "", "done": True}}], ""
+    )
+    assert step["actions"] == [{"op": "fit"}] and step["done"] is False
+    # 引数を 1 つ外しただけ（操作は当てる）なら、AI の done のまま。
+    step = viewer_ai.parse_step([{"name": "viewer_step", "args": {"actions": [{"op": "fit", "zoom": 2}], "reply": "", "done": True}}], "")
+    assert step["actions"] == [{"op": "fit"}] and step["done"] is True and step["dropped"]
+
+
+def test_empty_names_are_not_accepted() -> None:
+    # saved_view の name="" は部分一致ですべての保存した設定に合うので、受け付けない。
+    actions, dropped = viewer_ai.validate_actions([{"op": "saved_view", "name": "  "}, {"op": "color", "color": ""}])
+    assert actions == [] and any("'name' is required" in d for d in dropped) and any("'color' is required" in d for d in dropped)
+
+
+def test_context_is_added_once() -> None:
+    log = [{"role": "user", "text": "穴を選んで"}, {"role": "ai", "text": "選びます"}]
+    messages = viewer_ai.build_messages(log, '{"ctx":1}')
+    assert sum(m["content"].count("Current viewer context") for m in messages) == 1
+
+
 def test_parse_step_falls_back_to_the_text() -> None:
     # 関数を呼ばずに本文に JSON を書いてきたとき。
     text = 'では ```json\n{"actions": [{"op": "view", "name": "iso"}], "reply": "斜めから", "done": true}\n```'

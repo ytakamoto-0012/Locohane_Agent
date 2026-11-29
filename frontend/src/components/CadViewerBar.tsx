@@ -2421,10 +2421,15 @@ function CadViewerPanel({
             await commit();
             const action: IAction = { id: '', name: 'cad_viewer_views', payload: { op: 'list' }, label: '', tooltip: '', forId: '', onClick: () => {} };
             const r = (await client.callAction(action, sessionId))?.response;
-            const views = r?.ok && Array.isArray(r.views) ? (r.views as SavedView[]) : [];
+            if (!r?.ok) {
+              // 読めなかったときは今の一覧を空で上書きせず、「保存した設定が無い」とも言わない（読めなかったと返す）。
+              lines.push(`${n}: error: could not read the saved views (${String(r?.error ?? 'no answer')})`);
+              break;
+            }
+            const views = Array.isArray(r.views) ? (r.views as SavedView[]) : [];
             setSavedViews(views);
-            const want = String(a.name).toLowerCase();
-            const v = views.find((x) => x.name.toLowerCase() === want) ?? views.find((x) => x.name.toLowerCase().includes(want));
+            const want = String(a.name ?? '').trim().toLowerCase();
+            const v = want ? (views.find((x) => x.name.toLowerCase() === want) ?? views.find((x) => x.name.toLowerCase().includes(want))) : undefined;
             const applied = v ? applyView(v.view, data.bbox, aiLiveRef.current.zebra) : null;
             if (!v || !applied) {
               lines.push(`${n}: error: no saved view named ${JSON.stringify(a.name)} (saved: ${views.map((x) => x.name).join(', ') || 'none'})`);
@@ -2544,6 +2549,15 @@ function CadViewerPanel({
             await commit();
             // 省いたら今の縫合トレランス（送信した時点の値ではなく、前の手で変えた値も含む今の値）。
             const tol = typeof a.tolerance === 'number' ? a.tolerance : aiLiveRef.current.sewTol;
+            // sew は負・無限のトレランスを黙って受け付けない（その場合、前の状態のまま「縫合した」と報告してしまう）。
+            if (!Number.isFinite(tol) || tol < 0) {
+              lines.push(`${n}: error: tolerance must be 0 or more (got ${tol})`);
+              break;
+            }
+            if (aiLiveRef.current.sewState.kind === 'sewing') {
+              lines.push(`${n}: error: sewing is already running; try again after it finishes`);
+              break;
+            }
             setSewTol(tol);
             await aiLiveRef.current.sew(tol);
             await waitRender();
@@ -2890,9 +2904,11 @@ function CadViewerPanel({
         hole_angle_deg: L.holeAngle,
         hole_size_tol: L.holeSizeOn ? L.holeSize : null,
         connected_angle_deg: L.connectedAngleOn ? L.connectedAngle : null,
-        box_mode: L.boxMode,
-        ...(canSew ? { sew_tolerance: L.sewTol } : {})
+        box_mode: L.boxMode
       },
+      // 縫合トレランスは sew 操作の tolerance（selection_settings の項目ではないので、そこに置くと AI が
+      // selection_settings で変えようとして捨てられる）。
+      ...(canSew ? { sew: { tolerance: L.sewTol } } : {}),
       display: {
         sidebar: L.sidebarOpen,
         ...(hasDiff ? { diff: L.diffVisible } : {}),
