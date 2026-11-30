@@ -3723,3 +3723,46 @@
   opacity: 0.75;
   line-height: 1.4;
 }
+
+.cad-viewer-save-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+/* 範囲選択・範囲の最大値（左ドラッグで枠を描くモード）の間は十字のカーソルにし、3D 表示の上端にモードを出す。 */
+.cad-viewer-host.cad-viewer-box-mode .cad-viewer-canvas {
+  cursor: crosshair;
+}
+
+.cad-viewer-host.cad-viewer-box-mode {
+  outline: 2px dashed var(--accent);
+  outline-offset: -2px;
+}
+
+/* 上端は画面分割のモデルの欄・計算の進み具合、右下は凡例が使うので、下端の中央に出す（狭いときは折り返す）。 */
+.cad-viewer-mode-badge {
+  position: absolute;
+  bottom: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: min(60%, calc(100% - 24px));
+  padding: 4px 10px;
+  border-radius: 10px;
+  background: var(--accent);
+  color: white;
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: center;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+  pointer-events: none;
+  z-index: 3;
+}
+
+.cad-viewer-mode-badge.region {
+  background: #c2410c;
+}
+
+.cad-viewer-host.cad-viewer-box-mode:has(.cad-viewer-mode-badge.region) {
+  outline-color: #c2410c;
+}

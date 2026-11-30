@@ -1474,6 +1474,8 @@ function CadViewerPanel({
   }, [deviationOn, effDevRange, tolerance, outOfRange, zebraOverlay, status]);
   // カラーマップを出している間だけ、クリックで値の吹き出しを足す。カラーマップを消したら吹き出しも消す。
   const colormapOn = deviationOn || surfaceDisplay.mode === 'scalar';
+  // 左ドラッグで枠を描くモード（範囲の最大値が範囲選択より優先。CadScene と同じ）。カーソルと 3D 表示の上端の印で知らせる。
+  const dragBoxMode: 'region' | 'window' | 'crossing' | null = colormapOn && valueRegion ? 'region' : boxMode !== 'off' ? boxMode : null;
   useEffect(() => {
     // 「範囲の最大値」でも吹き出しを出す（2 つは切り替え。どちらかがオンなら値を出す）。
     sceneRef.current?.setValuePicking(colormapOn && (valuePins || valueRegion));
@@ -1889,6 +1891,26 @@ function CadViewerPanel({
   const [saveFormat, setSaveFormat] = useState<ExportFormat | null>(null);
   const saveFormatNow = saveFormat && saveFormats.includes(saveFormat) ? saveFormat : (saveFormats[0] ?? null);
   const [saveMenu, setSaveMenu] = useState(false);
+  const saveWrapRef = useRef<HTMLSpanElement>(null);
+  // 書き出しの窓は、外側をクリック・Esc でも閉じる（やめたいとき）。
+  useEffect(() => {
+    if (!saveMenu) return;
+    const onDown = (e: PointerEvent) => {
+      if (saveWrapRef.current && !saveWrapRef.current.contains(e.target as Node)) setSaveMenu(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setSaveMenu(false);
+      }
+    };
+    document.addEventListener('pointerdown', onDown, true);
+    document.addEventListener('keydown', onKey, true);
+    return () => {
+      document.removeEventListener('pointerdown', onDown, true);
+      document.removeEventListener('keydown', onKey, true);
+    };
+  }, [saveMenu]);
   const save = async () => {
     if (!saveId || saveState.kind === 'saving' || !saveFormatNow) return;
     setSaveState({ kind: 'saving' });
@@ -3819,7 +3841,12 @@ function CadViewerPanel({
             }}
           />
         )}
-        <div className={`cad-viewer-host${hiddenSpace ? ' cad-viewer-hidden-space' : ''}`} ref={hostRef}>
+        <div className={`cad-viewer-host${hiddenSpace ? ' cad-viewer-hidden-space' : ''}${dragBoxMode ? ' cad-viewer-box-mode' : ''}`} ref={hostRef}>
+          {dragBoxMode && status === 'ready' && !hiddenSpace && (
+            <div className={`cad-viewer-mode-badge${dragBoxMode === 'region' ? ' region' : ''}`} role="status">
+              {t(dragBoxMode === 'region' ? 'cad.modeBadge.region' : dragBoxMode === 'crossing' ? 'cad.modeBadge.crossing' : 'cad.modeBadge.window')}
+            </div>
+          )}
           {hiddenSpace && status === 'ready' && (
             <div className="cad-viewer-hidden-banner" role="status">
               {hiddenCount ? t('cad.hiddenSpace', { count: hiddenCount }) : t('cad.hiddenSpaceEmpty')}
@@ -4182,7 +4209,7 @@ function CadViewerPanel({
             </span>
           )}
           {saveId && (
-            <span className="cad-viewer-save-wrap">
+            <span className="cad-viewer-save-wrap" ref={saveWrapRef}>
               <button
                 type="button"
                 className="ask-form-cancel"
@@ -4228,9 +4255,14 @@ function CadViewerPanel({
                   )}
                   {!saveFormats.length && <span className="cad-viewer-save-note">{t('cad.saveNoFormat')}</span>}
                   <div className="cad-viewer-save-note">{t(saveModel === 0 ? 'cad.saveNoteBase' : 'cad.saveNoteCompare')}</div>
-                  <button type="button" className="ask-form-submit" disabled={!saveFormatNow} onClick={() => void save()}>
-                    {t('cad.saveRun')}
-                  </button>
+                  <div className="cad-viewer-save-buttons">
+                    <button type="button" className="ask-form-cancel" onClick={() => setSaveMenu(false)}>
+                      {t('cad.saveCancel')}
+                    </button>
+                    <button type="button" className="ask-form-submit" disabled={!saveFormatNow} onClick={() => void save()}>
+                      {t('cad.saveRun')}
+                    </button>
+                  </div>
                 </div>
               )}
             </span>

@@ -2117,7 +2117,7 @@ and does not stop at the top or bottom; in exchange, the up direction is not kep
   unit vectors and the formula local = [x·(p−o), y·(p−o), z·(p−o)]), and each element in the selection file and each measurement gets `local` with its points
   and directions in local coordinates (the world values stay as they are). A left-handed set is marked "(left-handed)" and the AI is warned. The systems found
   are also in `model.local_axes` (up to 5).
-- **Save (💾)**: opens a small window to choose the model (① or a compared model ②③④) and the format, then "Export" writes
+- **Save (💾)**: opens a small window to choose the model (① or a compared model ②③④) and the format ("Cancel", Esc or a click outside closes it without exporting), then "Export" writes
   `<original file name>_edited_<date time>.<ext>` (`_aligned_` for ②③④, `_export_` when not aligned) in the working folder (or this thread's `_tmp_`
   folder if it is not writable), registers it as an `@N`, and posts its download button in the chat (without waiting for the LLM's `provide_download`;
   a `cl.File` keeps the content at the time it is sent, so it is posted again after each overwrite). The viewer stays open, and the same choice (model,
