@@ -12,6 +12,8 @@
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-01
+
 ### 追加
 
 - 3D ビューアの「保存」で、書き出すモデルと形式を選べるようになりました。CAD（STEP・IGES・BREP・CadQuery）は STEP・IGES・STL、
@@ -64,6 +66,13 @@
 - 3 点ゲージ・砥石で、頂点がとても多いモデルや、座標に比べて三角形がとても細かいモデルで、計算が終わらない・頂点の溶接が効かないことがある不具合を直しました。
 - モニターの「ユーザー別の利用状況」の集計が同時に 2 回走ると（「集計・更新」と毎日の自動集計が重なる等）、保存に失敗することがある不具合を直しました。
 - インスタンスの削除でスレッド一覧のDBだけを消すとき、隣に保存したユーザー別の集計結果（`.user_summary.json`）も消すようにしました。
+
+### 移行時の注意
+
+- `[thread_store] retention_days` の既定が 90 日になったため、更新して起動すると、90 日以上更新の無い会話が自動で消えます。
+  これまでどおり会話を残すには、**更新前に**インスタンスの設定で `[thread_store] retention_days = 0` を設定してください。
+  消したくない会話があれば、更新前にデータのバックアップ（設定ダッシュボード）も取っておいてください。
+- `[cad_viewer] timeout_seconds` の既定が 43200 秒（12 時間）になりました。以前の 1 時間に戻すには `timeout_seconds = 3600` を設定してください。
 
 ## [0.10.0] - 2026-11-30
 
@@ -2055,7 +2064,8 @@ v0.1.1 の `config.ini`・データをそのまま使う場合は、以下を確
 
 - 最初の公開版です。
 
-[Unreleased]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.8.1...v0.9.0
