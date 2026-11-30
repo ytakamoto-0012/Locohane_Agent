@@ -25,7 +25,8 @@ async def ask_user_question(question: str, labels: list[str] | None = None) -> s
 
     Use it when you need a free-text answer (proper nouns, file paths, detailed requests, etc.),
     for example because the request is ambiguous or information is missing. If you want the user
-    to choose from options, use ask_user_choice.
+    to choose from options, use ask_user_choice. It shows text only; to show a model in 3D, call
+    show_cad_viewer.
 
     For a single question, omit labels. Only when you want several items (e.g. a file name and an
     output format) answered in free text at once, list a label for each input field in labels.

@@ -367,3 +367,53 @@ def test_reopened_data_part_recolor_wins_over_an_earlier_face_color(tmp_path) ->
     export_model(second, out)
     back = cad_file_to_viewer_data(out, "STEP", Options())
     assert back["faces"][face].get("color") == "#00ff00"
+
+
+def test_export_formats_iges_stl_and_aligned_position(tmp_path) -> None:
+    """保存で形式（STEP・IGES・STL）を選べ、比較モデルは位置合わせした位置（transform）で書ける。メッシュは STEP にできない。"""
+    cq = pytest.importorskip("cadquery")
+    import numpy as np
+
+    from src.cad.export_mesh import Options, cad_file_to_viewer_data
+    from src.cad.export_model import ExportError, export_formats, export_model
+    from src.cad.mesh_data import apply_view_edits
+
+    assy = cq.Assembly(name="asm")
+    assy.add(cq.Workplane().box(10, 10, 10), name="a", color=cq.Color(1, 0, 0, 1))
+    assy.add(cq.Workplane().sphere(3), name="b", loc=cq.Location((0, 20, 0)))
+    src = tmp_path / "asm.step"
+    assy.export(str(src))
+    data = cad_file_to_viewer_data(src, "STEP", Options())
+    assert export_formats(data) == ["step", "iges", "stl"]
+    edited = apply_view_edits(data, face_colors={}, part_colors={}, hidden_parts=[1], color_changes=[])
+
+    # IGES: 隠した部品は書かず、読み直すと同じ大きさの箱。
+    edited["exportOptions"] = {"format": "iges"}
+    out = tmp_path / "saved.igs"
+    notes = export_model(edited, out)
+    assert any("IGES" in n for n in notes) and any("hidden part" in n for n in notes)
+    back = cad_file_to_viewer_data(out, "IGES", Options())
+    assert back["bbox"]["size"] == pytest.approx([10, 10, 10], abs=1e-3)
+
+    # STEP を位置合わせした位置（+100 X に移す）で。
+    T = [[1, 0, 0, 100], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
+    edited["exportOptions"] = {"format": "step", "transform": T}
+    out = tmp_path / "moved.step"
+    notes = export_model(edited, out)
+    assert "Written at the position aligned to ①." in notes
+    back = cad_file_to_viewer_data(out, "STEP", Options())
+    assert back["bbox"]["min"][0] == pytest.approx(95, abs=1e-3) and back["bbox"]["max"][0] == pytest.approx(105, abs=1e-3)
+
+    # STL も同じ位置で（隠した部品の三角形は入らない）。
+    edited["exportOptions"] = {"format": "stl", "transform": T}
+    out = tmp_path / "moved.stl"
+    export_model(edited, out)
+    raw = out.read_bytes()
+    n = int(np.frombuffer(raw[80:84], dtype="<u4")[0])
+    tris = np.frombuffer(raw[84:], dtype=[("normal", "<f4", (3,)), ("v", "<f4", (3, 3)), ("attr", "<u2")], count=n)["v"].reshape(-1, 3)
+    assert tris[:, 0].min() == pytest.approx(95, abs=1e-3) and tris[:, 1].max() == pytest.approx(5, abs=1e-3)
+
+    # メッシュ（STL）の形は STEP・IGES にできない（理由を返す）。
+    stl_data = {"source": {"format": "STL", "path": str(out)}, "mesh": edited["mesh"], "faces": [], "exportOptions": {"format": "step"}}
+    with pytest.raises(ExportError, match="Save it as STL"):
+        export_model(stl_data, tmp_path / "x.step")

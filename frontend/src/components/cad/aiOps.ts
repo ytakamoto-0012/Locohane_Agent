@@ -27,7 +27,8 @@ export function zebraForAi(z: ZebraSettings): Record<string, unknown> {
   return {
     light: z.light,
     orientation: z.orientation,
-    stripes: z.stripes,
+    pitch: z.pitch,
+    dome_pitch_deg: z.domePitchDeg,
     width: z.width,
     rot_x_deg: z.rotXDeg,
     rot_y_deg: z.rotYDeg,
@@ -51,7 +52,7 @@ export function zebraForAi(z: ZebraSettings): Record<string, unknown> {
 }
 
 /** 3 点ゲージ・砥石の設定を、AI の panel_check 操作の項目名で表したもの。 */
-export function panelForAi(p: PanelCheckSettings): Record<string, unknown> {
+export function panelForAi(p: PanelCheckSettings, selectedOnly = false): Record<string, unknown> {
   return {
     kind: p.kind,
     length: p.length,
@@ -59,7 +60,7 @@ export function panelForAi(p: PanelCheckSettings): Record<string, unknown> {
     direction: p.direction,
     ...(p.lineDirection ? { line_direction: p.lineDirection } : {}),
     reference: p.reference,
-    spacing: p.spacing,
+    selected_only: selectedOnly,
     edge_shrink: p.edgeShrink !== false
   };
 }

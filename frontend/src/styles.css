@@ -823,6 +823,17 @@
   font-weight: 600;
 }
 
+/* 3 点ゲージ・砥石の「適用」（設定を変えて、まだ計算していないとき目立たせる）。 */
+.cad-viewer-chip.cad-viewer-apply {
+  font-weight: 600;
+}
+
+.cad-viewer-chip.cad-viewer-apply.attention {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+}
+
 /* 位置合わせで、次のクリックで拾うデータム。 */
 .cad-viewer-chip.picking {
   outline: 2px solid var(--accent);
@@ -3672,3 +3683,43 @@
 .chat-tutorial-card--docked .chat-tutorial-body p { margin: 0 0 6px; }
 .chat-tutorial-card--docked .chat-tutorial-actions { padding: 6px 12px; }
 .chat-tutorial-card--docked .chat-tutorial-actions button { padding: 6px 12px; }
+
+/* 3D ビューアの「保存」: 書き出すモデル・形式を選ぶ小さな窓（ボタンの上に開く）。 */
+.cad-viewer-save-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.cad-viewer-save-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 260px;
+  max-width: 340px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+  font-size: 12px;
+}
+
+.cad-viewer-save-menu label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cad-viewer-save-menu select {
+  flex: 1;
+  min-width: 0;
+}
+
+.cad-viewer-save-note {
+  opacity: 0.75;
+  line-height: 1.4;
+}

@@ -45,7 +45,7 @@ def test_panel_settings_ops() -> None:
     # 「ゼブラを平面の光源にして、原点から Y-1000 に置いて」のような細かい設定。
     actions, dropped = viewer_ai.validate_actions(
         [
-            {"op": "zebra", "light": "Plane", "view_fixed": False, "plane_base": [0, 0, 0], "plane_offset": {"x": 0, "y": -1000, "z": 0}, "stripes": 20},
+            {"op": "zebra", "light": "Plane", "view_fixed": False, "plane_base": [0, 0, 0], "plane_offset": {"x": 0, "y": -1000, "z": 0}, "pitch": 50},
             {"op": "curvature", "kind": "gauss", "range": [-0.01, 0.01]},
             {"op": "deviation", "tolerance": 0.05, "range": "auto"},
             {"op": "panel_check", "kind": "stoning", "length": 50, "line_direction": [1, 1, 0], "side": "both"},
@@ -64,7 +64,7 @@ def test_panel_settings_ops() -> None:
         "view_fixed": False,
         "plane_base": [0.0, 0.0, 0.0],
         "plane_offset": [0.0, -1000.0, 0.0],
-        "stripes": 20,
+        "pitch": 50.0,
     }
     assert actions[1]["range"] == {"min": -0.01, "max": 0.01}
     assert actions[2] == {"op": "deviation", "tolerance": 0.05, "range": "auto"}
@@ -258,7 +258,7 @@ def test_context_is_truncated() -> None:
 def test_context_trims_the_model_lists_and_keeps_the_state() -> None:
     # 部品の多いモデル: 一覧を後ろから削って収め、今の状態（state）は残し、JSON の形も保つ。
     parts = [{"id": i, "name": f"部品_{i}_" + "n" * 300} for i in range(60)]
-    state = {"selection": {"count": 3}, "settings": {"zebra": {"stripes": 12}}}
+    state = {"selection": {"count": 3}, "settings": {"zebra": {"pitch": 12}}}
     text = viewer_ai.context_text({"model": {"counts": {"parts": 60}, "parts": parts}, "state": state})
     assert len(text) <= viewer_ai.MAX_CONTEXT_CHARS
     ctx = json.loads(text)

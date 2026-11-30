@@ -23,8 +23,13 @@ export interface ZebraSettings {
   light: ZebraLight;
   /** 円筒・平面の蛍光灯の向き（ドームでは使わない）。 */
   orientation: ZebraOrientation;
-  /** 縞（蛍光灯）の数。 */
-  stripes: number;
+  /**
+   * 円筒・平面の蛍光灯の間隔（ピッチ。モデルの単位）。基準の 1 本（平面は位置を合わせる点、円筒は天井・手前の向き）から
+   * この間隔で並べる。円筒は筒（半径 3R）の周りに沿って測る。0 以下ならモデル半径からの既定。
+   */
+  pitch: number;
+  /** ドームの縞の間隔（緯度の度。赤道に 1 本を置き、この間隔で並べる）。 */
+  domePitchDeg: number;
   /** 明るい部分の割合（0.05〜0.95）。 */
   width: number;
   /**
@@ -80,8 +85,11 @@ export interface ZebraSettings {
   lineWidth: number;
 }
 
-/** 縞（蛍光灯）の数の上限。 */
-export const MAX_ZEBRA_STRIPES = 1000;
+/** ドームの縞の間隔の範囲（度）。 */
+export const MIN_DOME_PITCH_DEG = 0.2;
+export const MAX_DOME_PITCH_DEG = 90;
+/** 円筒・平面の蛍光灯の間隔の下限（モデル半径に対する割合。細かすぎて縞が画面で潰れないように）。 */
+const MIN_PITCH_RATIO = 0.002;
 /** 境界線の太さの範囲（CSS のピクセル）。 */
 export const MIN_LINE_WIDTH = 0.5;
 export const MAX_LINE_WIDTH = 10;
@@ -94,7 +102,8 @@ export function clampLineWidth(px: number): number {
 export const DEFAULT_ZEBRA: ZebraSettings = {
   light: 'dome',
   orientation: 'horizontal',
-  stripes: 12,
+  pitch: 0,
+  domePitchDeg: 15,
   width: 0.5,
   rotXDeg: 0,
   rotYDeg: 0,
@@ -121,7 +130,44 @@ export const DEFAULT_ZEBRA: ZebraSettings = {
  * モデル半径の 3 倍に置く。
  */
 export function defaultZebra(bbox: { min: number[]; max: number[] }): ZebraSettings {
-  return { ...DEFAULT_ZEBRA, ...defaultZebraLightPlacement(bbox, DEFAULT_ZEBRA.viewFixed), ...defaultZebraLightSize(bbox) };
+  return { ...DEFAULT_ZEBRA, ...defaultZebraLightPlacement(bbox, DEFAULT_ZEBRA.viewFixed), ...defaultZebraLightSize(bbox), pitch: defaultZebraPitch(bbox) };
+}
+
+/** 蛍光灯の間隔の既定値（平面のパネルの高さの既定を 12 等分した間隔を 2 桁に丸めた値）。 */
+export function defaultZebraPitch(bbox: { min: number[]; max: number[] }): number {
+  return Number(((2 * LIGHT_PLANE_HALF_SIZE * bboxRadius(bbox)) / 12).toPrecision(2));
+}
+
+/** 蛍光灯の間隔（ワールド。0 以下・数でない値はモデル半径からの既定。細かすぎる値は下限まで）。 */
+export function zebraPitch(zebra: ZebraSettings, radius: number): number {
+  const p = zebra.pitch;
+  const fallback = (2 * LIGHT_PLANE_HALF_SIZE * radius) / 12;
+  return Math.max(typeof p === 'number' && Number.isFinite(p) && p > 0 ? p : fallback, radius * MIN_PITCH_RATIO);
+}
+
+/** ドームの縞の間隔（度。範囲に丸める）。 */
+export function domePitchDeg(zebra: ZebraSettings): number {
+  const d = zebra.domePitchDeg;
+  return typeof d === 'number' && Number.isFinite(d) && d > 0 ? Math.max(MIN_DOME_PITCH_DEG, Math.min(MAX_DOME_PITCH_DEG, d)) : DEFAULT_ZEBRA.domePitchDeg;
+}
+
+/**
+ * 前の版の設定（縞の数 stripes）を間隔に直す（保存した設定を読むとき）。ドームは 180° / 本数、平面はパネルの高さ（垂直なら幅）/ 本数、
+ * 円筒は筒の周り（2π × 3R）/ 本数。
+ */
+export function migrateZebra(z: Partial<ZebraSettings> & { stripes?: number }, radius: number): Partial<ZebraSettings> {
+  const n = typeof z.stripes === 'number' && z.stripes > 0 ? z.stripes : null;
+  const { stripes: _drop, ...rest } = z;
+  void _drop;
+  if (!n) return rest;
+  const out: Partial<ZebraSettings> = { ...rest };
+  if (out.domePitchDeg === undefined) out.domePitchDeg = 180 / n;
+  if (out.pitch === undefined) {
+    const sizes = zebraLightHalfSizes({ ...DEFAULT_ZEBRA, ...rest } as ZebraSettings, radius);
+    out.pitch =
+      z.light === 'cylinder' ? (2 * Math.PI * LIGHT_GUIDE_RADIUS * radius) / n : (2 * (z.orientation === 'vertical' ? sizes.planeW : sizes.planeH)) / n;
+  }
+  return out;
 }
 
 /** モデルの半径（外接箱の対角線の半分。無ければ 100）。 */
@@ -307,7 +353,9 @@ void main() {
 const ZEBRA_LIGHTS_GLSL = /* glsl */ `
 uniform int uLight;       // 0 = ドーム, 1 = 円筒, 2 = 平面
 uniform int uVertical;    // 円筒・平面: 0 = 水平（蛍光灯が右向きに伸びる）, 1 = 垂直（上向きに伸びる）
-uniform float uStripes;
+uniform float uStripes;    // ドーム: 180° あたりの縞の数（= 180 / 間隔の度）
+uniform float uPitch;      // 円筒・平面: 蛍光灯の間隔（ワールド）
+uniform float uPlaneC0;    // 平面（水平）: パネルの中心から基準の蛍光灯までの下向きの距離（いちばん下の蛍光灯に合わせるとき）
 uniform float uWidth;
 uniform vec3 uUp;         // 照明の座標の上・手前（見る人の側）・右（ワールドの向き。X・Y・Z の回転を入れた後）
 uniform vec3 uFront;
@@ -365,21 +413,21 @@ float stripe(float s) {
 #endif
 }
 
-// ドーム（無限に遠い球）の向き d の明るさ。軸からの緯度で縞を決める。
+// ドーム（無限に遠い球）の向き d の明るさ。軸からの緯度で縞を決める（赤道に明るい帯の中心を置き、uStripes で並べる）。
 float domeAt(vec3 d, vec3 axis) {
-  return stripe(asin(clamp(dot(d, axis), -1.0, 1.0)) / 3.14159265 * uStripes);
+  return stripe(asin(clamp(dot(d, axis), -1.0, 1.0)) / 3.14159265 * uStripes + 0.5 * uWidth);
 }
 
-// 筒の上の点 q（中心からの位置を、軸に垂直な面へ写したもの）の明るさ。軸の周りの角度で決め、
-// floorDir が 0 でなければ、その向きから ±30 度の範囲（床）は暗い。
+// 筒の上の点 q（中心からの位置を、軸に垂直な面へ写したもの）の明るさ。軸の周りの角度で決め（基準の向き e1 に 1 本を置き、
+// 筒の周りに沿って uPitch の間隔で並べる）、floorDir が 0 でなければ、その向きから ±30 度の範囲（床）は暗い。
 float tubeAt(vec3 q, vec3 axis, vec3 e1, vec3 floorDir) {
   if (dot(floorDir, floorDir) > 0.5 && dot(normalize(q), floorDir) > 0.866) return 0.0;
   vec3 e2 = cross(axis, e1);
   float ang = atan(dot(q, e2), dot(q, e1));
-  return stripe(ang / 6.28318531 * uStripes + 0.5 * (1.0 - uWidth));
+  return stripe(ang * 3.0 * uRadius / uPitch + 0.5 * uWidth);
 }
 
-// モデルを囲む筒（軸 axis、モデルの中心を通る、半径 3R、長さ ±uTubeHalf）の内側に、軸に沿った蛍光灯が周りに uStripes 本並ぶ。
+// モデルを囲む筒（軸 axis、モデルの中心を通る、半径 3R、長さ ±uTubeHalf）の内側に、軸に沿った蛍光灯が周りに uPitch の間隔で並ぶ。
 // 反射の光線が筒に当たる位置の角度で明るさを決める（筒の中からの光線は、筒の長さの中なら必ず当たる。長さの外へ抜ける光線は暗い）。
 // floorDir が 0 でなければ、その向きから ±30 度の範囲（床）には蛍光灯を置かない。
 float tunnel(vec3 p, vec3 r, vec3 axis, vec3 e1, vec3 floorDir) {
@@ -410,15 +458,14 @@ vec3 tubeRef(vec3 axis) {
 }
 
 // 平面のパネル（中心からの位置 q）の明るさ。幅 2 × uPlaneHalf.x（右）・高さ 2 × uPlaneHalf.y（上）の長方形の外は暗い。
-// 水平なら上下の位置、垂直なら左右の位置で縞を決め、パネルをその向きに uStripes 等分した区画の真ん中に蛍光灯を 1 本ずつ置く
-// （i 本目の中心は −h + (i + 0.5) × 2h / uStripes。surfaceShading.ts の planeAnchorShift と同じ並び）。
+// 水平なら上下の位置、垂直なら左右の位置で縞を決め、基準の蛍光灯（位置を合わせる点。水平でいちばん下の蛍光灯に合わせるときは
+// パネルの中心から uPlaneC0 下）から uPitch の間隔で並べる（surfaceShading.ts の planeAnchorShift と同じ並び）。
 float panelAt(vec3 q) {
   float a = dot(q, uRight);
   float b = dot(q, uUp);
   if (abs(a) > uPlaneHalf.x || abs(b) > uPlaneHalf.y) return 0.0;
-  float c = uVertical == 1 ? a : b;
-  float h = uVertical == 1 ? uPlaneHalf.x : uPlaneHalf.y;
-  return stripe((c + h) / (2.0 * h) * uStripes - 0.5 + 0.5 * uWidth);
+  float c = uVertical == 1 ? a : b + uPlaneC0;
+  return stripe(c / uPitch + 0.5 * uWidth);
 }
 
 // 点 p（中心からの位置）から向き r の光線が平面のパネルに当たるところの明るさ（パネルの裏側へ向かう光線も、前に当たれば明るい）。
@@ -541,7 +588,9 @@ export function createSurfaceMaterial(): THREE.ShaderMaterial {
       uMode: { value: 1 },
       uLight: { value: 0 },
       uVertical: { value: 0 },
-      uStripes: { value: DEFAULT_ZEBRA.stripes },
+      uStripes: { value: 180 / DEFAULT_ZEBRA.domePitchDeg },
+      uPitch: { value: 1 },
+      uPlaneC0: { value: 0 },
       uWidth: { value: DEFAULT_ZEBRA.width },
       uSoft: { value: 0 },
       uEdgeMode: { value: 0 },
@@ -613,6 +662,8 @@ export function updateSurfaceUniforms(
   (u.uFront.value as THREE.Vector3).set(0, frontY, frontZ).applyQuaternion(_rot);
   (u.uRight.value as THREE.Vector3).set(1, 0, 0).applyQuaternion(_rot);
   const sizes = zebraLightHalfSizes(zebra, u.uRadius.value as number);
+  u.uPitch.value = zebraPitch(zebra, u.uRadius.value as number);
+  u.uPlaneC0.value = zebra.orientation === 'vertical' ? 0 : planeAnchorShift(zebra, u.uRadius.value as number);
   u.uTubeHalf.value = sizes.tube;
   (u.uPlaneHalf.value as THREE.Vector2).set(sizes.planeW, sizes.planeH);
   // 合わせる点（パネルの中心か、いちばん下の蛍光灯の中央）= 基準点 + X・Y・Z の距離（軸は回転と同じ）。パネルの中心は
@@ -632,14 +683,14 @@ function planeAnchorPoint(zebra: ZebraSettings, base: THREE.Quaternion): THREE.V
 
 /**
  * 位置を合わせる点から、パネルの中心までの（回した後の）上向きの距離。中心なら 0。いちばん下の蛍光灯なら、水平は
- * h − h / 本数（パネルを本数で等分した最下段の区画の真ん中。シェーダーの panelAt と同じ並び）、垂直は h（蛍光灯の下端）。
- * h はパネルの高さの半分。
+ * h − ピッチ / 2（いちばん下の蛍光灯をパネルの下辺からピッチの半分の高さに置く。シェーダーの panelAt と同じ並び）、
+ * 垂直は h（蛍光灯の下端）。h はパネルの高さの半分。
  */
 export function planeAnchorShift(zebra: ZebraSettings, radius: number): number {
   if (zebra.planeAnchor !== 'bottom') return 0;
   const h = zebraLightHalfSizes(zebra, radius).planeH;
   if (zebra.orientation === 'vertical') return h;
-  return h - h / Math.max(1, Math.min(MAX_ZEBRA_STRIPES, zebra.stripes));
+  return Math.max(0, h - zebraPitch(zebra, radius) / 2);
 }
 
 /**
@@ -765,6 +816,8 @@ export class ZebraBaseLines {
         uLight: su.uLight,
         uVertical: su.uVertical,
         uStripes: su.uStripes,
+        uPitch: su.uPitch,
+        uPlaneC0: su.uPlaneC0,
         uWidth: su.uWidth,
         uSoft: su.uSoft,
         uUp: su.uUp,
@@ -827,7 +880,7 @@ export function applySurfaceDisplay(material: THREE.ShaderMaterial, display: Sur
   if (z) {
     u.uLight.value = z.light === 'cylinder' ? 1 : z.light === 'plane' ? 2 : 0;
     u.uVertical.value = z.orientation === 'vertical' ? 1 : 0;
-    u.uStripes.value = Math.max(1, Math.min(MAX_ZEBRA_STRIPES, z.stripes));
+    u.uStripes.value = 180 / domePitchDeg(z);
     u.uWidth.value = Math.max(0.05, Math.min(0.95, z.width));
     u.uGloss.value = z.gloss ? 1 : 0;
     u.uSoft.value = z.soft ? Math.max(0.05, Math.min(1, z.softness)) : 0;
@@ -933,6 +986,8 @@ export class ZebraLightGuide {
         uLight: su.uLight,
         uVertical: su.uVertical,
         uStripes: su.uStripes,
+        uPitch: su.uPitch,
+        uPlaneC0: su.uPlaneC0,
         uWidth: su.uWidth,
         uSoft: su.uSoft,
         uUp: su.uUp,

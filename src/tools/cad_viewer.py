@@ -351,8 +351,9 @@ async def show_cad_viewer(
     viewer_ai_instruction: str = "",
     viewer_ai_auto_confirm: bool = False,
 ) -> tuple[str, dict | None]:
-    """Show a 3D model in an interactive viewer in the chat, and return the elements the user selects.
+    """Show a 3D model (CAD file, STL or CadQuery shape) in the 3D viewer in the chat, and return the elements the user selects.
 
+    This is the tool for any request to show or view a model in 3D ("3D表示", "3Dで見せて", "3Dビューアで開いて").
     The user can rotate, zoom and pan the model, select faces / edges / vertices (or whole parts of an
     assembly, or holes and outer boundaries of an open surface / mesh) by clicking, box selection, "select all" or "same color" / "same part / layer", hide parts / layers, change face and part
     colors, type an instruction for you, and press "Confirm". This tool waits for that, writes the geometry of
@@ -427,8 +428,7 @@ async def show_cad_viewer(
     For STL, IDs are mesh regions and have no CadQuery equivalent.
 
     How to edit a model reliably:
-      1. If a size needed for the change was not given by the user, ask the user (ask_user_choice)
-         instead of guessing it.
+      1. If a size needed for the change was not given by the user, ask the user instead of guessing it.
       2. After changing a model with code, call this tool with compare_with set to the previous version
          and check the numbers in model.check and diff (volume added / removed, holes before / after,
          warnings) before saying the edit is done. Do not rely on the picture alone.
@@ -618,9 +618,10 @@ async def _show_cad_viewer(
     # 閉じた・時間切れでも LLM へ伝える注意（書き出したモデル・自動で保存したビューア用データ）。
     extra: list[str] = []
     if target is not None and target.saved is not None:
+        tokens = [tok for _path, tok in target.exports.values()] or [target.saved_token]
         extra.append(
-            f"The user exported the 3D model with the viewer's colors and hidden parts applied to {target.saved_token} "
-            "(its download button is already in the chat; no need for provide_download)."
+            f"The user exported the 3D model from the viewer to {', '.join(tokens)} (colors and hidden parts applied; compared models "
+            "at their aligned position when chosen; the download buttons are already in the chat; no need for provide_download)."
         )
         if target.notes:
             extra.append("Notes on the exported file (tell the user if they matter): " + " / ".join(target.notes))
@@ -817,6 +818,8 @@ class _SaveTarget:
     data_path: Path | None = None
     saved: Path | None = None
     saved_token: str = ""
+    # 書き出したファイル（モデル・形式・位置合わせの組 → (パス, @N)）。同じ組は同じファイルを上書きする。
+    exports: dict[str, tuple[Path, str]] = field(default_factory=dict)
     # 最後に保存したときの書き出しの注意書き（確定したときに LLM にも伝える）。
     notes: list[str] = field(default_factory=list)
     # 書き出しの最中に持つ（同じビューアの保存を 1 つずつにし、確定したときに書き出しの終わりを待つため）。
@@ -846,11 +849,11 @@ def viewer_package(data_id: str) -> ViewerPackage | None:
     return _VIEWER_PACKAGES.get(data_id)
 
 
-def _model_path(target: _SaveTarget, suffix: str) -> Path:
-    src = target.data.get("source") or {}
+def _model_path(target: _SaveTarget, suffix: str, source: dict | None = None, label: str = "edited") -> Path:
+    src = source if source is not None else (target.data.get("source") or {})
     stem = Path(src["path"]).stem if src.get("path") else "cadquery"
     # 同じ秒に別のビューアが同じモデルを保存しても上書きし合わないよう、短い乱数を付ける。
-    return target.out_dir / f"{stem}_edited_{time.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}{suffix}"
+    return target.out_dir / f"{stem}_{label}_{time.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}{suffix}"
 
 
 def _initial_hidden(data: dict) -> set[int]:
@@ -1010,9 +1013,10 @@ async def sew_viewer_data(payload: dict[str, Any]) -> dict[str, Any]:
 async def save_viewer_edits(payload: dict[str, Any]) -> dict[str, Any]:
     """ビューアの「保存」ボタン（app.py の action_callback "cad_viewer_save"）。
 
-    変えた色・隠した部品を反映した 3D モデルを CAD ファイルに書き出し（src/cad/export_model.py。STEP 系 → STEP、
-    DXF → DXF、STL → 色付き STL）、@N に登録してチャットにダウンロードボタンを出す。同じビューアで何度保存しても
-    同じファイルを上書きする。ビューアは閉じない。
+    変えた色・隠した部品を反映した 3D モデルを CAD ファイルに書き出し（src/cad/export_model.py）、@N に登録してチャットに
+    ダウンロードボタンを出す。payload の format（"step" / "iges" / "stl" / "dxf"。省くと元の形式で決まる既定）で形式を、
+    model（0 = ①、1〜3 = ②③④）で書き出すモデルを選ぶ。②③④ は aligned（既定 true）なら ① に位置合わせした位置で書く
+    （色・隠した部品の変更は ① だけ）。同じビューアで同じ組を何度保存しても同じファイルを上書きする。ビューアは閉じない。
 
     Returns:
         {"ok": True, "path", "token", "color_changes", "notes"} か {"ok": False, "error"}。
@@ -1139,18 +1143,53 @@ async def _save_locked(target: _SaveTarget, payload: dict[str, Any]) -> dict[str
     from ..cad.export_model import output_suffix
 
     data = target.data
-    suffix = output_suffix(data)
+    raw_fmt = payload.get("format")
+    fmt = str(raw_fmt).lower() if isinstance(raw_fmt, str) and raw_fmt else None
+    raw_model = payload.get("model", 0)
+    model = raw_model if isinstance(raw_model, int) and not isinstance(raw_model, bool) else 0
+    entries = _comparison_entries(data)
+    if not 0 <= model <= len(entries):
+        return {"ok": False, "error": "There is no such model to export."}
+    aligned = payload.get("aligned") is not False
+    colors: list[dict[str, Any]] = []
+    if model == 0:
+        source_data = data
+    else:
+        # 比較モデル（②③④）は、そのモデルのビューア用データ（色・隠した部品の変更は無い）。
+        entry = entries[model - 1]
+        if entry.get("error") or not (entry.get("mesh") or {}).get("indices"):
+            return {"ok": False, "error": f"{_MARKS[model - 1]} could not be read, so it cannot be exported."}
+        source_data = entry
+    suffix = output_suffix(source_data, fmt)
     if suffix is None:
-        return {"ok": False, "error": "This model cannot be exported."}
-    # 色を当てたビューア用データを作るのは、大きなモデルでは数秒かかる（JSON の写し・三角形の色の書き換え）。
-    try:
-        colors = _valid_colors(data, payload.get("colors"))
-        edited, _changed = await asyncio.to_thread(_view_edits, data, payload, colors)
-    except Exception as e:  # noqa: BLE001 - 壊れたビューア用データ（LLM が書いた JSON 等）で落とさない
-        logger.warning("show_cad_viewer: could not apply the viewer edits", exc_info=True)
-        return {"ok": False, "error": f"could not apply the viewer's edits: {e}"}
-    edited["exportOptions"] = {"step_write_schema": str(_setting("cad_viewer_step_write_schema", "auto"))}
-    out = target.saved or _model_path(target, suffix)
+        src_fmt = str((source_data.get("source") or {}).get("format") or "")
+        if fmt in ("step", "iges") and src_fmt not in ("STEP", "IGES", "BREP", "BIN", "CADQUERY"):
+            return {"ok": False, "error": f"A {src_fmt or 'mesh'} model has no exact surfaces (B-rep), so it cannot be written as {fmt.upper()}. Save it as STL."}
+        return {"ok": False, "error": "This model cannot be exported in that format."}
+    options: dict[str, Any] = {"step_write_schema": str(_setting("cad_viewer_step_write_schema", "auto"))}
+    if fmt:
+        options["format"] = fmt
+    if model == 0:
+        # 色を当てたビューア用データを作るのは、大きなモデルでは数秒かかる（JSON の写し・三角形の色の書き換え）。
+        try:
+            colors = _valid_colors(data, payload.get("colors"))
+            edited, _changed = await asyncio.to_thread(_view_edits, data, payload, colors)
+        except Exception as e:  # noqa: BLE001 - 壊れたビューア用データ（LLM が書いた JSON 等）で落とさない
+            logger.warning("show_cad_viewer: could not apply the viewer edits", exc_info=True)
+            return {"ok": False, "error": f"could not apply the viewer's edits: {e}"}
+    else:
+        edited = {k: v for k, v in source_data.items() if k not in ("deviation", "comparisons", "baseSurface", "diff")}
+        if aligned:
+            state = _ALIGN_STATES.get(str(payload.get("save_id") or ""))
+            cmp_state = state.model(model - 1) if state is not None else None
+            T = cmp_state.transform if cmp_state is not None else (source_data.get("deviation") or {}).get("transform")
+            if T is not None:
+                options["transform"] = [[float(v) for v in row] for row in (T.tolist() if hasattr(T, "tolist") else T)]
+    edited["exportOptions"] = options
+    key = f"{model}:{fmt or 'default'}:{'aligned' if model and aligned else 'own'}"
+    previous = target.exports.get(key)
+    label = "edited" if model == 0 else ("aligned" if aligned else "export")
+    out = previous[0] if previous else _model_path(target, suffix, source_data.get("source") or {}, label)
     workdir = _resolve_exec_workdir()
     spec = _new_data_path(workdir, prefix="cad_export")
     tmp_out = out.with_name(f".{out.stem}.writing{out.suffix}")
@@ -1176,17 +1215,20 @@ async def _save_locked(target: _SaveTarget, payload: dict[str, Any]) -> dict[str
             tmp_out.unlink(missing_ok=True)
         except OSError:
             logger.warning("show_cad_viewer: could not remove %s", tmp_out, exc_info=True)
-    if target.saved is None:
-        target.saved = out
-        target.saved_token = next(
+    if previous is None:
+        token = next(
             iter(_register_path_memory([str(out)], description="3D model exported from the 3D viewer (show_cad_viewer)", thread_id=target.thread_id)),
             str(out),
         )
+        target.exports[key] = (out, token)
+    else:
+        token = previous[1]
+    target.saved, target.saved_token = out, token
     notes = _export_notes(stdout[0] if stdout else "")
     target.notes = notes
-    logger.info("show_cad_viewer: exported the model (%d color changes) to %s; notes: %s", len(colors), out, notes)
+    logger.info("show_cad_viewer: exported model %d as %s (%d color changes) to %s; notes: %s", model, fmt or "default", len(colors), out, notes)
     await _offer_download(out)
-    return {"ok": True, "path": str(out), "token": target.saved_token, "color_changes": len(colors), "notes": notes}
+    return {"ok": True, "path": str(out), "token": token, "color_changes": len(colors), "notes": notes}
 
 
 @dataclass
@@ -1315,8 +1357,12 @@ def _align_compute(
     dof: dict[str, int],
     datum_mode: str = "priority",
     pad_radius: float = 0.0,
+    matrix: Any = None,
+    restored_info: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """比較モデル 1 つを ① に合わせ直し、偏差を求め直す（重いのでスレッドで呼ぶ）。
+
+    method "transform" は matrix（このモデル → ① の 4×4）の位置にそのまま置く（前に開いたときの位置合わせを戻すとき）。
 
     ベストフィットは比較モデルを ① の表面に当てる。① の選んだ面・① の上で拾ったデータムで合わせるときは、① を比較モデルの
     表面に当てた変換（① → 比較モデル）を求めて逆にする（面・データムは ① の座標なので）。
@@ -1335,6 +1381,11 @@ def _align_compute(
         T, info = np.eye(4), {"method": "none"}
     elif method == "initial":
         T, info = model.initial_transform.copy(), dict((entry.get("deviation") or {}).get("alignment") or {"method": "none"})
+    elif method == "transform":
+        T = np.asarray(matrix, dtype=np.float64)
+        if T.shape != (4, 4) or not np.isfinite(T).all():
+            raise ValueError("the transform must be a 4x4 matrix of numbers")
+        info = dict(restored_info) if isinstance(restored_info, dict) else {"method": "restored"}
     elif method == "bestfit":
         T, info = align(model.target, state.base_index, "bestfit", start=model.transform)
     else:
@@ -1370,7 +1421,8 @@ def _align_compute(
 async def align_viewer_model(payload: dict[str, Any]) -> dict[str, Any]:
     """ビューアの「位置合わせ」（app.py の action_callback "cad_viewer_align"）。
 
-    payload: {save_id, models: [合わせる比較モデルの位置（0 = ②）。省くとすべて], method: "bestfit" | "faces" | "datum" | "reset" | "initial",
+    payload: {save_id, models: [合わせる比較モデルの位置（0 = ②）。省くとすべて], method: "bestfit" | "faces" | "datum" | "reset" | "initial" | "transform",
+    transforms: {"<位置>": 4×4（method "transform" のとき。このモデル → ①）}, alignments: {"<位置>": 前の位置合わせの記録（任意）},
     faces: [① の面の ID], datums: {A〜D（D は任意）: {type: "point", point: [x, y, z]}, H1・H2（基準穴、任意）: {type: "hole", center, axis, diameter, pin}。① の座標},
     datum_mode: "priority" | "average", pad_radius: 点のデータムの当て面の半径（0 以下で自動）, dof: {A, B, C}, tolerance}。
 
@@ -1385,7 +1437,7 @@ async def align_viewer_model(payload: dict[str, Any]) -> dict[str, Any]:
     if (cl.user_session.get("thread_id") or "_no_session") != state.thread_id:
         return {"ok": False, "error": "This viewer belongs to another conversation."}
     method = str(payload.get("method") or "")
-    if method not in ("bestfit", "faces", "datum", "reset", "initial"):
+    if method not in ("bestfit", "faces", "datum", "reset", "initial", "transform"):
         return {"ok": False, "error": f"unknown alignment method {method!r}"}
     raw_models = payload.get("models")
     if isinstance(raw_models, list):
@@ -1395,6 +1447,12 @@ async def align_viewer_model(payload: dict[str, Any]) -> dict[str, Any]:
         models = list(state.models)
     if not models:
         return {"ok": False, "error": "Choose the compared models (②③④) to align."}
+    raw_transforms = payload.get("transforms") if isinstance(payload.get("transforms"), dict) else {}
+    raw_alignments = payload.get("alignments") if isinstance(payload.get("alignments"), dict) else {}
+    if method == "transform":
+        models = [m for m in models if str(m.number) in raw_transforms]
+        if not models:
+            return {"ok": False, "error": "No transform was given for the chosen models."}
     n_faces = len(state.data.get("faces") or [])
     faces = _face_ids(payload.get("faces"), n_faces)
     raw_datums = payload.get("datums") if isinstance(payload.get("datums"), dict) else {}
@@ -1418,7 +1476,19 @@ async def align_viewer_model(payload: dict[str, Any]) -> dict[str, Any]:
             state.tolerance = float(tol)
         for model in models:
             try:
-                out = await asyncio.to_thread(_align_compute, state, model, method, faces, datums, dof, datum_mode, pad_radius)
+                out = await asyncio.to_thread(
+                    _align_compute,
+                    state,
+                    model,
+                    method,
+                    faces,
+                    datums,
+                    dof,
+                    datum_mode,
+                    pad_radius,
+                    raw_transforms.get(str(model.number)),
+                    raw_alignments.get(str(model.number)),
+                )
             except Exception as e:  # noqa: BLE001 - 点が足りない等は AlignError、壊れたデータでも落とさない
                 logger.info("show_cad_viewer: alignment of %s failed: %s", _MARKS[model.number], e)
                 errors.append({"model": model.number, "error": str(e)})

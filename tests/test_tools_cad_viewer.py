@@ -1619,3 +1619,42 @@ async def test_delegate_an_instruction_to_the_viewer_ai(env, tmp_path) -> None:
     assert "ai_instruction" not in _viewer.shown[-1]
     err = await _call(file_path=str(_cube_stl(tmp_path)), viewer_ai_auto_confirm=True)
     assert err.startswith("Error: viewer_ai_auto_confirm needs viewer_ai_instruction")
+
+
+@pytest.mark.asyncio
+async def test_restore_alignment_by_transform_and_save_aligned_compared_model(env, tmp_path) -> None:
+    """前に開いたときの位置合わせを method "transform" で戻せ、比較モデルを位置合わせした位置で STL に書き出せる。"""
+    pos, tris = _box_mesh(40, 20, 10)
+    nominal = _write_stl(tmp_path / "nominal.stl", pos[tris])
+    T_true = np.eye(4)
+    T_true[:3, 3] = [1.0, -0.5, 0.25]
+    scan = _write_stl(tmp_path / "scan.stl", _moved(T_true, pos)[tris])
+
+    async def on_show(props):
+        sid = props["save_id"]
+        res = await cad_viewer.align_viewer_model(
+            {"save_id": sid, "models": [0], "method": "transform", "transforms": {"0": T_true.tolist()}, "alignments": {"0": {"method": "bestfit"}}}
+        )
+        assert res["ok"] and res["results"][0]["alignment"]["method"] == "bestfit"
+        values = np.frombuffer(cad_viewer.viewer_package(res["results"][0]["values_id"]).path.read_bytes(), dtype="<f4")
+        assert np.abs(values).max() < 1e-3  # 戻した位置で偏差を求め直した
+        missing = await cad_viewer.align_viewer_model({"save_id": sid, "models": [0], "method": "transform", "transforms": {}})
+        assert missing["ok"] is False
+        # ② を位置合わせした位置で STL に（① の座標 = 元の箱と同じ範囲）。STL のメッシュは STEP にできない。
+        saved = await cad_viewer.save_viewer_edits({"save_id": sid, "model": 1, "format": "stl", "aligned": True})
+        assert saved["ok"] and saved["path"].endswith(".stl") and "_aligned_" in saved["path"]
+        raw = open(saved["path"], "rb").read()
+        n = struct.unpack("<I", raw[80:84])[0]
+        verts = np.frombuffer(raw[84:], dtype=[("n", "<f4", (3,)), ("v", "<f4", (3, 3)), ("a", "<u2")], count=n)["v"].reshape(-1, 3)
+        assert np.allclose(verts.min(axis=0), pos.min(axis=0), atol=1e-3)
+        step = await cad_viewer.save_viewer_edits({"save_id": sid, "model": 1, "format": "step"})
+        assert step["ok"] is False and "Save it as STL" in step["error"]
+        bad = await cad_viewer.save_viewer_edits({"save_id": sid, "model": 3, "format": "stl"})
+        assert bad["ok"] is False
+        return saved
+
+    _viewer.on_show = on_show
+    _viewer.response = {"submitted": True, "selected": []}
+    out = json.loads(await _call(file_path=nominal, compare_models=[scan], align="none"))
+    assert _viewer.on_show_result["ok"]
+    assert any("exported the 3D model" in n for n in out["notes"])

@@ -91,7 +91,8 @@ _OPS: dict[str, dict[str, str]] = {
         "show": "bool",
         "light": "zebra_light",
         "orientation": "zebra_orientation",
-        "stripes": "int",
+        "pitch": "num",
+        "dome_pitch_deg": "num",
         "width": "num",
         "rot_x_deg": "num",
         "rot_y_deg": "num",
@@ -123,7 +124,7 @@ _OPS: dict[str, dict[str, str]] = {
         "line_direction": "vec3",
         "side": "stoning_side",
         "reference": "panel_reference",
-        "spacing": "num",
+        "selected_only": "bool",
         "edge_shrink": "bool",
         "threshold": "num",
         "range": "range_auto",
@@ -379,7 +380,8 @@ Operations (fields other than 'op' are optional unless marked required):
 
 Settings of the panels (every field is optional; fields you leave out keep their current value, shown in state.settings):
 - zebra {show (default true: switch the display to zebra), light: dome|cylinder|plane, orientation: horizontal|vertical (stripe
-    direction of cylinder / plane lights), stripes (number of light tubes), width (bright part 0.05..0.95), rot_x_deg, rot_y_deg,
+    direction of cylinder / plane lights), pitch (spacing of the light tubes of cylinder / plane lights in model units, from the base
+    tube), dome_pitch_deg (stripe spacing of the dome in degrees), width (bright part 0.05..0.95), rot_x_deg, rot_y_deg,
     rot_z_deg (turn the light), plane_base [x, y, z] (base point of the plane light), plane_offset [dx, dy, dz] (plane light position
     from the base point), plane_anchor: center|bottom, tube_length, plane_width, plane_height, view_fixed, show_lights, gloss, soft,
     softness 0.05..1, frozen (freeze the reflection), base_lines, base_line_color, line_width, reset_light (back to the default placement)}
@@ -390,8 +392,9 @@ Settings of the panels (every field is optional; fields you leave out keep their
 - curvature {kind: mean|gauss|k1|k2|absmax, range: {min, max} or "auto", linked (keep min = -max)}: shows the curvature map
 - deviation {tolerance (±), range: {min, max} or "auto", linked}: shows the deviation map of ②③④
 - panel_check {kind (required): gauge|stoning, length, width (stone width, 0 = line), direction: auto|x|y|z|line,
-    line_direction [x, y, z] (with direction line), side: low|high|both (stoning), reference: shape|deviation, spacing (0 = auto),
-    edge_shrink, threshold (± green band), range: {min, max} or "auto"}: shows the 3-point gauge / stoning map
+    line_direction [x, y, z] (with direction line), side: low|high|both (stoning), reference: shape|deviation,
+    selected_only (compute only on the selected faces of ① and the same area of ②③④), edge_shrink, threshold (± green band),
+    range: {min, max} or "auto"}: shows the 3-point gauge / stoning map and starts computing it (a result for the same settings is reused)
 - colormap {out_of_range (color values outside the range), over_color, under_color, zebra_overlay: off|stripes|lines (zebra over the
     color map), value_pins (click shows a value label), value_region, value_linked, clear_value_labels}
 - selection_settings {hole_angle_deg (holes grouped as the same direction), hole_size_tol (number, or null = off),

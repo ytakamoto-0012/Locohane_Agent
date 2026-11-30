@@ -8,7 +8,7 @@
  * 「中心からの位置 ÷ 半径」を今のモデルの中心と半径に直す。同じモデルならそのまま元に戻り、
  * 別のモデルでも大きさの比で同じ見え方・同じ照明の当たり方になる。three.js は使わない（本体のバンドルに入れる）。
  */
-import { DEFAULT_ZEBRA, type ZebraSettings } from './surfaceShading';
+import { DEFAULT_ZEBRA, migrateZebra, type ZebraSettings } from './surfaceShading';
 
 type Vec3 = [number, number, number];
 type Quat = [number, number, number, number];
@@ -91,7 +91,8 @@ export function applyView(
     frozenQ: isVec(cam.frozenQ, 4) ? (cam.frozenQ as Quat) : null
   };
 
-  const saved = (b.zebra ?? {}) as Partial<ZebraSettings>;
+  // 前の版の設定（蛍光灯の本数 stripes）は、保存したときのモデルの大きさで間隔に直す。
+  const saved = migrateZebra((b.zebra ?? {}) as Partial<ZebraSettings> & { stripes?: number }, from.radius);
   const zebra = { ...current } as ZebraSettings;
   for (const key of Object.keys(DEFAULT_ZEBRA) as (keyof ZebraSettings)[]) {
     const v = saved[key];
@@ -105,5 +106,6 @@ export function applyView(
   zebra.tubeLength = length(zebra.tubeLength);
   zebra.planeWidth = length(zebra.planeWidth);
   zebra.planeHeight = length(zebra.planeHeight);
+  zebra.pitch = length(zebra.pitch);
   return { camera, zebra };
 }

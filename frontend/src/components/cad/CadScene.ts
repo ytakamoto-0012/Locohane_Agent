@@ -288,6 +288,15 @@ const PICK_PIXELS_LINE = 6;
 const PICK_PIXELS_POINT = 9;
 // クリックとドラッグ（回転）を分けるしきい値（ピクセル）。
 const CLICK_MOVE_PIXELS = 4;
+/** 視点を動かしている間に解像度を下げる三角形の数（表示しているモデルの合計。解析の表示ではこの半分から）。 */
+const INTERACTIVE_TRIANGLES = 1_500_000;
+/** 視点が止まってから元の解像度に戻すまでの時間（ミリ秒）。 */
+const INTERACTION_REST_MS = 200;
+/** マウスを乗せたときの当たり判定がこれより遅ければ（ミリ秒）、マウスが止まってから HOVER_REST_MS 後に判定する。 */
+const SLOW_HOVER_MS = 30;
+const HOVER_REST_MS = 80;
+/** 色の配列のうち GPU へ送り直す範囲の数の上限（超えたら 1 つにまとめる）。 */
+const MAX_UPDATE_RANGES = 64;
 // 選択・ホバー中のエッジを重ねて描く太線の幅（ピクセル。WebGL の通常の線は 1px 固定のため）。
 const HIGHLIGHT_LINE_WIDTH = 3.5;
 // 視点を合わせるとき、形がちょうど画面に収まる距離に掛ける余白。
@@ -556,7 +565,10 @@ export class CadScene {
     // Shift + ホイール・中ボタンの画角変更（めまい効果）は使わない。
     this.controls.unsetMouseAction('WHEEL', 'SHIFT');
     this.controls.unsetMouseAction(1, 'SHIFT');
-    this.controls.addEventListener('change', () => this.requestRender());
+    this.controls.addEventListener('change', () => {
+      this.noteInteraction();
+      this.requestRender();
+    });
     // ArcballControls は右ドラッグの移動・カーソル位置への拡大縮小で、カメラと一緒に回転の中心（内部のギズモ）も
     // 動かす。指定した回転中心があれば、操作が終わるたびにその点へ戻す（戻さないと移動で中心が外れる）。
     this.controls.addEventListener('end', () => this.restoreFixedPivot());
@@ -2886,6 +2898,7 @@ export class CadScene {
   }
 
   resize(): void {
+    // 解像度を下げて動かしている途中に大きさが変わっても、止まったときに元へ戻す（noteInteraction）。
     const w = Math.max(this.container.clientWidth, 1);
     const h = Math.max(this.container.clientHeight, 1);
     const size = this.renderer.getSize(new THREE.Vector2());
@@ -2925,6 +2938,9 @@ export class CadScene {
   }
 
   dispose(): void {
+    window.clearTimeout(this.interactionTimer);
+    window.clearTimeout(this.hoverTimer);
+    if (this.hoverRaf) cancelAnimationFrame(this.hoverRaf);
     this.resizeObserver.disconnect();
     this.controls.dispose();
     this.container.removeEventListener('pointerdown', this.trackPane, true);
@@ -3098,7 +3114,11 @@ export class CadScene {
     if (this.mesh) {
       const attr = this.mesh.geometry.getAttribute('color') as THREE.BufferAttribute;
       const arr = attr.array as Float32Array;
+      // 面の頂点はどれも同じ色なので、先頭の頂点が同じなら書き換えない。GPU へは変わった範囲だけ送る
+      // （マウスを乗せた面が変わるたびに 80 万頂点の色をすべて送り直すと、大きなモデルで画面が引っかかる）。
+      const colorRanges = new DirtyRanges();
       this.faceVertexRanges.forEach(([lo, hi], id) => {
+        if (hi <= lo) return;
         const state = this.stateOf('face', id);
         const part = this.data.faces[id]?.part;
         // 変えた色（null は「色なし」に戻した = テーマの既定色。undefined は変えていない）。
@@ -3106,25 +3126,35 @@ export class CadScene {
         if (changed === undefined) changed = overrideOf(overrides.parts, part);
         // ファイルの色（頂点色）は、色を持つ面だけに使う（色の無い面はテーマの既定色）。
         if (state === null && changed === undefined && !modelColor && this.baseFaceColors && this.data.faces[id]?.color) {
-          arr.set(this.baseFaceColors.subarray(lo * 3, hi * 3), lo * 3);
+          const b = this.baseFaceColors;
+          if (arr[lo * 3] === b[lo * 3] && arr[lo * 3 + 1] === b[lo * 3 + 1] && arr[lo * 3 + 2] === b[lo * 3 + 2]) return;
+          arr.set(b.subarray(lo * 3, hi * 3), lo * 3);
+          colorRanges.add(lo * 3, hi * 3);
           return;
         }
         const c = pick(state, changed ? colorOf(changed) : baseFace);
+        if (arr[lo * 3] === Math.fround(c.r) && arr[lo * 3 + 1] === Math.fround(c.g) && arr[lo * 3 + 2] === Math.fround(c.b)) return;
         for (let v = lo; v < hi; v++) {
           arr[v * 3] = c.r;
           arr[v * 3 + 1] = c.g;
           arr[v * 3 + 2] = c.b;
         }
+        colorRanges.add(lo * 3, hi * 3);
       });
-      attr.needsUpdate = true;
+      colorRanges.apply(attr);
       // 解析表示（ゼブラ・曲率・偏差）での強調。頂点色は使わないので、状態だけを頂点ごとに持たせる。
       if (this.hlAttr) {
         const hl = this.hlAttr.array as Float32Array;
+        const hlRanges = new DirtyRanges();
         this.faceVertexRanges.forEach(([lo, hi], id) => {
+          if (hi <= lo) return;
           const state = this.stateOf('face', id);
-          hl.fill(state === 'selected' ? 2 : state === 'hover' ? 1 : 0, lo, hi);
+          const value = state === 'selected' ? 2 : state === 'hover' ? 1 : 0;
+          if (hl[lo] === value && hl[hi - 1] === value) return;
+          hl.fill(value, lo, hi);
+          hlRanges.add(lo, hi);
         });
-        this.hlAttr.needsUpdate = true;
+        hlRanges.apply(this.hlAttr);
       }
     }
     if (this.lines && this.edgePositions) {
@@ -3786,6 +3816,37 @@ export class CadScene {
     }
     // ドラッグ（回転・移動）中は当たり判定をしない（重いモデルで操作が引っかかるため）。
     if (e.buttons !== 0) return;
+    // 当たり判定（三角形をすべて調べる）は重いので、マウスが動くたびではなく 1 フレームに 1 回、最後の位置だけで行う。
+    // 前の判定が遅かった（大きなモデル）ときは、マウスが止まってから行う（動かしている間に画面が引っかからないように）。
+    this.hoverPoint = { x: e.clientX, y: e.clientY };
+    if (this.lastHoverMs > SLOW_HOVER_MS) {
+      window.clearTimeout(this.hoverTimer);
+      this.hoverTimer = window.setTimeout(() => this.processHover(), HOVER_REST_MS);
+      return;
+    }
+    if (!this.hoverRaf)
+      this.hoverRaf = requestAnimationFrame(() => {
+        this.hoverRaf = 0;
+        this.processHover();
+      });
+  };
+
+  private hoverPoint: { x: number; y: number } | null = null;
+  private hoverRaf = 0;
+  private hoverTimer = 0;
+  private lastHoverMs = 0;
+
+  /** 最後にマウスを乗せた位置の当たり判定（handlePointerMove が 1 フレームに 1 回・止まってから呼ぶ）。 */
+  private processHover(): void {
+    const p = this.hoverPoint;
+    if (!p) return;
+    const started = performance.now();
+    this.hoverAt(p.x, p.y);
+    this.lastHoverMs = performance.now() - started;
+  }
+
+  private hoverAt(clientX: number, clientY: number): void {
+    const e = { clientX, clientY };
     if (this.datumPicking) {
       // データムを拾うモードでは、拾う点（穴なら穴の中心）に印を出す。
       const pick = this.pickModels(e.clientX, e.clientY).includes(0) ? this.withPick(0, () => this.datumPickAt(e.clientX, e.clientY)) : null;
@@ -3806,7 +3867,7 @@ export class CadScene {
       if (this.surfaceDisplay.mode === 'scalar') this.callbacks.onScalarHover?.(this.scalarAtLastHit());
     }
     this.setHover(item);
-  };
+  }
 
   /** マウスを乗せている要素を変える（そのモデルの状態で浮かせ、前のモデルの浮かせを消す）。 */
   private setHover(item: CadSelection | null): void {
@@ -3832,11 +3893,52 @@ export class CadScene {
   }
 
   private readonly handlePointerLeave = () => {
+    // 待っている当たり判定は捨てる（離れた後に浮かせが戻らないように）。
+    this.hoverPoint = null;
+    window.clearTimeout(this.hoverTimer);
     this.setHoverMarker(null);
     this.callbacks.onScalarHover?.(null);
     this.callbacks.onComparisonHover?.(null);
     this.setHover(null);
   };
+
+  /**
+   * 視点を動かしている間（回転・移動・拡大縮小）は、三角形の多い表示で描画の解像度（ピクセル比）を下げて軽くし、
+   * 止まって INTERACTION_REST_MS 経ったら元に戻して描き直す（80 万三角形 × 数モデルのゼブラでも回せるように）。
+   */
+  private noteInteraction(): void {
+    const low = this.interactivePixelRatio();
+    if (low === null) return;
+    if (this.renderer.getPixelRatio() !== low) this.renderer.setPixelRatio(low);
+    window.clearTimeout(this.interactionTimer);
+    this.interactionTimer = window.setTimeout(() => {
+      const full = window.devicePixelRatio || 1;
+      if (this.renderer.getPixelRatio() !== full) {
+        this.renderer.setPixelRatio(full);
+        this.render();
+      }
+    }, INTERACTION_REST_MS);
+  }
+
+  /** 視点を動かしている間のピクセル比（下げなくてよい軽い表示なら null）。 */
+  private interactivePixelRatio(): number | null {
+    const full = window.devicePixelRatio || 1;
+    let tris = 0;
+    for (let k = 0; k < Math.max(1, this.models.length); k++) {
+      const st = this.stateOfModel(k);
+      const idx = st?.baseIndices as Uint32Array | null | undefined;
+      const mesh = st?.mesh as THREE.Mesh | null | undefined;
+      if (idx && mesh && (k === 0 || this.comparisons[k - 1]?.group.visible || this.split !== 'single')) tris += idx.length / 3;
+    }
+    // 解析の表示（ゼブラ・カラーマップ）は 1 ピクセルごとの計算が重いので、少ない三角形から下げる。
+    const heavyShading = this.surfaceDisplay.mode !== 'normal' || !!this.deviationDisplay;
+    const limit = heavyShading ? INTERACTIVE_TRIANGLES / 2 : INTERACTIVE_TRIANGLES;
+    if (tris < limit) return null;
+    const ratio = Math.min(full, tris >= limit * 4 ? 0.75 : 1);
+    return ratio < full ? ratio : null;
+  }
+
+  private interactionTimer = 0;
 
   private requestRender(): void {
     if (this.renderQueued) return;
@@ -3990,6 +4092,31 @@ function triangleCrossesRect(ax: number, ay: number, bx: number, by: number, cx:
   const s2 = (cx - bx) * (py - by) - (cy - by) * (px - bx);
   const s3 = (ax - cx) * (py - cy) - (ay - cy) * (px - cx);
   return (s1 >= 0 && s2 >= 0 && s3 >= 0) || (s1 <= 0 && s2 <= 0 && s3 <= 0);
+}
+
+/**
+ * 書き換えた配列の範囲を集め、GPU へはその範囲だけを送る（範囲が多すぎるときは、まとめて 1 つの範囲にする）。
+ * 何も変わっていなければ送らない。
+ */
+class DirtyRanges {
+  private readonly list: [number, number][] = [];
+
+  add(start: number, end: number): void {
+    const last = this.list[this.list.length - 1];
+    if (last && start <= last[1]) last[1] = Math.max(last[1], end);
+    else this.list.push([start, end]);
+  }
+
+  apply(attr: THREE.BufferAttribute): void {
+    if (!this.list.length) return;
+    attr.clearUpdateRanges();
+    if (this.list.length > MAX_UPDATE_RANGES) {
+      const lo = Math.min(...this.list.map((r) => r[0]));
+      const hi = Math.max(...this.list.map((r) => r[1]));
+      attr.addUpdateRange(lo, hi - lo);
+    } else for (const [a, b] of this.list) attr.addUpdateRange(a, b - a);
+    attr.needsUpdate = true;
+  }
 }
 
 /** starts（昇順）のうち value 以下で最大のものの位置（範囲の番号）。空の範囲（同じ starts が続く）は後ろを選ぶ。 */

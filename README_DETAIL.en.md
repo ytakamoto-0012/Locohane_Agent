@@ -1997,10 +1997,10 @@ and does not stop at the top or bottom; in exchange, the up direction is not kep
     name), reset colors; face / edge / vertex display; views, fit all, fit the selection, rotation about a screen axis, expand; origin axes, local
     axes, PMI labels; zebra, curvature, deviation, 3-point gauge, stoning; saved (zebra) views; measuring by elements (R, distance between 2 elements,
     point to edge, between planes) and opening the measuring mode; undo / redo; sewing, alignment, compared model display and saving. Every number,
-    on/off switch and choice of the panels and the toolbar can be set too: zebra (`zebra`: light type, direction, number and width of stripes,
+    on/off switch and choice of the panels and the toolbar can be set too: zebra (`zebra`: light type, direction, pitch (degrees for the dome) and width of stripes,
     rotation, base point and position of the plane light, sizes, fixed to the view / model, gloss, softness, frozen projection, boundary lines,
     light reset), curvature (`curvature`: kind, range), deviation (`deviation`: tolerance, range), 3-point gauge / stoning (`panel_check`: length,
-    width, direction (also as a direction vector instead of 2 clicked points), side, reference, spacing, edge shrink, threshold, range), color maps
+    width, direction (also as a direction vector instead of 2 clicked points), side, reference, selected faces only, edge shrink, threshold, range; computed after it is applied), color maps
     (`colormap`: out-of-range colors, zebra overlay, value labels), selection settings (`selection_settings`: hole grouping angle and size tolerance,
     bend angle of connected faces, box selection mode), display (`display`: difference from the previous version, left panel, alignment settings),
     compared models (`compare`: opacity, split, visibility, edges, colors, model per pane), alignment settings (`align`: target model, datum mode,
@@ -2117,11 +2117,16 @@ and does not stop at the top or bottom; in exchange, the up direction is not kep
   unit vectors and the formula local = [x·(p−o), y·(p−o), z·(p−o)]), and each element in the selection file and each measurement gets `local` with its points
   and directions in local coordinates (the world values stay as they are). A left-handed set is marked "(left-handed)" and the AI is warned. The systems found
   are also in `model.local_axes` (up to 5).
-- **Save (💾)**: exports the 3D model with the changed colors and hidden parts applied to `<original file name>_edited_<date time>.<ext>` in the
-  working folder (or this thread's `_tmp_` folder if it is not writable), registers it as an `@N`, and posts its download button in the chat
-  (without waiting for the LLM's `provide_download`; a `cl.File` keeps the content at the time it is sent, so it is posted again after each overwrite).
-  The viewer stays open, and pressing it again overwrites the same file. The output format follows the original format (`src/cad/export_model.py`,
-  run in the subprocess `src/cad/run_cad.py --export`):
+- **Save (💾)**: opens a small window to choose the model (① or a compared model ②③④) and the format, then "Export" writes
+  `<original file name>_edited_<date time>.<ext>` (`_aligned_` for ②③④, `_export_` when not aligned) in the working folder (or this thread's `_tmp_`
+  folder if it is not writable), registers it as an `@N`, and posts its download button in the chat (without waiting for the LLM's `provide_download`;
+  a `cl.File` keeps the content at the time it is sent, so it is posted again after each overwrite). The viewer stays open, and the same choice (model,
+  format, alignment) overwrites the same file. The formats depend on the original (`export_formats` in `src/cad/export_model.py`, run in the subprocess
+  `src/cad/run_cad.py --export`): B-rep (STEP, IGES, BREP, BIN, CadQuery code) → STEP, IGES, STL; DXF → DXF, STL; STL → STL only (a mesh has no exact
+  surfaces, so it cannot become STEP or IGES; the reason is returned if asked). IGES writes the XCAF document with `IGESCAFControl_Writer` (colors and
+  names; no PMI). STL uses the display triangles (without hidden parts; face colors in VisCAM / SolidView style). With "Write at the aligned position"
+  (on by default) ②③④ are written moved by their current alignment (that model → ①): STEP / IGES as one placement of the whole model, STL by moving
+  the vertices (DXF cannot be moved). Color and display changes of ②③④ are not written. The default formats (no format chosen, and the AI's `save`):
   - STEP, IGES, BREP, binary BREP and CadQuery code → **STEP**. The shape is read again from the original file (for code, from the `.brep` written next to the
     viewer data when it was made), with part names, part colors and face colors (only faces whose color differs from their part). Hidden parts are left out.
   - DXF → **DXF**. A copy of the original file with the layer colors changed and hidden layers turned off (shown layers are turned on and thawed).
@@ -2129,6 +2134,20 @@ and does not stop at the top or bottom; in exchange, the up direction is not kep
   - STL → **colored binary STL** (VisCAM / SolidView style, one color per face = planar region; faces without a color stay uncolored).
   The `@N` of the exported file reaches the LLM in the `notes` of the tool's return value. The exported file can be passed as `file_path` to open it again.
   The button calls the app's action_callback `cad_viewer_save` (`save_viewer_edits` in `src/tools/cad_viewer.py`), which is accepted only while that viewer waits for an answer.
+- **Restoring the previous state** (`frontend/src/components/cad/viewerMemory.ts`): the view, the analysis display and its settings (zebra,
+  curvature, deviation, 3-point gauge, stoning, color maps, value callouts), split view and pane models, visibility / colors / opacity of compared
+  models, face / edge / vertex display, origin axes, PMI, the left panel, the selection kind, hole and connected-face settings, alignment panel
+  settings and the AI panel are kept per set of models (files of ① and ②③④) in the browser's localStorage (0.6 s after a change, every 3 s, on
+  closing and when leaving the page), and restored once the same set is drawn again (so closing by mistake does not lose the setup). When the shape
+  summary (size and element counts) is the same, datums, the local coordinate system, "selected faces only" and the alignment (only models moved from
+  their opening position; placed again with method `transform` of the backend's `cad_viewer_align`, which recomputes the deviations) are restored too.
+  Selection, color changes and hidden elements are not restored (they would go to the AI on confirm). Up to 40 sets (oldest removed). Shapes made by
+  CadQuery code are not kept.
+- **Drawing large models**: frames are drawn only when the view or display changes. When the shown models have more than 1.5 million triangles in
+  total (750,000 for zebra / color maps), the drawing resolution (pixel ratio) is lowered to 1 (0.75 above 6 million) only while the view moves, and
+  restored and redrawn 0.2 s after it stops. Hover hit tests (three.js's Raycaster checks every triangle) run at most once per frame for the last
+  position, and after the mouse rests for 80 ms when the previous test took over 30 ms. Colors changed by hover / selection are sent to the GPU only for
+  the vertex ranges of the changed faces (`DirtyRanges` in `CadScene.ts`; before, all 800k vertex colors were sent each time).
 - **Automatic save of the viewer data**: when you "Confirm" or "Close" after changing colors, hidden parts or the per-kind display, the viewer data
   with those changes is written automatically to `cad_view_edited_<date time>.json` in this thread's `_tmp_` folder and passed to the LLM as
   `viewer_data` in the return value (after the error message when closed). Colors go into both the faces' `color` and the triangle vertex colors,
@@ -2193,14 +2212,17 @@ switch the face display (press again for the normal display). Drawing is done by
   "Soft" blurs the borders between white and black into a gradual shading (like tube lights seen through frosted glass; the stripes stay where they are).
   "Softness" (0.05–1) sets the width of the change at each border as a fraction of the narrower of the bright and dark bands (at 1 the change reaches the
   middle of the bands; with width 0.5 it is close to a sine wave).
-  Count (1 to 1000), width (share of the light part) and rotation about X / Y / Z (degrees, applied X then Y then Z; the dome and cylinder turn about the
+  Pitch, width (share of the light part) and rotation about X / Y / Z (degrees, applied X then Y then Z; the dome and cylinder turn about the
   model center, the plane about its anchor (panel center or bottom tube)) can be changed, and the lights can be fixed to the view (stripes move as you rotate; the rotation axes
   are screen right / up / toward you) or to the model (room lights with world +Z up and −Y in front; the rotation axes are world X / Y / Z). The plane panel's
   anchor is placed at the X / Y / Z distance (model units, same axes as rotation) from a base point. The base point is the origin by default; press "Base point"
   and click on a face, edge or vertex to move it there (the same operation as setting the rotation center; "Origin" puts it back, Esc stops).
   The anchor is chosen with two radio buttons, "Panel center" (default) and "Bottom tube" (the center of the lowest tube; the lower end of the tubes, i.e. the middle of
-  the panel's bottom edge, when they run vertically), which makes it easy to place the lights by height above the floor. The tubes sit one in the
-  middle of each of the equal sections the panel is split into (none is cut at the edges).
+  the panel's bottom edge, when they run vertically), which makes it easy to place the lights by height above the floor. The tubes are laid out by pitch
+  (spacing), not count: for plane and cylinder lights in model units from the base tube (the plane's anchor = panel center or bottom tube, the bottom
+  tube sitting half a pitch above the panel's lower edge; for the cylinder the ceiling when horizontal, the front when vertical), measured around the
+  tube (radius 3R) for the cylinder; for the dome in degrees of latitude from one at the equator. Defaults: the default plane panel height divided by
+  12, and 15° for the dome. Settings saved by older versions (a count) are converted when read (`migrateZebra` in `surfaceShading.ts`).
   The default distance is 3 × the model radius toward you (−Y when fixed to the model, view Z when fixed to the view). The panel faces along the lights'
   front direction. "Reset lights" puts the rotation, base point and distance back to these defaults (the light shape and stripe settings are kept).
   **Saved settings** (the first row of the zebra settings): "Save" stores the current view (camera direction, position, zoom, rotation center, the point set with
@@ -2223,7 +2245,7 @@ switch the face display (press again for the normal display). Drawing is done by
   "Show lights" (the checkbox on the line above "Drag to adjust") draws the lights in 3D (`ZebraLightGuide`): their shape (a sphere of radius 3R for the dome, a tube of radius 3R and ±4R along the axis
   for the cylinder, a panel with side 8R for the plane; R is the model radius; the shape itself is very faint), the center line of each tube (bright
   stripe) on it and the axis (arrow; for the plane, from the panel toward the model; the plane also gets a mark at the base point and a line from it to the panel center). The lines use the same shader formula as the model (with
-  `ZEBRA_LINES` defined to draw center lines instead of bands; wide bands would hide the model), so count, width, rotation, position and the
+  `ZEBRA_LINES` defined to draw center lines instead of bands; wide bands would hide the model), so pitch, width, rotation, position and the
   view / model fixing show up as they are. Zoom out to see all of it. Lines on the near side are drawn faint
   and the far wall strong so the stripes on the model stay visible.
   "Freeze" remembers the camera orientation at that moment and keeps computing the stripe reflection (and lights fixed to the view) from it, so the
@@ -2236,7 +2258,7 @@ switch the face display (press again for the normal display). Drawing is done by
   the lines and the stripes shows how the surfaces differ.
 - **Zebra overlay**: "Zebra overlay" on the settings row of the curvature, deviation, 3-point gauge and stoning color maps overlays zebra stripes on the
   color map. "Stripes" darkens the dark bands (read the colors in the bright bands); "Borders" draws black lines on the borders between white and black.
-  The lights, count, width, rotation, freezing and so on come from the zebra settings (`ScalarDisplay.zebraOverlay`). "Freeze" is also shown while overlaid.
+  The lights, pitch, width, rotation, freezing and so on come from the zebra settings (`ScalarDisplay.zebraOverlay`). "Freeze" is also shown while overlaid.
 - **Curvature**: mean, Gaussian, max / min principal curvature and curvature magnitude (max |k|) as a rainbow color map with a legend at the bottom right.
   The sign is "convex toward the outward normal = positive" (+1/R on the outside of a sphere, −1/R inside a hole). The range can be typed in Min / Max, and
   "Auto" sets it again from 2-98% of the values (centered on 0 except for the magnitude). The value and radius of curvature under the mouse are shown below.
@@ -2257,9 +2279,21 @@ switch the face display (press again for the normal display). Drawing is done by
 appearance check of car outer panels (doors, hoods, ...) where a pressed part is checked with a 3-point gauge or a stone (the same idea as the Surface
 Defect Map of ZEISS INSPECT, formerly GOM Inspect, and Three Point Gauging / virtual stoning of AutoForm and JSTAMP). Open it with "3-point gauge" or
 "Stoning" on the toolbar; values are drawn as a color map (green within ± threshold, lows = negative light blue to blue, highs = positive yellow to red).
-The computation runs in the browser (in small steps so the page does not freeze; it reruns 0.3 s after a setting changes) and does not change the
-return value to the AI (the screenshot taken when confirming with an instruction shows it). Range, value callouts and "values of all models" work as
-for curvature and deviation.
+It does not change the return value to the AI (the screenshot taken when confirming with an instruction shows it). Range, value callouts and
+"values of all models" work as for curvature and deviation.
+
+- **Apply / Cancel**: changing a setting does not compute; values are computed when "Apply" is pressed (while settings are changed but not computed,
+  "Apply" is highlighted and "Settings changed" is shown; the previous result stays until then). "Cancel" stops a running computation. The AI's
+  `panel_check` applies automatically after setting the values.
+- **Parallel computation** (`frontend/src/components/cad/panelCompute.ts`, `panelWorker.ts`): the computation runs in Web Workers off the page's thread;
+  CPU count − 1 workers (at most 6, 3 on low-memory devices) are split among ① ② ③ ④ so ② ③ ④ are computed at the same time, and the analysis points
+  of one model are handed out 1500 at a time to the workers of its group (cancel stops handing out the next batch). Workers keep the mesh index, so it
+  is not rebuilt the second time; closing the analysis stops the workers and frees their memory.
+- **Cache**: results are kept by the combination of shape (an id made from vertices and triangles), alignment transform, settings and region, in the
+  browser's memory and in IndexedDB (`locohane-cad-panel`; above 512 MB in total the least recently used are removed). The same combination is read
+  without computing, also after switching kinds, setting values back or reopening the viewer ("saved result" is shown in the status).
+- **Selected faces only**: when on, values are computed only on the selected faces of ①, and on ② ③ ④ only where the matching point of ① (found as in
+  "Diff to ①" below) lies on those faces (faster than the whole surface). Without selected faces it asks to select faces of ① first.
 
 - **3-point gauge**: a rule with the given pitch (distance between the two end pins) rests on the surface; value = center height − mean height of the
   ends (along the outward normal). Convex = positive, concave (low) = negative. For a sphere of radius R it is pitch² / 8R.
@@ -2273,9 +2307,17 @@ for curvature and deviation.
   the stone the deepest value). Every direction is projected onto each tangent plane; compared models get the rotation of their alignment so the
   direction matches ①. An axis nearly parallel to the normal gives no value. Initially the gauge uses X and the stone Auto.
 - **Single / Diff to ①**: "Single" measures each model's shape as it is (design curvature is included). "Diff to ①" (available, and initially
-  selected, when compared models have deviations from ①) uses the deviation from ① instead of the section height: the gauge equals actual minus
-  nominal gauge value and the stone acts as if the nominal shape were flattened, so only surface defects remain, not design curvature (① gets no
-  value and is gray). Deviations follow re-alignment.
+  selected, when compared models have deviations from ①) finds, for each point p of a compared model, the matching point q on ①, applies the same rule
+  or stone in the same direction and length to both shapes, and uses the difference of the section heights (② − ①). q is found by moving p into ①'s
+  coordinates, stepping back by its deviation from ①, and casting the normal line of p onto ①'s triangles (also the opposite way for meshes with
+  flipped normals; only where the normals agree with cos ≥ 0.7; no value where ① has no matching point). The direction on ① is ②'s direction moved
+  into ①'s coordinates and projected onto ①'s tangent plane. The gauge equals actual minus nominal gauge value and the stone acts as if the nominal
+  shape were flattened, so design curvature does not count (① gets no value and is gray); the gap and tilt between the models cancel out in the
+  difference of the sections. Earlier versions used the closest-point deviation of each vertex as the section height, so values were disturbed where
+  ② runs past the edge of ① (the closest point sticks to the edge and gives a slanted distance), between the two skins of a ① with thickness, and by
+  the chord error of ①'s triangles, which gave patterns unrelated to surface defects for models with a gap such as before / after springback. Shrink at
+  edges uses the shorter of ② and ①. Values follow re-alignment. A change of the overall bend (curvature changed by springback) is a real difference
+  in shape and stays in the values; to see only local dents, use the stone in "Single" (shallow bends do not touch on convex surfaces).
 - **Reading a section**: from point p with normal n along direction d, it steps outward (4 steps per side for the gauge, 12 for the stone), predicts
   the next height from the previous two, and reads the height where the line through that point parallel to n crosses the triangles sharing the
   nearby vertices (looked up in a hashed uniform grid), so it follows curved surfaces. Triangles whose normal differs from n by 72 degrees or more
@@ -2288,11 +2330,13 @@ for curvature and deviation.
   In "Single" the shorter pitch gives smaller values (pitch² / 8R on a sphere), but "Diff to ①" compares as is. When off, the gauge skips directions
   whose ends are off the surface and the stone uses what it reads if each side reaches a quarter of the length.
 - **Progress**: while computing, a progress bar is shown at the top left of the 3D view (in split view, under the file name of each pane, for that
-  pane's model).
-- **Spacing**: values are computed at one vertex per grid cell (and rough normal direction) of the spacing (0 = auto = 1/30 of the length); other
-  vertices are filled from points within 1.5 spacings weighted by distance. Default threshold 0.01, default length/pitch 100 (a quarter of the
-  diagonal for models with a diagonal below 400). With 40k vertices (16k computed points), auto stoning takes about 1 s and the gauge about 0.5 s;
-  with 100k vertices auto stoning takes about 5 s.
+  pane's model). When done, the status shows the number of points, the spacing and the seconds taken.
+- **Spacing (automatic)**: values are computed at one vertex per grid cell (and rough normal direction) of the spacing; other vertices are filled from
+  points within 1.5 spacings weighted by distance (with "Selected faces only", a vertex whose nearest analysis point has no value gets none, so the
+  border is sharp). The spacing is not entered but chosen automatically: 1/25 of the length, widened for large areas so a model has about 60,000
+  analysis points (never finer than half the edge length). The indexes (merging coincident vertices, grids) use integer hash tables instead of
+  string keys. Default threshold 0.01, default length/pitch 100 (a quarter of the diagonal for models with a diagonal below 400). On a surface with
+  800k vertices (one thread) the gauge (X) takes about 1 s and auto stoning with width 20 about 24 s (divided by the number of workers).
 
 **Deviation from the base model, alignment and split view** (`compare_models`, `align`, `src/cad/reference.py`, `src/cad/align.py`): the shape of
 `file_path` (or `code`) is **① the base model** (the nominal CAD etc.). Give up to 3 models to compare (scanned STLs, other versions; STEP, IGES, BREP, BIN,

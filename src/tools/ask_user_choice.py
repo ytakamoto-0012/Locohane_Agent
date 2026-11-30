@@ -36,7 +36,8 @@ async def ask_user_choice(question: str, choices: list[str], multi_select: bool 
     """Ask the user to make a choice needed to continue the conversation, in multiple-choice form.
 
     Use it when you want the user to pick one (or several) of multiple ways or policies.
-    If you need a free-text answer, use AskUserQuestion.
+    If you need a free-text answer, use AskUserQuestion. It shows text choices only; to show a model
+    in 3D, call show_cad_viewer.
 
     "Other (free text)" and "Cancel" options are always added automatically to the choices shown.
     If "Other" is chosen, a free-text input is shown next and its answer is returned. "Cancel"

@@ -19,8 +19,8 @@ import {
 import { fmtNum, fmtScalar } from './measure';
 import { NumberInput } from './NumberInput';
 import { SavedViewsRow, type SavedViewsProps } from './SavedViewsRow';
-import { PANEL_DIRECTIONS, STONING_SIDES, effectiveSpacing, type PanelCheckSettings } from './panelInspection';
-import { CURVATURE_KINDS, MAX_LINE_WIDTH, MAX_ZEBRA_STRIPES, MIN_LINE_WIDTH, ZEBRA_OVERLAY_KINDS, clampLineWidth, legendGradient, type ZebraOverlayKind, type CurvatureKind, type OutOfRangeColors, type ScalarScheme, type ZebraLight, type ZebraOrientation, type ZebraPlaneAnchor, type ZebraSettings } from './surfaceShading';
+import { PANEL_DIRECTIONS, STONING_SIDES, type PanelCheckSettings } from './panelInspection';
+import { CURVATURE_KINDS, MAX_DOME_PITCH_DEG, MAX_LINE_WIDTH, MIN_DOME_PITCH_DEG, MIN_LINE_WIDTH, ZEBRA_OVERLAY_KINDS, clampLineWidth, legendGradient, type ZebraOverlayKind, type CurvatureKind, type OutOfRangeColors, type ScalarScheme, type ZebraLight, type ZebraOrientation, type ZebraPlaneAnchor, type ZebraSettings } from './surfaceShading';
 
 export type AnalysisMode = 'normal' | 'zebra' | 'curvature' | 'deviation' | 'gauge' | 'stoning';
 /** 外板の面ひずみの解析（3 点ゲージ・砥石。panelInspection.ts）か。 */
@@ -223,14 +223,26 @@ export function AnalysisSettingsRow(p: SettingsProps) {
           </>
         )}
         <span className="cad-viewer-sep" />
-        <NumberField
-          label={t('cad.zebra.stripes')}
-          value={z.stripes}
-          step={1}
-          min={1}
-          max={MAX_ZEBRA_STRIPES}
-          onChange={(v) => p.onZebra({ ...z, stripes: Math.round(v) })}
-        />
+        {z.light === 'dome' ? (
+          <NumberField
+            label={t('cad.zebra.domePitch')}
+            title={t('cad.zebra.domePitchTitle')}
+            value={z.domePitchDeg}
+            step={1}
+            min={MIN_DOME_PITCH_DEG}
+            max={MAX_DOME_PITCH_DEG}
+            onChange={(v) => v > 0 && p.onZebra({ ...z, domePitchDeg: Math.max(MIN_DOME_PITCH_DEG, Math.min(MAX_DOME_PITCH_DEG, v)) })}
+          />
+        ) : (
+          <NumberField
+            label={t('cad.zebra.pitch')}
+            title={t(z.light === 'cylinder' ? 'cad.zebra.pitchCylinderTitle' : 'cad.zebra.pitchPlaneTitle')}
+            value={z.pitch}
+            step={offsetStep([z.pitch])}
+            min={0}
+            onChange={(v) => v > 0 && p.onZebra({ ...z, pitch: v })}
+          />
+        )}
         <NumberField label={t('cad.zebra.width')} title={t('cad.zebra.widthTitle')} value={z.width} step={0.05} min={0.05} max={0.95} onChange={(v) => p.onZebra({ ...z, width: v })} />
         <button
           type="button"
@@ -474,16 +486,31 @@ export function AnalysisSettingsRow(p: SettingsProps) {
       )}
       <span className="cad-viewer-sep" />
       <label className="cad-viewer-chip" title={t('cad.valueLabel.pinTitle')}>
-        <input type="checkbox" checked={p.valuePins} onChange={(e) => p.onValuePins(e.target.checked)} />
+        <input
+          type="checkbox"
+          checked={p.valuePins}
+          onChange={(e) => {
+            // 「範囲の最大値」とは切り替え（オンにするともう片方はオフ）。
+            p.onValuePins(e.target.checked);
+            if (e.target.checked) p.onValueRegion(false);
+          }}
+        />
         {t('cad.valueLabel.pin')}
       </label>
       <label className="cad-viewer-chip" title={t('cad.valueLabel.regionTitle')}>
-        <input type="checkbox" checked={p.valueRegion} disabled={!p.valuePins} onChange={(e) => p.onValueRegion(e.target.checked)} />
+        <input
+          type="checkbox"
+          checked={p.valueRegion}
+          onChange={(e) => {
+            p.onValueRegion(e.target.checked);
+            if (e.target.checked) p.onValuePins(false);
+          }}
+        />
         {t('cad.valueLabel.region')}
       </label>
       {p.valueLinkable && (
         <label className="cad-viewer-chip" title={t('cad.valueLabel.linkTitle')}>
-          <input type="checkbox" checked={p.valueLinked} disabled={!p.valuePins} onChange={(e) => p.onValueLinked(e.target.checked)} />
+          <input type="checkbox" checked={p.valueLinked} disabled={!p.valuePins && !p.valueRegion} onChange={(e) => p.onValueLinked(e.target.checked)} />
           {t('cad.valueLabel.link')}
         </label>
       )}
@@ -547,9 +574,17 @@ function FreezeButton({ zebra, onZebra }: { zebra: ZebraSettings; onZebra: (z: Z
   );
 }
 
-export type PanelCheckState = { kind: 'idle' } | { kind: 'busy'; progress: number } | { kind: 'done'; points: number; spacing: number } | { kind: 'error'; message: string };
+export type PanelCheckState =
+  | { kind: 'idle' }
+  | { kind: 'busy'; progress: number }
+  | { kind: 'done'; points: number; spacing: number; seconds: number | null }
+  | { kind: 'cancelled' }
+  | { kind: 'error'; message: string };
 
-/** 3 点ゲージ・砥石の設定の行（長さ・幅・向き・調べる側・単体か基準との差・解析点の間隔）と、計算の進み具合。 */
+/**
+ * 3 点ゲージ・砥石の設定の行（単体か基準との差・長さ・幅・向き・調べる側・縁で縮めるか・選択した面のみ）と、
+ * 「適用」「キャンセル」・計算の状態。設定を変えても計算はせず、「適用」で求める。
+ */
 export function PanelCheckRow(p: {
   settings: PanelCheckSettings;
   onSettings: (s: PanelCheckSettings) => void;
@@ -559,6 +594,14 @@ export function PanelCheckRow(p: {
   linePicking: boolean;
   linePoints: number;
   onLinePicking: (on: boolean) => void;
+  /** ① の選んだ面だけで求めるか・選んでいる ① の面の数。 */
+  selectedOnly: boolean;
+  selectedFaces: number;
+  onSelectedOnly: (on: boolean) => void;
+  /** 今の設定の結果をまだ出していない（「適用」で求める）。 */
+  needsApply: boolean;
+  onApply: () => void;
+  onCancel: () => void;
   state: PanelCheckState;
   units: string;
 }) {
@@ -566,6 +609,7 @@ export function PanelCheckRow(p: {
   const s = p.settings;
   const gauge = s.kind === 'gauge';
   const unit = p.units !== 'unknown' ? p.units : '';
+  const busy = p.state.kind === 'busy';
   return (
     <div className="cad-viewer-measure-bar cad-viewer-analysis-bar" role="group" aria-label={t(`cad.analysis.${s.kind}` as MessageKey)}>
       {(['shape', 'deviation'] as const).map((r) => (
@@ -637,22 +681,39 @@ export function PanelCheckRow(p: {
         <input type="checkbox" checked={s.edgeShrink !== false} onChange={(e) => p.onSettings({ ...s, edgeShrink: e.target.checked })} />
         {t('cad.panel.edgeShrink')}
       </label>
-      <NumberField
-        label={t('cad.panel.spacing')}
-        title={t('cad.panel.spacingTitle', { auto: fmtNum(effectiveSpacing({ ...s, spacing: 0 })) })}
-        value={s.spacing}
-        step={1}
-        min={0}
-        onChange={(v) => p.onSettings({ ...s, spacing: Math.max(0, v) })}
-      />
+      <label className="cad-viewer-chip" title={t('cad.panel.selectedOnlyTitle')}>
+        <input type="checkbox" checked={p.selectedOnly} onChange={(e) => p.onSelectedOnly(e.target.checked)} />
+        {t('cad.panel.selectedOnly', { count: p.selectedFaces })}
+      </label>
+      <span className="cad-viewer-sep" />
+      <button
+        type="button"
+        className={`cad-viewer-chip cad-viewer-apply${p.needsApply && !busy ? ' attention' : ''}`}
+        disabled={busy}
+        title={t('cad.panel.applyTitle')}
+        onClick={p.onApply}
+      >
+        {t('cad.panel.apply')}
+      </button>
+      {busy && (
+        <button type="button" className="cad-viewer-chip" title={t('cad.panel.cancelTitle')} onClick={p.onCancel}>
+          {t('cad.panel.cancel')}
+        </button>
+      )}
       <span className="cad-viewer-unit" role="status">
         {p.state.kind === 'busy'
-          ? ''
-          : p.state.kind === 'done'
-            ? t('cad.panel.done', { points: p.state.points, spacing: fmtNum(p.state.spacing) })
-            : p.state.kind === 'error'
-              ? p.state.message
-              : ''}
+          ? t('cad.panel.computing', { pct: Math.round(p.state.progress * 100) })
+          : p.needsApply && p.state.kind !== 'error'
+            ? t('cad.panel.needsApply')
+            : p.state.kind === 'done'
+              ? p.state.seconds === null
+                ? t('cad.panel.doneCached', { points: p.state.points, spacing: fmtNum(p.state.spacing) })
+                : t('cad.panel.done', { points: p.state.points, spacing: fmtNum(p.state.spacing), seconds: p.state.seconds.toFixed(1) })
+              : p.state.kind === 'cancelled'
+                ? t('cad.panel.cancelled')
+                : p.state.kind === 'error'
+                  ? p.state.message
+                  : ''}
       </span>
     </div>
   );

@@ -104,8 +104,10 @@ import {
   type PanelCheckState,
   type RangeState
 } from './cad/CadAnalysisPanel';
-import { computePanelCheck, normalsFromInt16, type PanelCheckKind, type PanelCheckSettings, type PanelMeshInput } from './cad/panelInspection';
-import { autoRange, clampLineWidth, defaultZebra, defaultZebraLightPlacement, defaultZebraLightSize, curvatureValues, DEFAULT_OUT_OF_RANGE, MAX_ZEBRA_STRIPES, type CurvatureKind, type SurfaceDisplay, type ZebraOverlay, type ZebraOverlayKind, type ZebraSettings } from './cad/surfaceShading';
+import { normalsFromInt16, type PanelCheckKind, type PanelCheckSettings } from './cad/panelInspection';
+import { loadViewerMemory, sameKind, saveViewerMemory, shapeSignature, viewerMemoryKey, type ViewerMemory } from './cad/viewerMemory';
+import { PanelComputePool, meshFingerprint, panelResultCache, settingsKey, transformKey, type PanelJobSpec, type PanelModelMesh, type PanelResult } from './cad/panelCompute';
+import { autoRange, clampLineWidth, CURVATURE_KINDS, defaultZebra, defaultZebraLightPlacement, defaultZebraLightSize, curvatureValues, DEFAULT_OUT_OF_RANGE, MAX_DOME_PITCH_DEG, migrateZebra, MIN_DOME_PITCH_DEG, ZEBRA_OVERLAY_KINDS, type CurvatureKind, type SurfaceDisplay, type ZebraOverlay, type ZebraOverlayKind, type ZebraSettings } from './cad/surfaceShading';
 
 const KIND_LABEL: Record<CadKind, MessageKey> = {
   face: 'cad.kind.face',
@@ -577,8 +579,27 @@ function withoutLoops(s: EditSnapshot): EditSnapshot {
 
 type SaveState ={ kind: 'idle' } | { kind: 'saving' } | { kind: 'saved'; path: string; notes: string[] } | { kind: 'error'; message: string };
 
+/** 書き出せる形式（src/cad/export_model.py の export_formats と同じ。先頭が既定）。 */
+type ExportFormat = 'step' | 'iges' | 'stl' | 'dxf';
+function exportFormatsOf(d: { source?: { format?: string }; mesh?: { indices?: CadBuffer } } | null): ExportFormat[] {
+  if (!d) return [];
+  const fmt = d.source?.format ?? '';
+  const mesh = !!d.mesh?.indices;
+  if (['STEP', 'IGES', 'BREP', 'BIN', 'CADQUERY'].includes(fmt)) return mesh ? ['step', 'iges', 'stl'] : ['step', 'iges'];
+  if (fmt === 'DXF') return mesh ? ['dxf', 'stl'] : ['dxf'];
+  return mesh || fmt === 'STL' ? ['stl'] : [];
+}
+
 /** 3 点ゲージ・砥石のしきい値（±。この内側を緑で描く）の既定値（モデルの単位。外板の面ひずみはおよそ 0.01〜0.05mm で見える）。 */
 const PANEL_THRESHOLD_DEFAULT = 0.01;
+
+/** 単位行列（位置合わせの変換の無い比較モデル）。 */
+const IDENTITY4 = [
+  [1, 0, 0, 0],
+  [0, 1, 0, 0],
+  [0, 0, 1, 0],
+  [0, 0, 0, 1]
+];
 
 /** 3 点ゲージ・砥石の初めの設定（長さは 100。小さいモデルは対角線の 1/4。比較モデルに偏差があれば基準との差）。 */
 function defaultPanelSettings(bbox: { min: number[]; max: number[] }, diff: boolean): Record<PanelCheckKind, PanelCheckSettings> {
@@ -589,7 +610,6 @@ function defaultPanelSettings(bbox: { min: number[]; max: number[] }, diff: bool
     width: 0,
     side: 'low' as const,
     reference: diff ? ('deviation' as const) : ('shape' as const),
-    spacing: 0,
     lineDirection: null,
     edgeShrink: true
   };
@@ -896,8 +916,9 @@ function CadViewerPanel({
     const m = Math.max(max, tolerance * 3);
     return { min: Math.min(min, -m), max: m, auto: true };
   }, [devRange, allDeviation, tolerance]);
-  // 外板の面ひずみ（3 点ゲージ・砥石。cad/panelInspection.ts）。設定は種類ごと、値はモデルごと（0 = ①、1〜3 = ②③④）。
-  // 基準との差は比較モデルの ① からの偏差で求めるので、① には値が無い（灰色）。
+  // 外板の面ひずみ（3 点ゲージ・砥石。cad/panelInspection.ts の計算を cad/panelCompute.ts の Worker で並列に回す）。
+  // 設定は種類ごと、値はモデルごと（0 = ①、1〜3 = ②③④）。① との差は ②③④ だけに値が出る（① は灰色）。
+  // 設定を変えても計算はせず、「適用」で求める（同じ形・位置・設定・範囲の結果はキャッシュから読み、計算しない）。
   const panelMode = isPanelMode(analysisMode) ? analysisMode : null;
   const [panelSettings, setPanelSettings] = useState<Record<PanelCheckKind, PanelCheckSettings>>(() => defaultPanelSettings(data.bbox, hasReference));
   const panel = panelMode ? panelSettings[panelMode] : null;
@@ -907,82 +928,176 @@ function CadViewerPanel({
   const [panelState, setPanelState] = useState<PanelCheckState>({ kind: 'idle' });
   // 計算中のモデルごとの進み具合（0〜1。null = 計算しない・済んだ）。3D 表示の左上（画面分割では各画面のファイル名の下）にバーで出す。
   const [panelProgress, setPanelProgress] = useState<(number | null)[]>([]);
+  // 「選択した面のみ」: ① の選んだ面だけで求め、②③④ も ① のその面に対応する範囲だけで求める。
+  const [panelSelectedOnly, setPanelSelectedOnly] = useState(false);
+  const panelFaces = useMemo(
+    () => [...new Set(baseSelection.filter((s) => s.kind === 'face').map((s) => s.id))].sort((a, b) => a - b),
+    [baseSelection]
+  );
+  // 今出している値を求めたときの要求（今の要求と違えば「適用」を促す）。
+  const [panelShownKey, setPanelShownKey] = useState('');
+  const panelAbort = useRef<AbortController | null>(null);
+  const panelPool = useRef<PanelComputePool | null>(null);
+  // AI が panel_check を当てたら増やす（設定を反映した後で「適用」する）。
+  const [panelApplyTick, setPanelApplyTick] = useState(0);
   // 向きの 2 点指定: クリックで拾っている最中か・拾った点（① の座標）。
   const [linePicking, setLinePicking] = useState(false);
   const [linePoints, setLinePoints] = useState<Vec3[]>([]);
   const linePickingOn = linePicking && panel?.direction === 'line';
   const panelOpen = panelMode !== null;
-  // 三角形・法線は開いたときに 1 回だけ読む。
-  const panelMeshes = useMemo(() => {
+  // 三角形・法線・形の識別は開いたときに 1 回だけ作る。
+  const panelMeshes = useMemo<(PanelModelMesh | null)[] | null>(() => {
     if (!panelOpen) return null;
-    const read = (mesh: { positions: CadBuffer; indices: CadBuffer } | undefined, normals: CadBuffer | undefined) => {
+    const read = (mesh: { positions: CadBuffer; indices: CadBuffer; faceRanges?: [number, number][] } | undefined, normals: CadBuffer | undefined, faces: boolean) => {
       if (!mesh?.positions || !mesh.indices) return null;
       const positions = decodeFloat32(mesh.positions);
-      return { positions, indices: decodeUint32(mesh.indices), normals: normalsFromInt16(decodeInt16(normals), positions.length / 3) };
+      const indices = decodeUint32(mesh.indices);
+      return {
+        positions,
+        indices,
+        normals: normalsFromInt16(decodeInt16(normals), positions.length / 3),
+        faceRanges: faces ? (mesh.faceRanges ?? null) : null,
+        key: meshFingerprint(positions, indices)
+      };
     };
-    return [read(data.mesh, data.analysis?.normals), ...comparisons.map((c, i) => (usable[i] ? read(c.mesh, c.analysis?.normals) : null))];
+    return [read(data.mesh, data.analysis?.normals, true), ...comparisons.map((c, i) => (usable[i] ? read(c.mesh, c.analysis?.normals, false) : null))];
   }, [panelOpen, data, comparisons, usable]);
+  // 今の設定で求めるもの（モデルごとの仕事とキャッシュのキー）。求められないときはその理由。
+  const panelRequest = useMemo(() => {
+    if (!panel || !panelMeshes) return null;
+    if (panel.direction === 'line' && !panel.lineDirection) return { error: t('cad.panel.needLine') };
+    const region = panelSelectedOnly ? panelFaces : null;
+    if (region && !region.length) return { error: t('cad.panel.needFaces') };
+    const diff = panel.reference === 'deviation';
+    const models = panelMeshes.flatMap((m, k) => (m && (!diff || (k > 0 && deviationValues[k - 1])) ? [k] : []));
+    if (!models.length) return { error: t('cad.panel.noTarget') };
+    const sk = settingsKey(panel);
+    const rk = region ? region.join(',') : '';
+    const jobs: PanelJobSpec[] = models.map((k) => {
+      const T = k > 0 ? (compareTransforms.current[k - 1] ?? IDENTITY4) : null;
+      return { model: k, axesRows: T ? [0, 1, 2].map((i) => [T[i][0], T[i][1], T[i][2]]) : null, toBase: T, field: k > 0 ? deviationValues[k - 1] : null };
+    });
+    const keys = jobs.map((j) =>
+      [panelMeshes[j.model]!.key, j.model > 0 && (diff || region) ? panelMeshes[0]!.key : '', transformKey(j.toBase), sk, rk].join('|')
+    );
+    return { jobs, keys, settings: panel, region, key: keys.join('#') };
+    // compareTransforms は位置を合わせ直すと deviationValues と一緒に変わる。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [panel, panelMeshes, panelSelectedOnly, panelFaces, deviationValues, t]);
+  const panelRequestRef = useRef(panelRequest);
+  panelRequestRef.current = panelRequest;
+  /** 求めた（キャッシュから読んだ）値を出す。 */
+  const showPanel = useCallback((req: { jobs: PanelJobSpec[]; key: string }, results: PanelResult[], seconds: number | null) => {
+    const vals: (Float32Array | null)[] = [null, null, null, null];
+    req.jobs.forEach((j, i) => (vals[j.model] = results[i].values));
+    setPanelValues(vals);
+    setPanelShownKey(req.key);
+    setPanelState({
+      kind: 'done',
+      points: results.reduce((n, r) => n + r.points, 0),
+      spacing: Math.max(...results.map((r) => r.spacing)),
+      seconds
+    });
+  }, []);
+  // 種類（3 点ゲージ・砥石）を切り替えたら前の値は消す（同じ設定の結果がキャッシュにあれば下で出す）。
   useEffect(() => {
     setPanelValues([]);
+    setPanelShownKey('');
     setPanelRange(null);
+    setPanelState({ kind: 'idle' });
   }, [panelMode]);
+  // 設定・位置・範囲が変わったら、その結果がキャッシュにあれば計算せずに出す（無ければ「適用」を待つ）。
   useEffect(() => {
-    if (!panel || !panelMeshes) return;
-    if (panel.direction === 'line' && !panel.lineDirection) {
-      setPanelValues([]);
-      setPanelState({ kind: 'error', message: t('cad.panel.needLine') });
+    if (!panelRequest || 'error' in panelRequest || panelRequest.key === panelShownKey) return;
+    let alive = true;
+    void (async () => {
+      const hits = await Promise.all(panelRequest.keys.map((k) => panelResultCache.get(k)));
+      if (!alive || hits.some((h) => !h)) return;
+      showPanel(panelRequest, hits as PanelResult[], null);
+    })();
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [panelRequest]);
+  /** 「適用」: 今の設定で求める（キャッシュにあるモデルは読むだけ）。 */
+  const applyPanel = useCallback(async () => {
+    const req = panelRequestRef.current;
+    if (!req) return;
+    if ('error' in req) {
+      setPanelState({ kind: 'error', message: req.error ?? '' });
       return;
     }
+    const meshes = panelMeshes;
+    if (!meshes) return;
+    panelAbort.current?.abort();
     const ctrl = new AbortController();
-    // 設定を打っている間に何度も求めないよう、少し待ってから求める（新しい設定が来たら前の計算は止める）。
-    const timer = window.setTimeout(async () => {
-      const jobs = panelMeshes.flatMap((m, k) => (m && (panel.reference !== 'deviation' || (k > 0 && deviationValues[k - 1])) ? [k] : []));
-      if (!jobs.length) {
-        setPanelValues([]);
-        setPanelState({ kind: 'error', message: t('cad.panel.noTarget') });
-        return;
-      }
-      const out: (Float32Array | null)[] = panelMeshes.map(() => null);
-      setPanelProgress(panelMeshes.map((_, k) => (jobs.includes(k) ? 0 : null)));
-      const setModelProgress = (k: number, f: number | null) => setPanelProgress((cur) => cur.map((x, i) => (i === k ? f : x)));
-      let points = 0;
-      let spacing = 0;
+    panelAbort.current = ctrl;
+    const cached = await Promise.all(req.keys.map((k) => panelResultCache.get(k)));
+    if (ctrl.signal.aborted) return;
+    const todo = req.jobs.filter((_, i) => !cached[i]);
+    const results = cached.slice();
+    const started = performance.now();
+    if (todo.length) {
+      const pool = (panelPool.current ??= new PanelComputePool());
+      const fractions = new Map(todo.map((j) => [j.model, 0]));
+      setPanelProgress([0, 1, 2, 3].map((k) => (fractions.has(k) ? 0 : null)));
+      setPanelState({ kind: 'busy', progress: 0 });
       try {
-        for (let j = 0; j < jobs.length; j++) {
-          const k = jobs[j];
-          // ワールドの X・Y・Z のこのモデルでの向き（モデル → ① の回転の行）。
-          const T = k > 0 ? compareTransforms.current[k - 1] : null;
-          const input: PanelMeshInput = {
-            ...panelMeshes[k]!,
-            field: k > 0 ? deviationValues[k - 1] : null,
-            axes: T ? [0, 1, 2].map((i) => [T[i][0], T[i][1], T[i][2]]) : null
-          };
-          setPanelState({ kind: 'busy', progress: j / jobs.length });
-          const r = await computePanelCheck(input, panel, {
-            signal: ctrl.signal,
-            onProgress: (f) => {
-              setPanelState({ kind: 'busy', progress: (j + f) / jobs.length });
-              setModelProgress(k, f);
-            }
-          });
-          setModelProgress(k, null);
-          out[k] = r.values;
-          points += r.points;
-          spacing = r.spacing;
-        }
-        if (ctrl.signal.aborted) return;
-        setPanelValues(out);
-        setPanelState({ kind: 'done', points, spacing });
+        const out = await pool.run(meshes, todo, req.settings, req.region, {
+          signal: ctrl.signal,
+          onProgress: (model, f) => {
+            fractions.set(model, f);
+            const all = [...fractions.values()];
+            setPanelProgress((cur) => cur.map((x, i) => (i === model ? (f >= 1 ? null : f) : x)));
+            setPanelState({ kind: 'busy', progress: all.reduce((a, b) => a + b, 0) / all.length });
+          }
+        });
+        req.jobs.forEach((j, i) => {
+          const r = out.get(j.model);
+          if (!r || results[i]) return;
+          results[i] = r;
+          void panelResultCache.set(req.keys[i], r);
+        });
       } catch (err) {
-        if (!ctrl.signal.aborted) setPanelState({ kind: 'error', message: String(err) });
+        setPanelProgress([]);
+        if (ctrl.signal.aborted) setPanelState({ kind: 'cancelled' });
+        else setPanelState({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
+        return;
+      } finally {
+        if (panelAbort.current === ctrl) panelAbort.current = null;
       }
-    }, 300);
-    return () => {
-      ctrl.abort();
-      window.clearTimeout(timer);
       setPanelProgress([]);
-    };
-  }, [panel, panelMeshes, deviationValues, t]);
+    }
+    if (results.some((r) => !r)) {
+      setPanelState({ kind: 'error', message: t('cad.panel.noTarget') });
+      return;
+    }
+    showPanel(req, results as PanelResult[], todo.length ? (performance.now() - started) / 1000 : null);
+  }, [panelMeshes, showPanel, t]);
+  const cancelPanel = useCallback(() => panelAbort.current?.abort(), []);
+  // AI が設定を当てたら、反映した後で求める。
+  useEffect(() => {
+    if (panelApplyTick) void applyPanel();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [panelApplyTick]);
+  // 解析を閉じたら計算を止め、Worker を止めてメモリーを返す（結果はキャッシュに残る）。
+  useEffect(() => {
+    if (panelOpen) return;
+    panelAbort.current?.abort();
+    panelPool.current?.dispose();
+    panelPool.current = null;
+    setPanelProgress([]);
+  }, [panelOpen]);
+  useEffect(
+    () => () => {
+      panelAbort.current?.abort();
+      panelPool.current?.dispose();
+      panelPool.current = null;
+    },
+    []
+  );
+  const panelNeedsApply = !!panelRequest && !('error' in panelRequest) && panelRequest.key !== panelShownKey;
   const panelBusy = panelState.kind === 'busy' && panelProgress.some((x) => x !== null);
   const allPanel = useMemo(() => joinValues(panelValues), [panelValues]);
   const effPanelRange = useMemo<RangeState>(() => {
@@ -1192,6 +1307,13 @@ function CadViewerPanel({
     }
   };
 
+  // 閉じる（確定・キャンセル・入れ替え）ときに今の状態を覚える。three.js の後片付け（下の effect）より前に呼ばれるよう、ここに置く。
+  useEffect(
+    () => () => {
+      memoryFlush.current();
+    },
+    []
+  );
   // three.js は import() で必要になったときだけ読む。
   useEffect(() => {
     const host = hostRef.current;
@@ -1353,9 +1475,10 @@ function CadViewerPanel({
   // カラーマップを出している間だけ、クリックで値の吹き出しを足す。カラーマップを消したら吹き出しも消す。
   const colormapOn = deviationOn || surfaceDisplay.mode === 'scalar';
   useEffect(() => {
-    sceneRef.current?.setValuePicking(colormapOn && valuePins);
+    // 「範囲の最大値」でも吹き出しを出す（2 つは切り替え。どちらかがオンなら値を出す）。
+    sceneRef.current?.setValuePicking(colormapOn && (valuePins || valueRegion));
     if (!colormapOn) sceneRef.current?.clearValueLabels();
-  }, [colormapOn, valuePins, status]);
+  }, [colormapOn, valuePins, valueRegion, status]);
   useEffect(() => {
     sceneRef.current?.setValueRegion(valueRegion, { pos: t('cad.valueLabel.regionPos'), neg: t('cad.valueLabel.regionNeg') });
   }, [valueRegion, t, status]);
@@ -1484,9 +1607,9 @@ function CadViewerPanel({
       });
       return item ? `${value}  ${item}` : value;
     }
-    if (!item && colormapOn && valuePins && valueRegion) return t('cad.valueLabel.regionHint');
+    if (!item && colormapOn && valueRegion) return t('cad.valueLabel.regionHint');
     return item || t(boxMode === 'off' ? 'cad.hint' : 'cad.hintBox');
-  }, [hover, data, dataOf, describeItem, t, boxMode, pivotPicking, basePickingOn, lightDragOn, zebra.light, datumPickingOn, datumPicking, datumKind, measureTool, measureError, pending, holeAngle, holeSizeTol, mode, topologyVersion, scalarHover, analysisMode, curvatureKind, compareHover, deviationOn, panelMode, panelLabel, linePickingOn, linePoints, colormapOn, valuePins, valueRegion]);
+  }, [hover, data, dataOf, describeItem, t, boxMode, pivotPicking, basePickingOn, lightDragOn, zebra.light, datumPickingOn, datumPicking, datumKind, measureTool, measureError, pending, holeAngle, holeSizeTol, mode, topologyVersion, scalarHover, analysisMode, curvatureKind, compareHover, deviationOn, panelMode, panelLabel, linePickingOn, linePoints, colormapOn, valueRegion]);
 
   const selectAll = () => {
     const ids = sceneRef.current?.selectableIds(mode) ?? [];
@@ -1756,15 +1879,24 @@ function CadViewerPanel({
     );
   };
 
-  // 変えた色・隠した部品を反映した 3D モデル（STEP / DXF / 色付き STL）を書き出す（app.py の cad_viewer_save）。
+  // 変えた色・隠した部品を反映した 3D モデルを書き出す（app.py の cad_viewer_save）。書き出すモデル（① か ②③④）と
+  // 形式（STEP・IGES・STL・DXF。元の形式で選べるものが変わる）を選び、②③④ は ① に位置合わせした位置で書ける。
   // ダウンロードボタンは backend がチャットに出す。ビューアは閉じない。
+  const [saveModel, setSaveModel] = useState(0);
+  const [saveAligned, setSaveAligned] = useState(true);
+  const saveSource = saveModel === 0 ? data : comparisons[saveModel - 1];
+  const saveFormats = useMemo(() => exportFormatsOf(saveSource ?? null), [saveSource]);
+  const [saveFormat, setSaveFormat] = useState<ExportFormat | null>(null);
+  const saveFormatNow = saveFormat && saveFormats.includes(saveFormat) ? saveFormat : (saveFormats[0] ?? null);
+  const [saveMenu, setSaveMenu] = useState(false);
   const save = async () => {
-    if (!saveId || saveState.kind === 'saving') return;
+    if (!saveId || saveState.kind === 'saving' || !saveFormatNow) return;
     setSaveState({ kind: 'saving' });
+    setSaveMenu(false);
     const action: IAction = {
       id: '',
       name: 'cad_viewer_save',
-      payload: { save_id: saveId, colors: colorChanges(), ...viewState() },
+      payload: { save_id: saveId, colors: colorChanges(), ...viewState(), format: saveFormatNow, model: saveModel, aligned: saveAligned },
       label: '',
       tooltip: '',
       forId: '',
@@ -1791,14 +1923,28 @@ function CadViewerPanel({
     () => comparisons.flatMap((c, i) => (usable[i] && c.deviation?.values ? [i] : [])),
     [comparisons, usable]
   );
-  const runAlign = async (method: 'bestfit' | 'faces' | 'datum' | 'reset' | 'initial') => {
+  // extra は前に開いたときの位置合わせを戻すとき（method "transform"。合わせるモデルと変換を渡し、解析の表示は変えない）。
+  const runAlign = async (
+    method: 'bestfit' | 'faces' | 'datum' | 'reset' | 'initial' | 'transform',
+    extra?: { models: number[]; transforms: Record<string, number[][]>; alignments: Record<string, unknown> }
+  ) => {
     if (!saveId || alignState.kind === 'busy') return;
     setAlignState({ kind: 'busy' });
-    const models = alignTarget >= 0 ? [alignTarget] : alignModels;
+    const models = extra?.models ?? (alignTarget >= 0 ? [alignTarget] : alignModels);
     const action: IAction = {
       id: '',
       name: 'cad_viewer_align',
-      payload: { save_id: saveId, models, method, faces: selectedFaceIds, datums, datum_mode: datumMode, pad_radius: padRadius, tolerance },
+      payload: {
+        save_id: saveId,
+        models,
+        method,
+        faces: selectedFaceIds,
+        datums,
+        datum_mode: datumMode,
+        pad_radius: padRadius,
+        tolerance,
+        ...(extra ? { transforms: extra.transforms, alignments: extra.alignments } : {})
+      },
       label: '',
       tooltip: '',
       forId: '',
@@ -1839,8 +1985,8 @@ function CadViewerPanel({
           ? { kind: 'error', message: errors.map((e) => `${MODEL_MARKS[e.model + 1] ?? ''} ${e.error}`).join(' / ') }
           : { kind: 'idle' }
       );
-      // 合わせたら偏差の色を見せる。
-      setAnalysisMode('deviation');
+      // 合わせたら偏差の色を見せる（前の位置合わせを戻したときは、戻した解析の表示のまま）。
+      if (!extra) setAnalysisMode('deviation');
     } catch (err) {
       setAlignState({ kind: 'error', message: err instanceof Error ? err.message : t('cad.align.failedUnknown') });
     }
@@ -1912,6 +2058,166 @@ function CadViewerPanel({
   // ループはここで回す: 指示とモデルの概要を送る → AI が操作の並びを返す → ここで当てて結果をやり取りに足す → 終わるまで繰り返す。
   // 既定で開いておく（AI が使えるとき＝aiEnabled のときだけ表示される）。
   const [aiOpen, setAiOpen] = useState(true);
+
+  // ---- 前に開いたときの状態を戻す・覚える（cad/viewerMemory.ts。ブラウザの localStorage に、モデルの組ごと） ----
+  // 視点・解析の表示とその設定・画面分割・比較モデルの見せ方・位置合わせ等を覚え、同じモデルをもう一度開いたら戻す
+  // （誤って閉じても設定し直さずに済むように）。選択・色の変更・隠した要素は戻さない。
+  const memoryKey = useMemo(() => viewerMemoryKey(data), [data]);
+  const memoryShape = useMemo(() => shapeSignature(data), [data]);
+  // 戻すのを試したか（試す前に覚えると、初めの既定値で前の状態を上書きしてしまう）。
+  const memoryRestored = useRef(false);
+  const memoryUi = {
+    analysisMode,
+    zebra,
+    curvatureKind,
+    curvRange,
+    devRange,
+    tolerance,
+    rangeLinked,
+    outRange,
+    zebraOverlayKind,
+    valuePins,
+    valueRegion,
+    valueLinked,
+    panelSettings,
+    panelThreshold,
+    panelRange,
+    panelSelectedOnly,
+    split,
+    paneModels,
+    compareVisible,
+    compareOpacity,
+    compareEdges,
+    compareColors,
+    modelVisible,
+    modelColor,
+    kindVisible,
+    originAxes,
+    pmiLabels,
+    sidebarOpen,
+    alignOpen,
+    alignTarget,
+    datumMode,
+    padRadius,
+    holeAngle,
+    holeSizeOn,
+    holeSize,
+    connectedAngleOn,
+    connectedAngle,
+    mode,
+    aiOpen,
+    localAxisId,
+    datums
+  };
+  const memorySnapshot = (): Omit<ViewerMemory, 'version' | 'savedAt'> => {
+    // 位置合わせは、開いたときの位置と違うモデルだけ覚える。
+    const transforms: Record<string, number[][]> = {};
+    const alignments: Record<string, unknown> = {};
+    compareTransforms.current.forEach((T, i) => {
+      const initial = comparisons[i]?.deviation?.transform;
+      if (T && JSON.stringify(T) !== JSON.stringify(initial ?? null)) {
+        transforms[String(i)] = T;
+        alignments[String(i)] = alignInfos[i] ?? null;
+      }
+    });
+    return {
+      shape: memoryShape,
+      camera: sceneRef.current?.getCameraState() ?? null,
+      ui: memoryUi,
+      alignment: Object.keys(transforms).length ? { transforms, alignments } : null
+    };
+  };
+  const memoryFlush = useRef<() => void>(() => {});
+  memoryFlush.current = () => {
+    if (memoryRestored.current) saveViewerMemory(memoryKey, memorySnapshot());
+  };
+  // 描けるようになったら 1 回だけ戻す。
+  useEffect(() => {
+    if (status !== 'ready' || memoryRestored.current) return;
+    memoryRestored.current = true;
+    const m = loadViewerMemory(memoryKey);
+    if (!m) return;
+    const ui = m.ui;
+    const sameShape = m.shape === memoryShape;
+    if (m.camera) sceneRef.current?.setCameraState(m.camera);
+    const modes: AnalysisMode[] = ['normal', 'zebra', ...(hasCurvature ? (['curvature'] as const) : []), ...(hasReference ? (['deviation'] as const) : []), ...(data.mesh?.indices ? (['gauge', 'stoning'] as const) : [])];
+    if (typeof ui.analysisMode === 'string' && modes.includes(ui.analysisMode as AnalysisMode)) setAnalysisMode(ui.analysisMode as AnalysisMode);
+    setZebra((z) => ({ ...z, ...(migrateZebra(sameKind(ui.zebra, z), Math.hypot(...data.bbox.size) / 2) as Partial<ZebraSettings>) }));
+    if (typeof ui.curvatureKind === 'string' && (CURVATURE_KINDS as string[]).includes(ui.curvatureKind)) setCurvatureKind(ui.curvatureKind as CurvatureKind);
+    const range = (v: unknown): RangeState | null =>
+      v && typeof v === 'object' && Number.isFinite((v as RangeState).min) && Number.isFinite((v as RangeState).max) ? { ...(v as RangeState) } : null;
+    setCurvRange(range(ui.curvRange));
+    setDevRange(range(ui.devRange));
+    setPanelRange(range(ui.panelRange));
+    setTolerance((x) => sameKind(ui.tolerance, x));
+    setRangeLinked((x) => sameKind(ui.rangeLinked, x));
+    setOutRange((x) => sameKind(ui.outRange, x));
+    if (ui.zebraOverlayKind === 'off' || (ZEBRA_OVERLAY_KINDS as unknown[]).includes(ui.zebraOverlayKind)) setZebraOverlayKind(ui.zebraOverlayKind as ZebraOverlayKind | 'off');
+    setValuePins((x) => sameKind(ui.valuePins, x));
+    setValueRegion((x) => sameKind(ui.valueRegion, x));
+    setValueLinked((x) => sameKind(ui.valueLinked, x));
+    const savedPanel = ui.panelSettings as Partial<Record<PanelCheckKind, Partial<PanelCheckSettings>>> | undefined;
+    if (savedPanel && typeof savedPanel === 'object')
+      setPanelSettings((s) => ({
+        gauge: { ...sameKind(savedPanel.gauge, s.gauge), kind: 'gauge', reference: savedPanel.gauge?.reference === 'deviation' && !hasReference ? 'shape' : sameKind(savedPanel.gauge?.reference, s.gauge.reference) },
+        stoning: { ...sameKind(savedPanel.stoning, s.stoning), kind: 'stoning', reference: savedPanel.stoning?.reference === 'deviation' && !hasReference ? 'shape' : sameKind(savedPanel.stoning?.reference, s.stoning.reference) }
+      }));
+    setPanelThreshold((x) => sameKind(ui.panelThreshold, x));
+    if (sameShape) setPanelSelectedOnly((x) => sameKind(ui.panelSelectedOnly, x));
+    if (typeof ui.split === 'string' && (splitLayouts as string[]).includes(ui.split)) setSplit(ui.split as SplitLayout);
+    if (Array.isArray(ui.paneModels) && ui.paneModels.every((m) => typeof m === 'number' && shownModels.includes(m))) setPaneModels([...(ui.paneModels as number[]), 0, 0, 0, 0].slice(0, 4));
+    if (Array.isArray(ui.compareVisible) && ui.compareVisible.length === usable.length)
+      setCompareVisible((ui.compareVisible as unknown[]).map((v, i) => usable[i] && v === true));
+    setCompareOpacity((x) => sameKind(ui.compareOpacity, x));
+    setCompareEdges((x) => sameKind(ui.compareEdges, x));
+    if (Array.isArray(ui.compareColors) && ui.compareColors.every((c) => typeof c === 'string')) setCompareColors(ui.compareColors as string[]);
+    setModelVisible((x) => sameKind(ui.modelVisible, x));
+    setModelColor((x) => sameKind(ui.modelColor, x));
+    setKindVisible((x) => sameKind(ui.kindVisible, x));
+    setOriginAxes((x) => sameKind(ui.originAxes, x));
+    if (pmiItems.length) setPmiLabels((x) => sameKind(ui.pmiLabels, x));
+    if (!isNarrowScreen()) setSidebarOpen((x) => sameKind(ui.sidebarOpen, x));
+    if (hasReference) setAlignOpen((x) => sameKind(ui.alignOpen, x));
+    if (typeof ui.alignTarget === 'number' && ui.alignTarget >= -1 && ui.alignTarget < comparisons.length) setAlignTarget(ui.alignTarget);
+    if (ui.datumMode === 'priority' || ui.datumMode === 'average') setDatumMode(ui.datumMode);
+    setPadRadius((x) => sameKind(ui.padRadius, x));
+    setHoleAngle((x) => sameKind(ui.holeAngle, x));
+    setHoleSizeOn((x) => sameKind(ui.holeSizeOn, x));
+    setHoleSize((x) => sameKind(ui.holeSize, x));
+    setConnectedAngleOn((x) => sameKind(ui.connectedAngleOn, x));
+    setConnectedAngle((x) => sameKind(ui.connectedAngle, x));
+    if (typeof ui.mode === 'string' && kinds.includes(ui.mode as CadKind)) setMode(ui.mode as CadKind);
+    setAiOpen((x) => sameKind(ui.aiOpen, x));
+    if (sameShape) {
+      if (ui.localAxisId === null || (typeof ui.localAxisId === 'number' && ui.localAxisId < localAxes.length)) setLocalAxisId(ui.localAxisId as number | null);
+      if (ui.datums && typeof ui.datums === 'object') setDatums(ui.datums as Datums);
+      // 前に合わせ直した位置へ戻す（偏差もその位置で求め直す）。
+      const a = m.alignment;
+      if (a && canAlign && saveId && hasReference) {
+        const models = Object.keys(a.transforms)
+          .map(Number)
+          .filter((i) => i >= 0 && i < comparisons.length && usable[i] && isMatrix4(a.transforms[String(i)]));
+        if (models.length) void runAlign('transform', { models, transforms: a.transforms, alignments: a.alignments ?? {} });
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status]);
+  // 変えたら少し待って覚える（視点は描き直しで React の状態が変わらないので、定期的にも覚える）。
+  useEffect(() => {
+    if (!memoryRestored.current) return;
+    const timer = window.setTimeout(() => memoryFlush.current(), 600);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [...Object.values(memoryUi), alignInfos]);
+  useEffect(() => {
+    const timer = window.setInterval(() => memoryFlush.current(), 3000);
+    const onHide = () => memoryFlush.current();
+    window.addEventListener('pagehide', onHide);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('pagehide', onHide);
+    };
+  }, []);
   // 開いた当初だけ AI のパネルをチュートリアルのように光らせる（パネルに触れる・閉じると消え、以後は出さない）。
   const [aiIntro, setAiIntro] = useState(true);
   const [aiLog, setAiLog] = useState<AiLogEntry[]>([]);
@@ -1962,6 +2268,8 @@ function CadViewerPanel({
     rangeLinked,
     tolerance,
     panelSettings,
+    panelSelectedOnly,
+    panelFaces,
     panelThreshold,
     outRange,
     zebraOverlayKind,
@@ -2686,7 +2994,8 @@ function CadViewerPanel({
             const patch: Partial<ZebraSettings> = {
               light: a.light as ZebraSettings['light'] | undefined,
               orientation: a.orientation as ZebraSettings['orientation'] | undefined,
-              stripes: typeof a.stripes === 'number' ? Math.round(Math.max(1, Math.min(MAX_ZEBRA_STRIPES, a.stripes))) : undefined,
+              pitch: typeof a.pitch === 'number' && a.pitch > 0 ? a.pitch : undefined,
+              domePitchDeg: clamp(a.dome_pitch_deg, MIN_DOME_PITCH_DEG, MAX_DOME_PITCH_DEG),
               width: clamp(a.width, 0.05, 0.95),
               rotXDeg: typeof a.rot_x_deg === 'number' ? a.rot_x_deg : undefined,
               rotYDeg: typeof a.rot_y_deg === 'number' ? a.rot_y_deg : undefined,
@@ -2763,8 +3072,13 @@ function CadViewerPanel({
             const next: PanelCheckSettings = { ...cur };
             if (typeof a.length === 'number' && a.length > 0) next.length = a.length;
             if (typeof a.width === 'number' && a.width >= 0) next.width = a.width;
-            if (typeof a.spacing === 'number' && a.spacing >= 0) next.spacing = a.spacing;
             if (typeof a.edge_shrink === 'boolean') next.edgeShrink = a.edge_shrink;
+            let selectedOnly = L.panelSelectedOnly;
+            if (typeof a.selected_only === 'boolean') {
+              selectedOnly = a.selected_only;
+              setPanelSelectedOnly(selectedOnly);
+              if (selectedOnly && !L.panelFaces.length) notes.push('selected_only needs faces of ① selected first (select them, then apply)');
+            }
             if (a.side === 'low' || a.side === 'high' || a.side === 'both') next.side = a.side;
             if (a.reference === 'deviation' && !hasReference) notes.push('reference deviation needs a compared model; kept shape');
             else if (a.reference === 'shape' || a.reference === 'deviation') next.reference = a.reference;
@@ -2789,7 +3103,10 @@ function CadViewerPanel({
               setPanelRange({ min: r.min ?? L.effPanelRange.min, max: r.max ?? L.effPanelRange.max, auto: false });
             }
             setAnalysisMode(kind);
-            lines.push(`${n}: ${kind} settings now ${JSON.stringify(panelForAi(next))}${notes.length ? `; ${notes.join('; ')}` : ''} (the map is computed in a moment)`);
+            setPanelApplyTick((x) => x + 1);
+            lines.push(
+              `${n}: ${kind} settings now ${JSON.stringify(panelForAi(next, selectedOnly))}${notes.length ? `; ${notes.join('; ')}` : ''} (computing the map now; a result for the same settings is reused)`
+            );
             break;
           }
           case 'colormap': {
@@ -2801,8 +3118,17 @@ function CadViewerPanel({
             if (typeof a.out_of_range === 'boolean' || over || under)
               setOutRange({ on: typeof a.out_of_range === 'boolean' ? a.out_of_range : L.outRange.on, over: over ?? L.outRange.over, under: under ?? L.outRange.under });
             if (a.zebra_overlay === 'off' || a.zebra_overlay === 'stripes' || a.zebra_overlay === 'lines') setZebraOverlayKind(a.zebra_overlay);
-            if (typeof a.value_pins === 'boolean') setValuePins(a.value_pins);
-            if (typeof a.value_region === 'boolean') setValueRegion(a.value_region);
+            // 「クリックで値を表示」と「範囲の最大値」は切り替え（片方をオンにするともう片方はオフ）。
+            if (a.value_region === true) {
+              setValueRegion(true);
+              setValuePins(false);
+            } else if (a.value_pins === true) {
+              setValuePins(true);
+              setValueRegion(false);
+            } else {
+              if (a.value_pins === false) setValuePins(false);
+              if (a.value_region === false) setValueRegion(false);
+            }
             if (typeof a.value_linked === 'boolean') setValueLinked(a.value_linked);
             if (a.clear_value_labels === true) sceneRef.current?.clearValueLabels();
             const shown = L.analysisMode === 'curvature' || L.analysisMode === 'deviation' || isPanelMode(L.analysisMode);
@@ -2919,7 +3245,7 @@ function CadViewerPanel({
     if (L.analysisMode === 'curvature') out.curvature = { kind: L.curvatureKind, range: range(L.effCurvRange), linked: L.rangeLinked };
     if (L.analysisMode === 'deviation') out.deviation = { tolerance: L.tolerance, range: range(L.effDevRange), linked: L.rangeLinked };
     if (isPanelMode(L.analysisMode))
-      out.panel_check = { ...panelForAi(L.panelSettings[L.analysisMode]), threshold: L.panelThreshold, range: range(L.effPanelRange) };
+      out.panel_check = { ...panelForAi(L.panelSettings[L.analysisMode], L.panelSelectedOnly), selected_faces: L.panelFaces.length, threshold: L.panelThreshold, range: range(L.effPanelRange) };
     if (colormapShown)
       out.colormap = {
         out_of_range: L.outRange.on,
@@ -3667,6 +3993,12 @@ function CadViewerPanel({
                         setBoxMode('off');
                       }
                     }}
+                    selectedOnly={panelSelectedOnly}
+                    selectedFaces={panelFaces.length}
+                    onSelectedOnly={setPanelSelectedOnly}
+                    needsApply={panelNeedsApply}
+                    onApply={() => void applyPanel()}
+                    onCancel={cancelPanel}
                     state={panelState}
                     units={data.units}
                   />
@@ -3850,15 +4182,58 @@ function CadViewerPanel({
             </span>
           )}
           {saveId && (
-            <button
-              type="button"
-              className="ask-form-cancel"
-              title={t('cad.saveTitle')}
-              disabled={saveState.kind === 'saving' || !!closing}
-              onClick={() => void save()}
-            >
-              {saveState.kind === 'saving' ? t('cad.saving') : t('cad.save')}
-            </button>
+            <span className="cad-viewer-save-wrap">
+              <button
+                type="button"
+                className="ask-form-cancel"
+                title={t('cad.saveTitle')}
+                aria-expanded={saveMenu}
+                disabled={saveState.kind === 'saving' || !!closing}
+                onClick={() => setSaveMenu((v) => !v)}
+              >
+                {saveState.kind === 'saving' ? t('cad.saving') : t('cad.save')}
+              </button>
+              {saveMenu && (
+                <div className="cad-viewer-save-menu" role="dialog" aria-label={t('cad.save')}>
+                  {comparisons.some((_, i) => usable[i]) && (
+                    <label>
+                      {t('cad.saveModel')}
+                      <select value={saveModel} onChange={(e) => setSaveModel(Number(e.target.value))}>
+                        {[0, ...comparisons.flatMap((_, i) => (usable[i] ? [i + 1] : []))].map((m) => {
+                          const src = m === 0 ? data.source.path : comparisons[m - 1]?.source?.path;
+                          return (
+                            <option key={m} value={m}>
+                              {MODEL_MARKS[m]} {(src ?? '').split(/[\\/]/).pop()}
+                            </option>
+                          );
+                        })}
+                      </select>
+                    </label>
+                  )}
+                  <label>
+                    {t('cad.saveFormat')}
+                    <select value={saveFormatNow ?? ''} onChange={(e) => setSaveFormat(e.target.value as ExportFormat)}>
+                      {saveFormats.map((f) => (
+                        <option key={f} value={f}>
+                          {t(`cad.saveFormat.${f}` as MessageKey)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {saveModel > 0 && (
+                    <label title={t('cad.saveAlignedTitle')}>
+                      <input type="checkbox" checked={saveAligned} onChange={(e) => setSaveAligned(e.target.checked)} />
+                      {t('cad.saveAligned')}
+                    </label>
+                  )}
+                  {!saveFormats.length && <span className="cad-viewer-save-note">{t('cad.saveNoFormat')}</span>}
+                  <div className="cad-viewer-save-note">{t(saveModel === 0 ? 'cad.saveNoteBase' : 'cad.saveNoteCompare')}</div>
+                  <button type="button" className="ask-form-submit" disabled={!saveFormatNow} onClick={() => void save()}>
+                    {t('cad.saveRun')}
+                  </button>
+                </div>
+              )}
+            </span>
           )}
           <button type="button" className="ask-form-submit" title={t('cad.confirmTitle')} disabled={!!closing} onClick={() => submit()}>
             {closing === 'submit' && <span className="cad-viewer-spinner" aria-hidden="true" />}
