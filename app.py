@@ -631,6 +631,47 @@ class _TimeoutGuardedSqliteSaver(AsyncSqliteSaver):
         return await self._guarded(super().aget_delta_channel_history(config=config, channels=channels))
 
 
+async def _delete_thread_checkpoints(thread_ids: list[str]) -> None:
+    """削除したスレッドの会話状態を checkpoints.sqlite からも消す（スレッドDBの削除の後に呼ぶ）。
+
+    スレッド一覧（chat_threads.sqlite）から消しただけでは、LangGraph の会話状態がスレッドごとに
+    残り続け、長く使うほど checkpoints.sqlite が大きくなる。保存期間（[thread_store] retention_days）の
+    自動削除と、利用者が一覧から削除したときの両方で呼ぶ。消したスレッドは再開できないので、
+    会話状態を残しておく意味は無い。1件の失敗で残りを止めない。
+
+    起動時の期限切れ削除（_on_app_startup）は checkpointer を作る前（_setup() は最初のチャットで走る）に
+    呼ばれるため、そのときは削除のためだけに接続を開いて閉じる。
+    """
+    if not thread_ids:
+        return
+    saver = _checkpointer
+    temporary = None
+    if saver is None:
+        try:
+            saver = temporary = await _build_checkpointer()
+        except Exception:  # noqa: BLE001 - 開けなくてもスレッド一覧の削除は済んでいる
+            logging.getLogger(__name__).warning("Could not open the checkpoint DB to delete threads", exc_info=True)
+            return
+    removed = 0
+    try:
+        for thread_id in thread_ids:
+            try:
+                await saver.adelete_thread(thread_id)
+                removed += 1
+            except Exception:  # noqa: BLE001 - タイムアウト等。1件の失敗で残りを止めない
+                logging.getLogger(__name__).warning(
+                    "Failed to delete the conversation state of a deleted thread: thread_id=%s", thread_id, exc_info=True
+                )
+    finally:
+        if temporary is not None:
+            try:
+                await temporary.conn.close()
+            except Exception:  # noqa: BLE001
+                logging.getLogger(__name__).debug("Failed to close the temporary checkpoint connection", exc_info=True)
+    if removed:
+        logging.getLogger(__name__).info("Deleted the conversation state of deleted threads: %d", removed)
+
+
 async def _build_checkpointer():
     """新しいチェックポインタを構築して返す（共通処理）。"""
     conn = await aiosqlite.connect(str(_config.checkpoint_db))
@@ -1183,6 +1224,7 @@ if _config.thread_store_enabled:
         if thread_id in _generating_thread_ids:
             raise HTTPException(status_code=409, detail="This conversation is generating and cannot be deleted. Stop it first, then delete it.")
         await thread_store.delete_thread_row(_thread_store_conn, thread_id, _config.elements_dir)
+        await _delete_thread_checkpoints([thread_id])
         return {"success": True}
 
     @_chainlit_asgi_app.get("/locohane/threads/{thread_id}/status")
@@ -1581,11 +1623,14 @@ async def _on_app_startup() -> None:
     global _thread_store_conn, _thread_data_layer
     if _config.thread_store_enabled:
         _thread_store_conn = await thread_store.init_db(_config.thread_store_db)
-        _thread_data_layer = ChatThreadDataLayer(_thread_store_conn, _config.elements_dir, _display_limits())
+        _thread_data_layer = ChatThreadDataLayer(
+            _thread_store_conn, _config.elements_dir, _display_limits(), on_deleted=_delete_thread_checkpoints
+        )
         # 期限切れスレッドの起動時1回削除＋以降の定期削除（retention_days<=0で無効）。
         # elements_dirも渡し、削除したスレッドの添付・画像ファイルを孤児化させない。
+        # 同じスレッドの会話状態（checkpoints.sqlite）も _delete_thread_checkpoints で消す。
         await thread_store.cleanup_old_threads(
-            _thread_store_conn, _config.thread_store_retention_days, _config.elements_dir
+            _thread_store_conn, _config.thread_store_retention_days, _config.elements_dir, _delete_thread_checkpoints
         )
         if _config.thread_store_retention_days > 0:
             asyncio.create_task(
@@ -1594,6 +1639,7 @@ async def _on_app_startup() -> None:
                     _config.thread_store_retention_days,
                     _config.thread_store_cleanup_interval_hours,
                     _config.elements_dir,
+                    _delete_thread_checkpoints,
                 )
             )
         # 匿名モードではこのパッチが無いとスレッド再開が発火しない（関数docstring参照）。

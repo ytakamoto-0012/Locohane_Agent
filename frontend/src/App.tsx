@@ -18,6 +18,7 @@ import type { IMessageElement } from '@chainlit/react-client';
 import { BACKEND_URL } from './chainlitClient';
 import { useI18n } from './i18n';
 import { useBrowserNotify } from './notify';
+import { useAdaptivePolling } from './utils/adaptivePolling';
 import { fetchOlderMessages, fetchThreadSnapshot, threadStepsToMessages, splitThreadElements } from './threadSnapshot';
 import type { OlderStatus } from './components/MessageThread';
 import { Header } from './components/Header';
@@ -42,7 +43,7 @@ import './styles.css';
 // 他セッション（別スレッドを開いた同じタブ・別タブ）が裏で処理中かどうかを
 // 知るライブpushの仕組みが無いため、ポーリングで代替する（app.pyの
 // _generating_thread_ids/on_message、/locohane/threads/{id}/status参照）。
-const REMOTE_GENERATING_POLL_INTERVAL_MS = 3000;
+// 間隔は utils/adaptivePolling.ts（生成中が無い間・タブが見えていない間は減らす）。
 
 // index.html の <title> にある既定値。public/settings/tab_title.md が
 // 存在しない・読み込めない場合のフォールバックとして使う。
@@ -258,46 +259,46 @@ function App() {
   useEffect(() => {
     wasRemoteGeneratingRef.current = false;
     setRemoteGenerating(false);
-    if (!currentThreadId || !sessionId || !config?.dataPersistence) return;
+  }, [currentThreadId, sessionId, config?.dataPersistence]);
 
-    let cancelled = false;
-    const poll = () => {
+  // 生成中（完了を待っている間も含む）なら true を返す（間隔を短くする）。
+  const pollRemoteStatus = useCallback(
+    async (isStale: () => boolean): Promise<boolean> => {
+      if (!currentThreadId || !sessionId) return false;
       const query = `?session_id=${encodeURIComponent(sessionId)}`;
-      fetch(`${BACKEND_URL}/locohane/threads/${currentThreadId}/status${query}`, { credentials: 'include' })
-        .then((res) => (res.ok ? res.json() : Promise.reject()))
-        .then((data: { isGenerating: boolean }) => {
-          if (cancelled) return;
-          if (data.isGenerating) {
-            wasRemoteGeneratingRef.current = true;
-            setRemoteGenerating(true);
-            return;
-          }
-          if (wasRemoteGeneratingRef.current) {
-            // 取得に失敗した場合は wasRemoteGeneratingRef.current を true のまま
-            // 残し、次のポーリングで再試行する（_make_relayed_emit と同じ
-            // ベストエフォート方針）。remoteGenerating=true のままなので
-            // 入力欄は無効化され続け、中途半端な状態で操作させることはない。
-            syncThreadSnapshot(currentThreadId)
-              .then(() => {
-                if (cancelled) return;
-                wasRemoteGeneratingRef.current = false;
-                setRemoteGenerating(false);
-                notifyRemoteCompleteRef.current();
-              })
-              .catch(() => {});
-            return;
-          }
-          setRemoteGenerating(false);
-        })
-        .catch(() => {});
-    };
-    poll();
-    const timer = setInterval(poll, REMOTE_GENERATING_POLL_INTERVAL_MS);
-    return () => {
-      cancelled = true;
-      clearInterval(timer);
-    };
-  }, [currentThreadId, sessionId, config?.dataPersistence, syncThreadSnapshot]);
+      const res = await fetch(`${BACKEND_URL}/locohane/threads/${currentThreadId}/status${query}`, {
+        credentials: 'include'
+      });
+      if (!res.ok) return wasRemoteGeneratingRef.current;
+      const data: { isGenerating: boolean } = await res.json();
+      if (isStale()) return false;
+      if (data.isGenerating) {
+        wasRemoteGeneratingRef.current = true;
+        setRemoteGenerating(true);
+        return true;
+      }
+      if (wasRemoteGeneratingRef.current) {
+        // 取得に失敗した場合は wasRemoteGeneratingRef.current を true のまま
+        // 残し、次のポーリングで再試行する（_make_relayed_emit と同じ
+        // ベストエフォート方針）。remoteGenerating=true のままなので
+        // 入力欄は無効化され続け、中途半端な状態で操作させることはない。
+        try {
+          await syncThreadSnapshot(currentThreadId);
+        } catch {
+          return true;
+        }
+        if (isStale()) return false;
+        wasRemoteGeneratingRef.current = false;
+        setRemoteGenerating(false);
+        notifyRemoteCompleteRef.current();
+        return false;
+      }
+      setRemoteGenerating(false);
+      return false;
+    },
+    [currentThreadId, sessionId, syncThreadSnapshot]
+  );
+  useAdaptivePolling(pollRemoteStatus, Boolean(currentThreadId && sessionId && config?.dataPersistence));
 
   // このセッションには生成中タスクへの参照（session.current_task）が無いため、
   // Chainlit純正の stopTask は機能しない。代わりにバックエンドへ「このスレッドの
@@ -319,27 +320,21 @@ function App() {
   // チェックが最終防衛線。ここはUIへの反映のみ）。
   const [blockingThreadId, setBlockingThreadId] = useState<string | null>(null);
   useEffect(() => {
-    if (!config?.dataPersistence) {
-      setBlockingThreadId(null);
-      return;
-    }
-    let cancelled = false;
-    const poll = () => {
+    if (!config?.dataPersistence) setBlockingThreadId(null);
+  }, [config?.dataPersistence]);
+  const pollBlockingThread = useCallback(
+    async (isStale: () => boolean): Promise<boolean> => {
       const query = currentThreadId ? `?exclude=${encodeURIComponent(currentThreadId)}` : '';
-      fetch(`${BACKEND_URL}/locohane/threads/generating${query}`, { credentials: 'include' })
-        .then((res) => (res.ok ? res.json() : Promise.reject()))
-        .then((data: { threadId: string | null }) => {
-          if (!cancelled) setBlockingThreadId(data.threadId);
-        })
-        .catch(() => {});
-    };
-    poll();
-    const timer = setInterval(poll, REMOTE_GENERATING_POLL_INTERVAL_MS);
-    return () => {
-      cancelled = true;
-      clearInterval(timer);
-    };
-  }, [currentThreadId, config?.dataPersistence]);
+      const res = await fetch(`${BACKEND_URL}/locohane/threads/generating${query}`, { credentials: 'include' });
+      if (!res.ok) return false;
+      const data: { threadId: string | null } = await res.json();
+      if (isStale()) return false;
+      setBlockingThreadId(data.threadId);
+      return data.threadId !== null;
+    },
+    [currentThreadId]
+  );
+  useAdaptivePolling(pollBlockingThread, Boolean(config?.dataPersistence));
 
   // 木を1回だけ辿って、画面に要る値をまとめて求める（messages が変わったときだけ）。
   const view = useMemo(() => deriveThreadView(messages), [messages]);

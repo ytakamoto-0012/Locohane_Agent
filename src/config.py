@@ -511,10 +511,10 @@ class Config:
             会話状態そのものではなく、一覧表示・再開に必要なメタデータのみ
             を持つ）。
         thread_store_retention_days: スレッド一覧の保持日数。この日数
-            更新が無いスレッドを自動削除する。0以下で無効化（既定、
-            会話履歴はアップロード等より価値が高いため無期限保持が既定）。
-            LangGraph 側の checkpoints.sqlite は削除しない（孤立データが
-            残るのは許容するトレードオフ）。
+            更新が無いスレッドを自動削除する（既定90）。0以下で無効化
+            （無期限保持）。同じスレッドの LangGraph 側の会話状態
+            （checkpoints.sqlite）も消す（app.py の _delete_thread_checkpoints）。
+            多人数で長く使うと両方のDBが増え続けるため、既定で期限を設ける。
         thread_store_cleanup_interval_hours: 上記の自動削除チェックの
             実行間隔（時間）。
         chat_starter_prompts: チャット開始時に表示する定型文ボタンの候補
@@ -1688,6 +1688,8 @@ class Config:
     admin_session_timeout_minutes: int
     admin_backup_keep: int
     admin_stop_apps_on_exit: bool
+    # モニターの「ユーザー別の利用状況」を毎日集計し直す時刻（"HH:MM"。空欄で自動集計しない。admin/user_summary.py）。
+    admin_user_summary_refresh_time: str
     # インスタンス別ディレクトリのルート（resolve_instances_root() 参照）。
     admin_instances_dir: Path
     # 管理アシスタント（ダッシュボードの「AIに相談」。admin/assistant.py）。
@@ -4277,7 +4279,7 @@ def load_config(
         thread_store_db=_resolve(
             PROJECT_ROOT, _sub_common_data_dir(os.getenv("THREAD_STORE_DB", thread_store.get("db", "${common_data_dir}/chat_threads.sqlite")), common_data_dir, resolved_instance_name)
         ),
-        thread_store_retention_days=int(os.getenv("THREAD_STORE_RETENTION_DAYS", thread_store.get("retention_days", 0))),
+        thread_store_retention_days=int(os.getenv("THREAD_STORE_RETENTION_DAYS", thread_store.get("retention_days", 90))),
         thread_store_cleanup_interval_hours=float(
             os.getenv("THREAD_STORE_CLEANUP_INTERVAL_HOURS", thread_store.get("cleanup_interval_hours", 1))
         ),
@@ -4818,6 +4820,9 @@ def load_config(
         admin_stop_apps_on_exit=_as_bool(
             os.getenv("ADMIN_STOP_APPS_ON_EXIT", admin.get("stop_apps_on_exit", False))
         ),
+        admin_user_summary_refresh_time=str(
+            os.getenv("ADMIN_USER_SUMMARY_REFRESH_TIME", admin.get("user_summary_refresh_time", "03:00"))
+        ).strip(),
         admin_instances_dir=resolve_instances_root(path),
         admin_assistant_enabled=_as_bool(
             os.getenv("ADMIN_ASSISTANT_ENABLED", admin.get("assistant_enabled", True))

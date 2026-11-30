@@ -717,7 +717,7 @@ DESCRIPTIONS: dict[str, str] = {
     'elements.retention_days': (
         'Retention in days. Files older than this (by modification time) are deleted automatically.\n'
         '0 or less disables automatic deletion.\n'
-        'The default is 0 (disabled). The default of [thread_store].retention_days is also 0 (threads kept indefinitely), so automatically deleting by days only here would make only the attachments and embedded images of old threads still in the list (not deleted) disappear first, leaving broken links (404). Deleting files when a thread is deleted is done individually by delete_thread_row/cleanup_old_threads in thread_store.py, so normally there is no need to change this value. Set it only when you want to thin out files more aggressively than the lifetime of threads, e.g. when operating with [thread_store].retention_days enabled.'
+        'The default is 0 (disabled). Threads are deleted by [thread_store].retention_days (default 90 days), and their attachments are deleted with them. Automatically deleting here with fewer days than the threads would make only the attachments and embedded images of old threads still in the list (not deleted) disappear first, leaving broken links (404). Deleting files when a thread is deleted is done individually by delete_thread_row/cleanup_old_threads in thread_store.py, so normally there is no need to change this value. Set it only when you want to thin out files more aggressively than the lifetime of threads.'
     ),
     'elements.cleanup_interval_hours': (
         'Interval (hours) of the automatic deletion check. The check also runs once at startup.'
@@ -1465,8 +1465,8 @@ DESCRIPTIONS: dict[str, str] = {
         ' Local disk only (UNC paths and network drives are rejected at startup and when saving on the dashboard, because SQLite fails with "database is locked" on a network share). Back up to a file share with [data_backup] instead.'
     ),
     'thread_store.retention_days': (
-        'Retention in days of the thread list. Threads not updated for this many days are deleted automatically.\n'
-        "0 or less (default) disables it = kept indefinitely. Deleting does not remove LangGraph's conversation state (checkpoints.sqlite) itself (they just no longer appear in the list)."
+        "Retention in days of the thread list. Threads not updated for this many days are deleted automatically (default 90). The same threads' LangGraph conversation state (checkpoints.sqlite) and attachments are deleted with them.\n"
+        '0 or less disables it = kept indefinitely. With many users over a long time the conversation DBs keep growing, so a limit is set by default. Freed space in the DB files is reused, but the file size itself does not shrink (run VACUUM while stopped to shrink it).'
     ),
     'thread_store.cleanup_interval_hours': (
         'Interval (hours) of the automatic deletion check above.'
@@ -1749,6 +1749,10 @@ DESCRIPTIONS: dict[str, str] = {
     ),
     'admin.stop_apps_on_exit': (
         'Whether to also stop the main instances (child processes) started from the admin tool when the admin tool exits. If false (default), the main instances keep running when the admin tool exits (when the admin tool restarts, they are detected as "running externally").'
+    ),
+    'admin.user_summary_refresh_time': (
+        'Every day at this time (HH:MM, the clock of the admin tool PC), re-aggregates "Usage by user" (number of threads, token total and last use per user) on the "Conversations" tab of the monitor for all instances. Leave it empty to not aggregate automatically (only the "Aggregate / refresh" button on the screen aggregates).\n'
+        'Aggregating reads every thread, so it takes time when there are many threads. The screen shows the saved result (<[thread_store] db>.user_summary.json) and does not aggregate each time it is opened. Pick a time with few users. Can be overridden with the environment variable ADMIN_USER_SUMMARY_REFRESH_TIME.'
     ),
     'admin.instances_dir': (
         'Root of the per-instance directories (instance.json, config_overrides.json, .env, settings/, backups/, app_stdout.log, and admin_changes.log). Relative paths are relative to the project root. Used not only by the admin tool but also as the location from which the .env and config_overrides.json of the default instance are read when started directly with app.bat. Can be overridden with the environment variable INSTANCES_DIR. If you change it, move the contents of the existing instances/ by hand (there is no automatic migration).'

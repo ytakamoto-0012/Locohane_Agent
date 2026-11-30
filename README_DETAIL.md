@@ -2811,7 +2811,7 @@ Claude Code から `/tune-prompt system_prompt` のように実行する。
 | `[chat_log]` | `dir` | 会話ログの保存先ルートディレクトリ | `CHAT_LOG_DIR` |
 | `[thread_store]` | `enabled` | 会話スレッド一覧（画面左サイドバー）・再開機能の有効/無効 | `THREAD_STORE_ENABLED` |
 | `[thread_store]` | `db` | スレッド一覧・Step履歴の保存先SQLiteファイル（`data/checkpoints.sqlite`とは別ファイル） | `THREAD_STORE_DB` |
-| `[thread_store]` | `retention_days` | スレッド一覧の保持日数（0以下で無期限保持、既定）。削除してもLangGraph側の会話状態自体は消えない | `THREAD_STORE_RETENTION_DAYS` |
+| `[thread_store]` | `retention_days` | スレッド一覧の保持日数（既定 90。0以下で無期限保持）。同じスレッドのLangGraph側の会話状態（checkpoints.sqlite）と添付ファイルも一緒に消す | `THREAD_STORE_RETENTION_DAYS` |
 | `[thread_store]` | `cleanup_interval_hours` | 上記の自動削除チェックの実行間隔（時間） | `THREAD_STORE_CLEANUP_INTERVAL_HOURS` |
 | `[chat_starters]` | `prompts` | チャット開始時に表示する定型文ボタン（クリックでそのまま送信、複数指定可） | `CHAT_STARTER_PROMPTS` |
 | `[chat_starters]` | `prompts_en` | 英語表示のセッションで使う定型文ボタン（書式は `prompts` と同じ。空なら `prompts` を使う） | `CHAT_STARTER_PROMPTS_EN` |
@@ -2828,6 +2828,7 @@ Claude Code から `/tune-prompt system_prompt` のように実行する。
 | `[admin]` | `session_timeout_minutes` | 管理ツールへのログインセッションの有効時間（分） | `ADMIN_SESSION_TIMEOUT_MINUTES` |
 | `[admin]` | `backup_keep` | インスタンスごとの設定バックアップの保持世代数 | `ADMIN_BACKUP_KEEP` |
 | `[admin]` | `stop_apps_on_exit` | 管理ツール終了時に、子プロセスとして起動した本体インスタンスも道連れで停止するか | `ADMIN_STOP_APPS_ON_EXIT` |
+| `[admin]` | `user_summary_refresh_time` | モニターの「会話」の「ユーザー別の利用状況」を毎日集計し直す時刻（HH:MM、既定 03:00）。空欄で自動集計しない（「集計・更新」ボタンでだけ集計する） | `ADMIN_USER_SUMMARY_REFRESH_TIME` |
 | `[admin]` | `assistant_enabled` | ダッシュボード右上の「AIに相談」（管理アシスタント）を有効にするか。false でボタンを出さず API も 404 | `ADMIN_ASSISTANT_ENABLED` |
 | `[admin]` | `assistant_llm_instance` | 管理アシスタントの回答に使う LLM 接続先を取るインスタンス名。空欄なら相談対象インスタンス自身の `[llm]`。設定ダッシュボードの「管理者設定」で変えられる（インスタンス別には変更できない） | `ADMIN_ASSISTANT_LLM_INSTANCE` |
 | `[admin]` | `assistant_max_keys` | 相談内容に近い config.ini のキーを AI に渡す最大件数 | `ADMIN_ASSISTANT_MAX_KEYS` |
@@ -2964,6 +2965,20 @@ Claude Code から `/tune-prompt system_prompt` のように実行する。
   `_embed_local_images_as_session_urls`）。ただし `analyze_image` を
   `show_in_chat=False`（既定）で呼んだ場合はチャットUIへ表示しないため、
   この永続化とは無関係。
+- **生成中の表示の更新（ポーリング）**: 他のタブ・PCで生成中かどうかはライブで届かないため、開いているタブごとに
+  サーバーへ問い合わせる（サイドバーの一覧・開いている会話の状態・同じユーザーの別の会話の生成中の3つ）。利用者が多いと
+  件数がそのままサーバーの負荷になるので、間隔を状況で変える（`frontend/src/utils/adaptivePolling.ts`）。
+  何も生成中でなければ 20 秒、生成中を見つけたら 3 秒から始めて、生成中が続くほど延ばし 15 秒で止める（承認待ち・質問待ち・
+  3D ビューアの待機のように、生成中のまま長く待つことがあるため）。サイドバーの一覧では、応答待ち（`isWaitingForUser`）の
+  スレッドは生成中に数えない。タブが見えていない間は問い合わせず、見えるようになったらすぐ1回問い合わせる。
+  他で生成が始まったと気づくのが最大 20 秒遅れるが、同じユーザーの並列送信は本体（`on_message`）が断る。
+- **会話のDBの同時アクセス**: `[thread_store] db` はジャーナルを WAL にして開く（`src/thread_store.py` の `init_db`）。
+  管理ツールの集計などの読み取りが、本体の書き込み（メッセージの保存）を待たせない。書き込み同士がぶつかったときは
+  10 秒まで待つ（`BUSY_TIMEOUT_MS`）。本体はこの DB への接続をプロセス全体で1本共有しているため、待っている間は
+  全員の一覧・会話の読み込みが止まる。
+- **保存期間**: `[thread_store] retention_days`（既定 90 日）の間更新が無いスレッドは自動で消え、同じスレッドの
+  LangGraph の会話状態（`checkpoints.sqlite`）と添付ファイルも一緒に消える。利用者が一覧から削除したときも同じ
+  （`app.py` の `_delete_thread_checkpoints`）。
 
 ---
 
@@ -3414,7 +3429,9 @@ welcome.md には次の差し込み口を書ける（`src/config.py` の `fill_w
   件数、MCPサーバーごとの接続状況（「MCPサーバー接続」節参照）（5秒ごとに自動更新）。LLM接続先（`[llm] main_url`/`sub_url`）の
   到達確認と、`provider="llama_cpp"` ならスロット使用状況。
 - **会話**: ユーザー別のスレッド数・トークン累計・最終利用日時、スレッド一覧
-  （ユーザー・名前で絞り込み）。スレッドを選ぶと会話内容と、その会話の
+  （ユーザー・名前で絞り込み）。ユーザー別の集計は全スレッドを読むため、開くたびには集計せず、保存した結果
+  （`<[thread_store] db>.user_summary.json`、`admin/user_summary.py`）と集計日時を表示する。集計し直すのは
+  「集計・更新」ボタンと、毎日 `[admin] user_summary_refresh_time`（既定 03:00、空欄で自動集計しない）の時刻。スレッドを選ぶと会話内容と、その会話の
   累積トークン使用量の推移グラフ（全体＝サブエージェント・圧縮処理を含む／
   メインエージェントのみ）・LLMリクエストごとの入力トークン（コンテキスト長）
   のグラフを表示する。コンテキスト圧縮の実行位置は破線で示す。累計はログの

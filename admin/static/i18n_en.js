@@ -458,6 +458,8 @@ const I18N_EN = {
   "（全ユーザー）": "(all users)",
   "スレッド名・IDで検索...": "Search by thread name or ID...",
   "ユーザー別の利用状況": "Usage by user",
+  "集計・更新": "Aggregate / refresh",
+  "集計日時: {0}": "Aggregated at: {0}",
   "スレッド一覧": "Threads",
   "スレッド数": "Threads",
   "トークン累計": "Total tokens",

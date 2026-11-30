@@ -3,6 +3,7 @@ import { useRecoilValue } from 'recoil';
 import { currentThreadIdState, firstUserInteraction, sessionIdState, useAuth, useConfig } from '@chainlit/react-client';
 import { BACKEND_URL } from '../chainlitClient';
 import { useI18n } from '../i18n';
+import { useAdaptivePolling } from '../utils/adaptivePolling';
 import { Icon } from './Icon';
 
 interface ThreadSummary {
@@ -15,8 +16,7 @@ interface ThreadSummary {
 
 // 他のセッション（別スレッドを開いた同じタブ・別タブ）が裏で処理中かどうかを
 // 知るライブpushの仕組みが無いため、ポーリングで代替する（app.pyの
-// _generating_thread_ids/on_message参照）。
-const GENERATING_POLL_INTERVAL_MS = 3000;
+// _generating_thread_ids/on_message参照）。間隔は utils/adaptivePolling.ts。
 
 /** ?thread=<id> の付け外しだけを行い、リロードで新規/再開を切り替える。
  * useChatSession().connect は threadIdToResumeState を読むdebounce関数のため、
@@ -51,15 +51,25 @@ export function Sidebar({
   const [collapsed, setCollapsed] = useState(false);
   const [threads, setThreads] = useState<ThreadSummary[]>([]);
 
+  // 一覧を取り直し、他のセッションで生成中（応答待ちを除く）のスレッドがあったかを返す。
+  const fetchThreads = useCallback(
+    async (isStale: () => boolean = () => false): Promise<boolean> => {
+      // session_id を渡すと、自分自身が生成中のスレッドにはパルスドットを
+      // 出さない（app.py の /locohane/threads のdocstring参照）。
+      const query = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : '';
+      const res = await fetch(`${BACKEND_URL}/locohane/threads${query}`, { credentials: 'include' });
+      if (!res.ok) return false;
+      const list: ThreadSummary[] = (await res.json()).threads ?? [];
+      if (isStale()) return false;
+      setThreads(list);
+      // 承認・質問への回答待ち（isWaitingForUser）は、人が答えるまで変わらないため急いで見直さない。
+      return list.some((t) => t.isGenerating && !t.isWaitingForUser);
+    },
+    [sessionId]
+  );
   const refresh = useCallback(() => {
-    // session_id を渡すと、自分自身が生成中のスレッドにはパルスドットを
-    // 出さない（app.py の /locohane/threads のdocstring参照）。
-    const query = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : '';
-    fetch(`${BACKEND_URL}/locohane/threads${query}`, { credentials: 'include' })
-      .then((res) => (res.ok ? res.json() : Promise.reject()))
-      .then((data) => setThreads(data.threads ?? []))
-      .catch(() => {});
-  }, [sessionId]);
+    fetchThreads().catch(() => {});
+  }, [fetchThreads]);
 
   // マウント時、および新規スレッドがChainlit本体により命名された直後
   // （firstUserInteractionが変化するタイミング）に再取得する。
@@ -68,13 +78,8 @@ export function Sidebar({
   }, [refresh, firstInteraction]);
 
   // 「生成中」インジケーターは他セッションの状態のためライブpushできず、
-  // ポーリングで更新する（config取得前でも[thread_store]有効なら回してよい
-  // ため、後述のearly returnより前に置く）。
-  useEffect(() => {
-    if (!config?.dataPersistence) return;
-    const timer = setInterval(refresh, GENERATING_POLL_INTERVAL_MS);
-    return () => clearInterval(timer);
-  }, [refresh, config?.dataPersistence]);
+  // ポーリングで更新する（フックは後述のearly returnより前に置く必要がある）。
+  useAdaptivePolling(fetchThreads, Boolean(config?.dataPersistence));
 
   // [thread_store].enabled=false（データレイヤー未登録）なら何も描画しない。
   if (!config?.dataPersistence) return null;

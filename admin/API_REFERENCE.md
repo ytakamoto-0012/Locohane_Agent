@@ -568,8 +568,11 @@ rem インスタンス専用画像を削除して共通に戻す（instance 必�
 $C "$BASE/api/monitor/overview"
 # 1インスタンスの詳細（接続中セッション・生成中スレッド・直近24時間の警告件数）
 $C "$BASE/api/instances/default/monitor/runtime"
-# ユーザー別のスレッド数・トークン累計・最終利用日時
+# ユーザー別のスレッド数・トークン累計・最終利用日時（保存した集計結果と集計日時 computed_at。
+# 開くたびには集計しない。[admin] user_summary_refresh_time の時刻に毎日集計し直す）
 $C "$BASE/api/instances/default/monitor/users"
+# 上の集計を今すぐし直す（全スレッドを読むため、スレッドが多いと時間がかかる）
+$C -X POST "$BASE/api/instances/default/monitor/users/refresh" -H "$H"
 # スレッド一覧（owner・q（名前/IDの部分一致）・limit・offset で絞り込み）
 $C "$BASE/api/instances/default/monitor/threads?owner=alice&limit=50"
 # 会話内容（internal=true でツール実行・思考・UI制御メッセージも含める）

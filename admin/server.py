@@ -43,7 +43,7 @@ from src import embedding_usage
 from src.version import __version__
 
 from . import api_docs, assistant, assistant_index, audit, auth, env_files, env_overrides, monitor, overrides, settings_files, supervisor
-from . import ai_usage, ini_catalog_en, usage_cost
+from . import ai_usage, ini_catalog_en, usage_cost, user_summary
 from . import instances as inst
 from . import admin_settings as admin_settings_api
 from . import data_backup as data_backup_api
@@ -113,6 +113,7 @@ async def _lifespan(_app: FastAPI):
                 logger.warning("autostart: failed to start instance %r: %s", name, exc)
     _knowledge_router.ingest_scheduler.start()
     _data_backup_router.backup_scheduler.start()
+    _user_summary_scheduler.start()
     # 設定画面のツール名の候補は別プロセスで求めるため、最初に開くときに待たないよう先に求め始める。
     skill_lab_sources.prefetch_main_agent_tool_names()
     # スキル研究室のタブの「研究対象」に使うサブエージェントのツール名も同じく先に求める。
@@ -120,6 +121,7 @@ async def _lifespan(_app: FastAPI):
     # 「AIに相談」の最初の相談で段落の埋め込みを待たせないよう、裏で作り始める（_warm_up_assistant_index）。
     threading.Thread(target=_warm_up_assistant_index, name="assistant-warm-up", daemon=True).start()
     yield
+    _user_summary_scheduler.stop()
     _data_backup_router.backup_scheduler.stop()
     _knowledge_router.ingest_scheduler.stop()
     if _knowledge_router.ingest_worker is not None:
@@ -1354,11 +1356,51 @@ def get_monitor_runtime(name: str, user: str = Depends(require_login)):
 
 @app.get("/api/instances/{name}/monitor/users")
 def get_monitor_users(name: str, user: str = Depends(require_login)):
+    """保存したユーザー別の集計結果（{users, computed_at}）。開くたびには集計しない（admin/user_summary.py）。"""
     cfg = _monitor_config(name)
     try:
-        return {"users": monitor.user_summary(cfg.thread_store_db)}
-    except (monitor.MonitorError, sqlite3.Error) as exc:
+        return user_summary.load(cfg.thread_store_db)
+    except (monitor.MonitorError, sqlite3.Error, OSError) as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/instances/{name}/monitor/users/refresh")
+def refresh_monitor_users(name: str, user: str = Depends(require_login), _csrf: None = Depends(require_csrf)):
+    """ユーザー別の利用状況を今すぐ集計し直す（画面の「集計・更新」ボタン）。"""
+    cfg = _monitor_config(name)
+    try:
+        return user_summary.refresh(cfg.thread_store_db)
+    except (monitor.MonitorError, sqlite3.Error, OSError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+def _user_summary_targets() -> list[tuple[str, Path]]:
+    """自動集計の対象（スレッドDBのある通常のインスタンス。スキル研究室のワーカーはスレッドDBを持たない）。"""
+    targets: list[tuple[str, Path]] = []
+    for name in inst.list_instance_names(INSTANCES_ROOT):
+        try:
+            if inst.read_instance(INSTANCES_ROOT, name).kind == inst.KIND_SKILL_LAB:
+                continue
+            db_path = monitor.instance_config(INSTANCES_ROOT, CONFIG_INI_PATH, name).thread_store_db
+        except Exception:  # noqa: BLE001 - 壊れた instance.json・設定の1件で全体を止めない
+            logger.warning("User summary: skipped instance %r (could not read its settings).", name, exc_info=True)
+            continue
+        if db_path.is_file():
+            targets.append((name, db_path))
+    return targets
+
+
+def _build_user_summary_scheduler() -> user_summary.RefreshScheduler:
+    try:
+        times = user_summary.parse_time(_cfg.admin_user_summary_refresh_time)
+    except ValueError as exc:
+        # 書式の誤りで管理ツール全体を起動できなくしない。自動集計だけ止めて知らせる。
+        logger.error("%s Automatic aggregation is disabled.", exc)
+        times = ()
+    return user_summary.RefreshScheduler(times, _user_summary_targets)
+
+
+_user_summary_scheduler = _build_user_summary_scheduler()
 
 
 @app.get("/api/instances/{name}/monitor/threads")

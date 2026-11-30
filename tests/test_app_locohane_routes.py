@@ -93,3 +93,56 @@ def test_chat_tutorial_done_is_kept_per_user_on_the_server(monkeypatch):
     assert client.post("/locohane/tutorial/done").json() == {"success": True}
     assert client.get("/locohane/tutorial").json() == {"done": True}
     assert set(store) == {"anonymous"}
+
+
+def test_deleting_a_thread_also_deletes_its_checkpoints(monkeypatch):
+    """一覧から消したスレッドは、LangGraph の会話状態（checkpoints.sqlite）からも消す。"""
+    deleted_rows: list[str] = []
+    deleted_checkpoints: list[list[str]] = []
+
+    async def fake_owner(conn, thread_id):
+        return "anonymous"
+
+    async def fake_delete_row(conn, thread_id, elements_dir=None):
+        deleted_rows.append(thread_id)
+
+    async def fake_delete_checkpoints(thread_ids):
+        deleted_checkpoints.append(thread_ids)
+
+    monkeypatch.setattr(app, "_thread_store_conn", object())
+    monkeypatch.setattr(app, "_generating_thread_ids", set())
+    monkeypatch.setattr(app.thread_store, "get_thread_owner", fake_owner)
+    monkeypatch.setattr(app.thread_store, "delete_thread_row", fake_delete_row)
+    monkeypatch.setattr(app, "_delete_thread_checkpoints", fake_delete_checkpoints)
+    client = TestClient(chainlit_app)
+
+    assert client.delete("/locohane/threads/t1").json() == {"success": True}
+    assert deleted_rows == ["t1"]
+    assert deleted_checkpoints == [["t1"]]
+
+
+@pytest.mark.asyncio
+async def test_delete_thread_checkpoints_opens_the_db_when_no_checkpointer_yet(monkeypatch, tmp_path):
+    """起動時の期限切れ削除は checkpointer を作る前に走るため、そのときは削除のためだけに開いて閉じる。"""
+    import dataclasses
+
+    import aiosqlite
+
+    db = tmp_path / "checkpoints.sqlite"
+    monkeypatch.setattr(app, "_config", dataclasses.replace(app._config, checkpoint_db=db))
+    monkeypatch.setattr(app, "_checkpointer", None)
+    saver = await app._build_checkpointer()
+    for thread_id in ("old", "keep"):
+        await saver.conn.execute(
+            "INSERT INTO checkpoints (thread_id, checkpoint_ns, checkpoint_id, type, checkpoint, metadata) "
+            "VALUES (?, '', 'c1', 'json', x'00', x'00')",
+            (thread_id,),
+        )
+    await saver.conn.commit()
+    await saver.conn.close()
+
+    await app._delete_thread_checkpoints(["old"])
+
+    async with aiosqlite.connect(db) as conn:
+        cursor = await conn.execute("SELECT thread_id FROM checkpoints ORDER BY thread_id")
+        assert [r[0] for r in await cursor.fetchall()] == ["keep"]

@@ -26,7 +26,7 @@ import uuid
 import weakref
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 import aiosqlite
 from chainlit.data.base import BaseDataLayer
@@ -44,6 +44,11 @@ ANONYMOUS_OWNER = chat_log.ANONYMOUS_USERNAME
 # thread_id -> save_thread のメタデータ統合を直列化する Lock（save_thread 参照）。
 # 誰も参照しなくなった Lock は GC で自動的に消える（app.py の _chat_log_locks と同じ方式）。
 _save_thread_locks: "weakref.WeakValueDictionary[str, asyncio.Lock]" = weakref.WeakValueDictionary()
+
+# 他の接続（管理ツールの読み取り・埋め込み使用量の書き込み等）がロックを持っている間に待つ上限（ミリ秒）。
+# この接続はアプリ全体で1本を共有するため、待っている間は全員のスレッド操作が止まる。WAL にして
+# 読み取りが書き込みを止めないようにしたうえで、書き込み同士がぶつかったときだけここまで待つ。
+BUSY_TIMEOUT_MS = 10000
 
 _DDL = """
 CREATE TABLE IF NOT EXISTS threads (
@@ -140,13 +145,34 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+async def _enable_wal(conn: aiosqlite.Connection, db_path: Path) -> None:
+    """ジャーナルを WAL にする（DB ファイルに記録されるため、以後この DB を開く接続すべてに効く）。
+
+    既定のジャーナル（DELETE）では、読み取りが続いている間は書き込みを確定できない。管理ツールが
+    全スレッドを読む集計をしている間、本体の書き込みが待たされ、1本しかない接続の後ろに全員の
+    一覧・会話の読み込みが並んでしまう。WAL なら読み取りと書き込みが互いを待たない。
+    切り替えられない（ネットワーク上のファイル等）ときは警告だけ出して従来のジャーナルのまま使う。
+    """
+    try:
+        cursor = await conn.execute("PRAGMA journal_mode = WAL")
+        row = await cursor.fetchone()
+    except Exception:  # noqa: BLE001 - 切り替えに失敗しても会話機能は止めない
+        logger.warning("Could not switch the thread store to WAL: %s", db_path, exc_info=True)
+        return
+    mode = str(row[0]).lower() if row else ""
+    if mode != "wal":
+        logger.warning("The thread store stays in journal_mode=%s (WAL is not available): %s", mode, db_path)
+
+
 async def init_db(db_path: Path) -> aiosqlite.Connection:
     """スレッドストア用の SQLite 接続を開き、テーブルを（未作成なら）作成して返す。
 
     app.py の _build_checkpointer() と同じ形。アプリ起動時に1回だけ呼び、
     以後はプロセス寿命中ずっとこの接続を使い回す想定。
     """
-    conn = await aiosqlite.connect(str(db_path))
+    conn = await aiosqlite.connect(str(db_path), timeout=BUSY_TIMEOUT_MS / 1000)
+    await conn.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
+    await _enable_wal(conn, db_path)
     await conn.execute("PRAGMA foreign_keys = ON")
     await conn.executescript(_DDL)
     await conn.commit()
@@ -379,8 +405,8 @@ def _remove_thread_elements_dir(elements_dir: Path, thread_id: str) -> None:
 async def delete_thread_row(conn: aiosqlite.Connection, thread_id: str, elements_dir: Path | None = None) -> None:
     """スレッド行を削除する（ON DELETE CASCADE で紐づく steps/elements も消える）。
 
-    LangGraph 側の checkpoints.sqlite には触れない（一覧に出なくなるだけで、
-    チェックポイント自体は孤立データとして残る。意図したトレードオフ）。
+    LangGraph 側の checkpoints.sqlite はここでは触れない（このモジュールは checkpointer を知らない）。
+    呼び出し側（app.py の _delete_thread_checkpoints）が同じスレッドを消す。
     """
     await conn.execute("DELETE FROM threads WHERE id = ?", (thread_id,))
     await conn.commit()
@@ -859,15 +885,23 @@ async def update_user_metadata(conn: aiosqlite.Connection, identifier: str, valu
     await conn.commit()
 
 
+# 削除したスレッドの ID を受け取り、スレッドDBの外にある同じスレッドのデータ（LangGraph の
+# checkpoints.sqlite 等）を消す関数。app.py が渡す（このモジュールは checkpointer を知らない）。
+OnThreadsDeleted = Callable[[list[str]], Awaitable[None]]
+
+
 async def cleanup_old_threads(
-    conn: aiosqlite.Connection, retention_days: int, elements_dir: Path | None = None
+    conn: aiosqlite.Connection,
+    retention_days: int,
+    elements_dir: Path | None = None,
+    on_deleted: OnThreadsDeleted | None = None,
 ) -> int:
     """updated_at が retention_days より古いスレッド行を削除する（steps/elementsはCASCADE）。
 
     src/cleanup.py の cleanup_old_files と同じ「0以下で無効化」の約束を守る。
-    LangGraph 側の checkpoints.sqlite は削除しない。elements_dir を渡した場合、
-    削除した各スレッドの data/elements/<thread_id>/ も合わせて削除する
-    （delete_thread_row と同じ孤児化防止）。
+    elements_dir を渡した場合、削除した各スレッドの data/elements/<thread_id>/ も合わせて削除する
+    （delete_thread_row と同じ孤児化防止）。on_deleted を渡した場合、削除したスレッドの ID で呼ぶ
+    （app.py が LangGraph 側の checkpoints.sqlite から同じスレッドを消すのに使う）。
 
     Returns:
         削除したスレッド数。
@@ -886,35 +920,53 @@ async def cleanup_old_threads(
         if elements_dir is not None:
             for thread_id in thread_ids:
                 _remove_thread_elements_dir(elements_dir, thread_id)
+        if on_deleted is not None:
+            try:
+                await on_deleted(thread_ids)
+            except Exception:  # noqa: BLE001 - スレッド一覧の削除は済んでいる。次回以降の動作は止めない
+                logger.warning("Failed to remove the deleted threads' other data", exc_info=True)
     return len(thread_ids)
 
 
 async def run_cleanup_loop(
-    conn: aiosqlite.Connection, retention_days: int, interval_hours: float, elements_dir: Path | None = None
+    conn: aiosqlite.Connection,
+    retention_days: int,
+    interval_hours: float,
+    elements_dir: Path | None = None,
+    on_deleted: OnThreadsDeleted | None = None,
 ) -> None:
     """src/cleanup.py の run_cleanup_loop と同じ形の常駐タスク。0以下なら即return。"""
-    import asyncio
-
     if retention_days <= 0:
         return
     interval_seconds = interval_hours * 3600
     while True:
         await asyncio.sleep(interval_seconds)
-        await cleanup_old_threads(conn, retention_days, elements_dir)
+        try:
+            await cleanup_old_threads(conn, retention_days, elements_dir, on_deleted)
+        except Exception:  # noqa: BLE001 - 1回の失敗（ロック待ちの超過等）で以後の定期削除を止めない
+            logger.warning("Failed to delete expired threads", exc_info=True)
 
 
 class ChatThreadDataLayer(BaseDataLayer):
     """Chainlit BaseDataLayer の薄いアダプタ。実処理は上記モジュール関数へ委譲する。"""
 
-    def __init__(self, conn: aiosqlite.Connection, elements_dir: Path, display_limits: DisplayLimits | None = None):
+    def __init__(
+        self,
+        conn: aiosqlite.Connection,
+        elements_dir: Path,
+        display_limits: DisplayLimits | None = None,
+        on_deleted: OnThreadsDeleted | None = None,
+    ):
         """
         Args:
+            on_deleted: スレッドを削除した後、その ID で呼ぶ（cleanup_old_threads と同じ。checkpoints も消すため）。
             display_limits: スレッドを開いたとき画面へ送る履歴の上限（get_thread）と、保存するツール等の Step の
                 本文の文字数の上限（create_step。max_step_chars）。None なら全件・切らない。
         """
         self._conn = conn
         self._elements_dir = elements_dir
         self._display_limits = display_limits
+        self._on_deleted = on_deleted
 
     async def get_user(self, identifier: str) -> PersistedUser | None:
         return await get_user_row(self._conn, identifier)
@@ -1046,6 +1098,8 @@ class ChatThreadDataLayer(BaseDataLayer):
 
     async def delete_thread(self, thread_id: str) -> None:
         await delete_thread_row(self._conn, thread_id, self._elements_dir)
+        if self._on_deleted is not None:
+            await self._on_deleted([thread_id])
 
     async def list_threads(self, pagination: Pagination, filters: ThreadFilter) -> PaginatedResponse[ThreadDict]:
         owner = filters.userId or ANONYMOUS_OWNER

@@ -411,3 +411,75 @@ async def test_create_step_skips_ephemeral_progress_steps(tmp_path) -> None:
         assert await dl.get_thread("th2") is None
     finally:
         await conn.close()
+
+
+@pytest.mark.asyncio
+async def test_init_db_uses_wal_and_waits_for_locks(tmp_path) -> None:
+    # 読み取り（管理ツールの集計等）が本体の書き込みを止めないよう WAL にし、書き込み同士は待つ。
+    conn = await thread_store.init_db(tmp_path / "chat_threads.sqlite")
+    try:
+        cursor = await conn.execute("PRAGMA journal_mode")
+        assert (await cursor.fetchone())[0].lower() == "wal"
+        cursor = await conn.execute("PRAGMA busy_timeout")
+        assert (await cursor.fetchone())[0] == thread_store.BUSY_TIMEOUT_MS
+    finally:
+        await conn.close()
+
+
+@pytest.mark.asyncio
+async def test_cleanup_old_threads_reports_deleted_ids(tmp_path) -> None:
+    # 同じスレッドの checkpoints も消せるよう、削除したスレッドの ID を呼び出し側へ渡す。
+    conn = await thread_store.init_db(tmp_path / "chat_threads.sqlite")
+    received: list[list[str]] = []
+
+    async def on_deleted(ids: list[str]) -> None:
+        received.append(sorted(ids))
+
+    try:
+        for thread_id in ("old1", "old2", "recent"):
+            await thread_store.save_thread(conn, thread_id, owner="anonymous")
+        await conn.execute("UPDATE threads SET updated_at = ? WHERE id IN ('old1', 'old2')", ("2000-01-01T00:00:00+00:00",))
+        await conn.commit()
+
+        assert await thread_store.cleanup_old_threads(conn, 7, on_deleted=on_deleted) == 2
+        assert received == [["old1", "old2"]]
+        # 消すものが無ければ呼ばない。
+        assert await thread_store.cleanup_old_threads(conn, 7, on_deleted=on_deleted) == 0
+        assert received == [["old1", "old2"]]
+    finally:
+        await conn.close()
+
+
+@pytest.mark.asyncio
+async def test_cleanup_old_threads_survives_a_failing_callback(tmp_path) -> None:
+    conn = await thread_store.init_db(tmp_path / "chat_threads.sqlite")
+
+    async def on_deleted(ids: list[str]) -> None:
+        raise RuntimeError("checkpoint DB is busy")
+
+    try:
+        await thread_store.save_thread(conn, "old", owner="anonymous")
+        await conn.execute("UPDATE threads SET updated_at = ? WHERE id = 'old'", ("2000-01-01T00:00:00+00:00",))
+        await conn.commit()
+        assert await thread_store.cleanup_old_threads(conn, 7, on_deleted=on_deleted) == 1
+        assert await thread_store.get_thread_detail(conn, "old") is None
+    finally:
+        await conn.close()
+
+
+@pytest.mark.asyncio
+async def test_data_layer_delete_thread_reports_deleted_id(tmp_path) -> None:
+    conn = await thread_store.init_db(tmp_path / "chat_threads.sqlite")
+    received: list[list[str]] = []
+
+    async def on_deleted(ids: list[str]) -> None:
+        received.append(ids)
+
+    try:
+        await thread_store.save_thread(conn, "t1", owner="anonymous")
+        dl = thread_store.ChatThreadDataLayer(conn, tmp_path / "elements", on_deleted=on_deleted)
+        await dl.delete_thread("t1")
+        assert received == [["t1"]]
+        assert await thread_store.get_thread_detail(conn, "t1") is None
+    finally:
+        await conn.close()

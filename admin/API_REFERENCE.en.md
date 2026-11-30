@@ -571,8 +571,11 @@ as `conversation_view`.
 $C "$BASE/api/monitor/overview"
 # Details of one instance (connected sessions, generating threads, warning count in the last 24 hours)
 $C "$BASE/api/instances/default/monitor/runtime"
-# Per-user thread count, cumulative tokens, last used time
+# Per-user thread count, cumulative tokens, last used time (the saved result and when it was aggregated, computed_at.
+# Not aggregated on each request; re-aggregated every day at [admin] user_summary_refresh_time)
 $C "$BASE/api/instances/default/monitor/users"
+# Re-aggregate the above now (reads every thread, so it takes time when there are many threads)
+$C -X POST "$BASE/api/instances/default/monitor/users/refresh" -H "$H"
 # Thread list (filter with owner, q (partial match of name/ID), limit, offset)
 $C "$BASE/api/instances/default/monitor/threads?owner=alice&limit=50"
 # Conversation contents (internal=true also includes tool runs, thinking and UI control messages)

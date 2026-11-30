@@ -4100,15 +4100,36 @@ async function renderThreads(container, opts) {
   const pager = el("div", { class: "pager" });
   const viewer = el("div", { class: "thread-viewer" });
 
+  // ユーザー別の集計は全スレッドを読むため、開くたびには集計せず保存した結果を出す（admin/user_summary.py）。
+  // 集計し直すのは「集計・更新」ボタンと、config.ini [admin] user_summary_refresh_time の毎日の自動集計。
+  const computedAt = el("span", { class: "hint" });
+  const refreshBtn = el("button", {
+    type: "button",
+    text: _t("集計・更新"),
+    onclick: async () => {
+      try {
+        showUsers(await api(monitorPath("/users/refresh"), { method: "POST" }));
+      } catch (e) {
+        usersBox.replaceChildren(el("div", { class: "error", text: e.message }));
+      }
+    },
+  });
   container.append(
-    el("section", { class: "monitor-section" }, [el("h3", { text: _t("ユーザー別の利用状況") }), usersBox]),
+    el("section", { class: "monitor-section" }, [
+      el("h3", { text: _t("ユーザー別の利用状況") }),
+      el("div", { class: "filter-row" }, [refreshBtn, computedAt]),
+      usersBox,
+    ]),
     el("section", { class: "monitor-section" }, [el("h3", { text: _t("スレッド一覧") }), el("div", { class: "filter-row" }, [ownerSelect, search]), listBox, pager]),
     viewer
   );
 
-  try {
-    const users = (await api(monitorPath("/users"))).users;
+  function showUsers(data) {
+    const users = data.users || [];
+    computedAt.textContent = _t("集計日時: {0}", fmtTime(data.computed_at));
+    ownerSelect.replaceChildren(el("option", { value: "", text: _t("（全ユーザー）") }));
     for (const u of users) ownerSelect.append(el("option", { value: u.user, text: u.user }));
+    ownerSelect.value = state.owner;
     usersBox.replaceChildren(
       dataTable(
         [_t("ユーザー"), _t("スレッド数"), _t("トークン累計"), _t("最終利用")],
@@ -4125,6 +4146,10 @@ async function renderThreads(container, opts) {
         ])
       )
     );
+  }
+
+  try {
+    showUsers(await api(monitorPath("/users")));
   } catch (e) {
     usersBox.replaceChildren(el("div", { class: "error", text: e.message }));
   }

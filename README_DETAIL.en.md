@@ -2788,7 +2788,7 @@ The comments in config.ini are written in Japanese (authoritative). The settings
 | `[chat_log]` | `dir` | Root directory where conversation logs are saved | `CHAT_LOG_DIR` |
 | `[thread_store]` | `enabled` | Enables/disables the conversation thread list (left sidebar) and resuming | `THREAD_STORE_ENABLED` |
 | `[thread_store]` | `db` | SQLite file where the thread list and step history are saved (a separate file from `data/checkpoints.sqlite`) | `THREAD_STORE_DB` |
-| `[thread_store]` | `retention_days` | Retention in days of the thread list (0 or less = kept indefinitely, the default). Deleting does not remove LangGraph's conversation state itself | `THREAD_STORE_RETENTION_DAYS` |
+| `[thread_store]` | `retention_days` | Retention in days of the thread list (default 90; 0 or less = kept indefinitely). The same threads' LangGraph conversation state (checkpoints.sqlite) and attachments are deleted with them | `THREAD_STORE_RETENTION_DAYS` |
 | `[thread_store]` | `cleanup_interval_hours` | Interval (hours) of the automatic deletion check above | `THREAD_STORE_CLEANUP_INTERVAL_HOURS` |
 | `[chat_starters]` | `prompts` | Canned prompt buttons shown when a chat starts (clicking sends it as is; several allowed) | `CHAT_STARTER_PROMPTS` |
 | `[chat_starters]` | `prompts_en` | Canned prompt buttons used in sessions displayed in English (same format as `prompts`; if empty, `prompts` is used) | `CHAT_STARTER_PROMPTS_EN` |
@@ -2805,6 +2805,7 @@ The comments in config.ini are written in Japanese (authoritative). The settings
 | `[admin]` | `session_timeout_minutes` | Lifetime (minutes) of sign-in sessions to the admin tool | `ADMIN_SESSION_TIMEOUT_MINUTES` |
 | `[admin]` | `backup_keep` | Number of generations of settings backups kept per instance | `ADMIN_BACKUP_KEEP` |
 | `[admin]` | `stop_apps_on_exit` | Whether to also stop the main instances started as child processes when the admin tool exits | `ADMIN_STOP_APPS_ON_EXIT` |
+| `[admin]` | `user_summary_refresh_time` | Time of day (HH:MM, default 03:00) to re-aggregate "Usage by user" on the monitor's "Conversations" tab every day. Empty disables automatic aggregation (only the "Aggregate / refresh" button aggregates) | `ADMIN_USER_SUMMARY_REFRESH_TIME` |
 | `[admin]` | `assistant_enabled` | Whether to enable "Ask AI" (the admin assistant) at the top right of the dashboard. false hides the button and the API returns 404 | `ADMIN_ASSISTANT_ENABLED` |
 | `[admin]` | `assistant_llm_instance` | Name of the instance to take the LLM endpoints for the admin assistant's answers from. If empty, the `[llm]` of the instance being asked about. Can be changed in "Admin settings" of the settings dashboard (not per instance) | `ADMIN_ASSISTANT_LLM_INSTANCE` |
 | `[admin]` | `assistant_max_keys` | Maximum number of config.ini keys close to the question passed to the AI | `ADMIN_ASSISTANT_MAX_KEYS` |
@@ -2938,6 +2939,22 @@ on the left of the screen, and choosing one resumes it together with LangGraph's
   `_embed_local_images_as_session_urls` in `app.py`). However, calling `analyze_image` with
   `show_in_chat=False` (default) does not show anything in the chat UI, so
   it has nothing to do with this persistence.
+- **Updating the "generating" display (polling)**: whether another tab or PC is generating does not arrive live, so each open tab
+  asks the server (the sidebar list, the state of the open conversation, and whether another conversation of the same user is
+  generating). With many users the number of requests becomes server load directly, so the interval changes with the situation
+  (`frontend/src/utils/adaptivePolling.ts`). With nothing generating it is 20 seconds; once something is generating it starts at
+  3 seconds and grows the longer it keeps generating, stopping at 15 seconds (because a turn can stay "generating" for a long
+  time while waiting for an approval, an answer or the 3D viewer). In the sidebar list, threads waiting for the user
+  (`isWaitingForUser`) do not count as generating. Hidden tabs do not ask; when a tab becomes visible it asks once right away.
+  Noticing that generation started elsewhere can take up to 20 seconds, but parallel sending by the same user is refused by the
+  main app (`on_message`).
+- **Concurrent access to the conversation DB**: `[thread_store] db` is opened with the WAL journal (`init_db` in
+  `src/thread_store.py`). Reads such as the admin tool's aggregation do not make the main app's writes (saving messages) wait.
+  When writes collide, it waits up to 10 seconds (`BUSY_TIMEOUT_MS`). The main app shares one connection to this DB in the
+  whole process, so while it waits, everyone's list and conversation loading stops.
+- **Retention**: threads not updated for `[thread_store] retention_days` (default 90 days) are deleted automatically, together
+  with the same threads' LangGraph conversation state (`checkpoints.sqlite`) and attachments. The same happens when a user
+  deletes a thread from the list (`_delete_thread_checkpoints` in `app.py`).
 
 ---
 
@@ -3349,7 +3366,10 @@ the main app's operation.
   counts in the last 24 hours, and the connection status of each MCP server (see the "MCP server connections" section) (auto-refreshed every 5 seconds). Reachability of the LLM endpoints (`[llm] main_url`/`sub_url`),
   and slot usage if `provider="llama_cpp"`.
 - **Conversations**: number of threads, cumulative tokens and last use per user, and the thread list
-  (filterable by user and name). Choosing a thread shows the conversation content, a chart of the cumulative token usage of that conversation
+  (filterable by user and name). The per-user aggregation reads every thread, so it is not aggregated each time the tab is
+  opened; the saved result (`<[thread_store] db>.user_summary.json`, `admin/user_summary.py`) is shown with when it was
+  aggregated. It is re-aggregated by the "Aggregate / refresh" button and every day at `[admin] user_summary_refresh_time`
+  (default 03:00; empty disables automatic aggregation). Choosing a thread shows the conversation content, a chart of the cumulative token usage of that conversation
   (overall = including sub-agents and compaction / main agent only), and a chart of the input tokens (context length) per LLM request.
   The positions where context compaction ran are shown with dashed lines. The cumulative values are the sum of each call in the logs
   computed by the admin tool, independent of the main app's in-session counter
