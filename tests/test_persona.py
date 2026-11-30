@@ -129,7 +129,7 @@ def test_cad_viewer_timeout_env_vars_win_over_config_ini(monkeypatch, tmp_path):
     SHOW_CAD_VIEWER_TIMEOUT_SECONDS が効く（新しい CAD_VIEWER_TIMEOUT_SECONDS が先）。"""
     for name in ("CAD_VIEWER_TIMEOUT_SECONDS", "SHOW_CAD_VIEWER_TIMEOUT_SECONDS"):
         monkeypatch.delenv(name, raising=False)
-    assert _config(monkeypatch, tmp_path).show_cad_viewer_timeout_seconds == 3600
+    assert _config(monkeypatch, tmp_path).show_cad_viewer_timeout_seconds == 43200
     monkeypatch.setenv("SHOW_CAD_VIEWER_TIMEOUT_SECONDS", "120")
     assert _config(monkeypatch, tmp_path).show_cad_viewer_timeout_seconds == 120
     monkeypatch.setenv("CAD_VIEWER_TIMEOUT_SECONDS", "60")

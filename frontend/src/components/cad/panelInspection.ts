@@ -145,9 +145,11 @@ function triangleNormals(pos: Float32Array, idx: Uint32Array): Float32Array {
  * 項目どうしのつながりは呼び出し側の next 配列に持つ（文字列のキーの Map より桁違いに速く、メモリーも少ない）。
  */
 class CellTable {
-  private readonly keys: Int32Array;
-  private readonly heads: Int32Array;
-  private readonly mask: number;
+  private keys: Int32Array;
+  private heads: Int32Array;
+  private mask: number;
+  /** 使っているセルの数（表の半分を超えたら広げる。満杯になると探す処理が終わらないため）。 */
+  private used = 0;
 
   constructor(expected: number) {
     let size = 16;
@@ -157,7 +159,34 @@ class CellTable {
     this.heads = new Int32Array(size).fill(-1);
   }
 
+  /** 表を 2 倍に広げて入れ直す。 */
+  private grow(): void {
+    const oldKeys = this.keys;
+    const oldHeads = this.heads;
+    const size = oldHeads.length * 2;
+    this.mask = size - 1;
+    this.keys = new Int32Array(size * 4);
+    this.heads = new Int32Array(size).fill(-1);
+    for (let s = 0; s < oldHeads.length; s++) {
+      if (oldHeads[s] === -1) continue;
+      const k = s * 4;
+      const t = this.slot(oldKeys[k], oldKeys[k + 1], oldKeys[k + 2], oldKeys[k + 3], true);
+      const nk = t * 4;
+      this.keys[nk] = oldKeys[k];
+      this.keys[nk + 1] = oldKeys[k + 1];
+      this.keys[nk + 2] = oldKeys[k + 2];
+      this.keys[nk + 3] = oldKeys[k + 3];
+      this.heads[t] = oldHeads[s];
+    }
+  }
+
   private slot(x: number, y: number, z: number, w: number, create: boolean): number {
+    // キーは Int32Array に入るので、比べる値も同じく 32 ビット整数にそろえる（座標 ÷ 格子が大きいと元の値と一致しなくなる。
+    // 丸めで別のセルと同じキーになっても、呼び出し側が実際の距離で確かめる）。
+    x |= 0;
+    y |= 0;
+    z |= 0;
+    w |= 0;
     let h = ((Math.imul(x, 73856093) ^ Math.imul(y, 19349663) ^ Math.imul(z, 83492791) ^ Math.imul(w, 2654435761)) >>> 0) & this.mask;
     for (;;) {
       if (this.heads[h] === -1) return create ? h : -1;
@@ -175,14 +204,19 @@ class CellTable {
 
   /** そのセルに項目を足す（next[item] に前の先頭を入れる）。セルが新しかったら true。 */
   push(x: number, y: number, z: number, w: number, item: number, next: Int32Array): boolean {
-    const s = this.slot(x, y, z, w, true);
+    let s = this.slot(x, y, z, w, true);
     const fresh = this.heads[s] === -1;
     if (fresh) {
+      if ((this.used + 1) * 2 > this.heads.length) {
+        this.grow();
+        s = this.slot(x, y, z, w, true);
+      }
+      this.used++;
       const k = s * 4;
-      this.keys[k] = x;
-      this.keys[k + 1] = y;
-      this.keys[k + 2] = z;
-      this.keys[k + 3] = w;
+      this.keys[k] = x | 0;
+      this.keys[k + 1] = y | 0;
+      this.keys[k + 2] = z | 0;
+      this.keys[k + 3] = w | 0;
     }
     next[item] = this.heads[s];
     this.heads[s] = item;

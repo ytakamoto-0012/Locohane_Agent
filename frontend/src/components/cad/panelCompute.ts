@@ -148,28 +148,29 @@ export class PanelComputePool {
           if (base) await this.ensureLoaded(s, base);
         }));
         if (signal?.aborted) throw abortError();
-        const prep = await Promise.all(
-          group.map((s) =>
-            this.call<{ count: number; spacing: number }>(s, {
-              op: 'prepare',
-              job: jobId,
-              model: mesh.key,
-              base: base?.key ?? null,
-              isBase: job.model === 0,
-              settings,
-              axesRows: job.axesRows,
-              toBase: job.toBase,
-              field: base ? job.field : null,
-              regionFaces
-            })
-          )
-        );
-        const count = prep[0].count;
-        const pointValues = new Float64Array(count);
-        let next = 0;
-        let done = 0;
         let finished = false;
         try {
+          // prepare も try の中（一部の Worker だけ prepare に成功して失敗したときも、下の finally で条件を捨てる）。
+          const prep = await Promise.all(
+            group.map((s) =>
+              this.call<{ count: number; spacing: number }>(s, {
+                op: 'prepare',
+                job: jobId,
+                model: mesh.key,
+                base: base?.key ?? null,
+                isBase: job.model === 0,
+                settings,
+                axesRows: job.axesRows,
+                toBase: job.toBase,
+                field: base ? job.field : null,
+                regionFaces
+              })
+            )
+          );
+          const count = prep[0].count;
+          const pointValues = new Float64Array(count);
+          let next = 0;
+          let done = 0;
           await Promise.all(
             group.map(async (s) => {
               for (;;) {

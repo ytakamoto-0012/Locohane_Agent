@@ -4103,13 +4103,15 @@ class DirtyRanges {
 
   add(start: number, end: number): void {
     const last = this.list[this.list.length - 1];
-    if (last && start <= last[1]) last[1] = Math.max(last[1], end);
+    // 直前の範囲に続く・重なるときだけまとめる（前へ戻る範囲は別に持つ。まとめると範囲の頭が抜ける）。
+    if (last && start >= last[0] && start <= last[1]) last[1] = Math.max(last[1], end);
     else this.list.push([start, end]);
   }
 
   apply(attr: THREE.BufferAttribute): void {
     if (!this.list.length) return;
-    attr.clearUpdateRanges();
+    // 前の範囲は消さずに足す（three.js は描くときまで範囲を溜めて送り、送ったら自分で消す。同じフレームで 2 回書き換えたとき
+    // ここで消すと、先に書き換えた範囲が GPU へ送られず、古い色が残る）。
     if (this.list.length > MAX_UPDATE_RANGES) {
       const lo = Math.min(...this.list.map((r) => r[0]));
       const hi = Math.max(...this.list.map((r) => r[1]));

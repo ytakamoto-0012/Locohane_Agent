@@ -1188,7 +1188,7 @@ class Config:
             半径、モデルの単位。[cad_viewer].datum_pad_radius）。0 以下なら形の対角線の 1/50。ビューアで変えられる。
         cad_viewer_datum_d_weight: データム D を「優先」で使うときの D の重み（A・B・C を 1 として。[cad_viewer].datum_d_weight）。
         show_cad_viewer_timeout_seconds: 3D ビューアで利用者が確定・閉じるのを待つ秒数（3D ビューア専用。
-            [cad_viewer].timeout_seconds、既定 3600。無ければ以前の [user_response_timeouts].show_cad_viewer_seconds）。
+            [cad_viewer].timeout_seconds、既定 43200 = 12 時間。無ければ以前の [user_response_timeouts].show_cad_viewer_seconds）。
             0 以下は無期限待ち。ブラウザを閉じたまま待ち続けないよう、既定は有限。
         persona_name / persona_gender / persona_personality: このインスタンスの AI の名前・性別・性格
             （[persona] name / gender / personality）。system_prompt.md の {{persona}} に差し込む
@@ -1735,7 +1735,7 @@ class Config:
     cad_viewer_ai_enabled: bool = True
     cad_viewer_ai_model_role: str = "sub"
     cad_viewer_ai_max_rounds: int = 10
-    show_cad_viewer_timeout_seconds: int = 3600
+    show_cad_viewer_timeout_seconds: int = 43200
 
     # --- AI の人物設定（[persona]。system_prompt.md の {{persona}}、render_persona_block 参照） ---
     # 既定値付き（テスト等で Config を直接組み立てる箇所に影響させないため）。空なら差し込まない。
@@ -4932,7 +4932,7 @@ def load_config(
         show_cad_viewer_timeout_seconds=int(
             os.getenv("CAD_VIEWER_TIMEOUT_SECONDS")
             or os.getenv("SHOW_CAD_VIEWER_TIMEOUT_SECONDS")
-            or cad_viewer.get("timeout_seconds", timeouts.get("show_cad_viewer_seconds", 3600))
+            or cad_viewer.get("timeout_seconds", timeouts.get("show_cad_viewer_seconds", 43200))
         ),
         persona_name=os.getenv("PERSONA_NAME", persona.get("name", "")).strip(),
         persona_gender=os.getenv("PERSONA_GENDER", persona.get("gender", "")).strip(),

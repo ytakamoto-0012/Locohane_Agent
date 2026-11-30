@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import tempfile
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -36,14 +38,33 @@ def cache_path(db_path: Path) -> Path:
     return db_path.with_name(db_path.name + CACHE_SUFFIX)
 
 
+# 同じスレッドDBの集計を1つずつにする（画面の「集計・更新」と日次の自動集計・2つ目の画面が重なっても、
+# 重い集計を二重に走らせず、保存の一時ファイルを取り合わないように）。
+_refresh_locks: dict[str, threading.Lock] = {}
+_refresh_locks_guard = threading.Lock()
+
+
+def _refresh_lock(path: Path) -> threading.Lock:
+    key = str(path.resolve()).lower()
+    with _refresh_locks_guard:
+        return _refresh_locks.setdefault(key, threading.Lock())
+
+
 def refresh(db_path: Path) -> dict:
     """集計し直して保存し、{"users": [...], "computed_at": ISO 8601} を返す。"""
-    users = monitor.user_summary(db_path)
-    data = {"users": users, "computed_at": datetime.now().astimezone().isoformat(timespec="seconds")}
     path = cache_path(db_path)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-    replace_with_retry(tmp, path)
+    with _refresh_lock(path):
+        users = monitor.user_summary(db_path)
+        data = {"users": users, "computed_at": datetime.now().astimezone().isoformat(timespec="seconds")}
+        # 保存の途中で壊さないよう、同じフォルダの一時ファイルに書いてから置き換える（名前は呼び出しごとに別）。
+        fd, tmp_name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
+        tmp = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(json.dumps(data, ensure_ascii=False))
+            replace_with_retry(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
     return data
 
 

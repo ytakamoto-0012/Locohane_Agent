@@ -627,8 +627,40 @@ class _TimeoutGuardedSqliteSaver(AsyncSqliteSaver):
     async def adelete_thread(self, thread_id):
         return await self._guarded(super().adelete_thread(thread_id))
 
+    async def adelete_threads(self, thread_ids: list[str]) -> None:
+        """複数のスレッドの checkpoints・writes を 1 回のコミットで消す（adelete_thread を件数分呼ぶと、
+        件数分コミットして遅い。期限切れの一括削除で数千件になることがある）。"""
+
+        async def run():
+            async with self.lock, self.conn.cursor() as cur:
+                placeholders = ",".join("?" * len(thread_ids))
+                ids = [str(t) for t in thread_ids]
+                await cur.execute(f"DELETE FROM checkpoints WHERE thread_id IN ({placeholders})", ids)
+                await cur.execute(f"DELETE FROM writes WHERE thread_id IN ({placeholders})", ids)
+                await self.conn.commit()
+
+        return await self._guarded(run())
+
     async def aget_delta_channel_history(self, *, config, channels):
         return await self._guarded(super().aget_delta_channel_history(config=config, channels=channels))
+
+
+# 削除したスレッドの会話状態を checkpoints.sqlite から 1 回のコミットで消す件数（_delete_thread_checkpoints）。
+_CHECKPOINT_DELETE_BATCH = 200
+# 起動時の期限切れ削除で、会話状態の削除を裏で続けるタスク（GC で消えないよう参照を持つ）。
+_background_tasks: set[asyncio.Task] = set()
+
+
+async def _delete_thread_checkpoints_later(thread_ids: list[str]) -> None:
+    """_delete_thread_checkpoints を裏のタスクで始め、すぐ返す（起動時の期限切れ削除用）。
+
+    起動時の削除（_on_app_startup）が終わるまでサーバーは HTTP を受け付けない。保存期間を初めて有効にした直後は
+    期限切れが数千件になることがあり、会話状態の削除を待つと起動が長く止まるため、スレッド一覧の削除だけ待ち、
+    会話状態は裏で消す。
+    """
+    task = asyncio.create_task(_delete_thread_checkpoints(thread_ids))
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
 
 
 async def _delete_thread_checkpoints(thread_ids: list[str]) -> None:
@@ -654,13 +686,19 @@ async def _delete_thread_checkpoints(thread_ids: list[str]) -> None:
             return
     removed = 0
     try:
-        for thread_id in thread_ids:
+        # まとめて消す（1 件ずつコミットすると数千件で数分かかる）。1 回の件数は SQLite の変数の上限より十分少なく、
+        # 1 回の操作が [checkpointer].op_timeout_seconds に収まる程度にする。
+        for start in range(0, len(thread_ids), _CHECKPOINT_DELETE_BATCH):
+            batch = thread_ids[start : start + _CHECKPOINT_DELETE_BATCH]
             try:
-                await saver.adelete_thread(thread_id)
-                removed += 1
-            except Exception:  # noqa: BLE001 - タイムアウト等。1件の失敗で残りを止めない
+                await saver.adelete_threads(batch)
+                removed += len(batch)
+            except Exception:  # noqa: BLE001 - タイムアウト等。1回の失敗で残りを止めない
                 logging.getLogger(__name__).warning(
-                    "Failed to delete the conversation state of a deleted thread: thread_id=%s", thread_id, exc_info=True
+                    "Failed to delete the conversation state of %d deleted thread(s): first thread_id=%s",
+                    len(batch),
+                    batch[0],
+                    exc_info=True,
                 )
     finally:
         if temporary is not None:
@@ -1628,10 +1666,14 @@ async def _on_app_startup() -> None:
         )
         # 期限切れスレッドの起動時1回削除＋以降の定期削除（retention_days<=0で無効）。
         # elements_dirも渡し、削除したスレッドの添付・画像ファイルを孤児化させない。
-        # 同じスレッドの会話状態（checkpoints.sqlite）も _delete_thread_checkpoints で消す。
-        await thread_store.cleanup_old_threads(
-            _thread_store_conn, _config.thread_store_retention_days, _config.elements_dir, _delete_thread_checkpoints
-        )
+        # 同じスレッドの会話状態（checkpoints.sqlite）も消す（起動時は件数が多いことがあるので裏で。
+        # _delete_thread_checkpoints_later）。失敗しても（ロック待ちの超過等）下のパッチは必ず当てる。
+        try:
+            await thread_store.cleanup_old_threads(
+                _thread_store_conn, _config.thread_store_retention_days, _config.elements_dir, _delete_thread_checkpoints_later
+            )
+        except Exception:  # noqa: BLE001 - 期限切れの削除は次の定期削除でやり直せる
+            logging.getLogger(__name__).warning("Failed to delete expired threads at startup", exc_info=True)
         if _config.thread_store_retention_days > 0:
             asyncio.create_task(
                 thread_store.run_cleanup_loop(

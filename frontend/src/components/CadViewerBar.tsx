@@ -1060,12 +1060,22 @@ function CadViewerPanel({
           void panelResultCache.set(req.keys[i], r);
         });
       } catch (err) {
+        // 次の「適用」（AI の panel_check 等）に置き換えられて止まったときは、新しい計算の表示を上書きしない。
+        if (panelAbort.current !== ctrl) return;
         setPanelProgress([]);
         if (ctrl.signal.aborted) setPanelState({ kind: 'cancelled' });
         else setPanelState({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
         return;
       } finally {
         if (panelAbort.current === ctrl) panelAbort.current = null;
+      }
+      // 止めた後に計算が終わっていたら、結果はキャッシュに入れたまま出さない（次の「適用」に置き換えられたときは何も変えない）。
+      if (ctrl.signal.aborted) {
+        if (panelAbort.current === null) {
+          setPanelProgress([]);
+          setPanelState({ kind: 'cancelled' });
+        }
+        return;
       }
       setPanelProgress([]);
     }
@@ -2192,7 +2202,13 @@ function CadViewerPanel({
       setCompareVisible((ui.compareVisible as unknown[]).map((v, i) => usable[i] && v === true));
     setCompareOpacity((x) => sameKind(ui.compareOpacity, x));
     setCompareEdges((x) => sameKind(ui.compareEdges, x));
-    if (Array.isArray(ui.compareColors) && ui.compareColors.every((c) => typeof c === 'string')) setCompareColors(ui.compareColors as string[]);
+    // 数が違う・色でない値は使わない（足りない色は描くときに undefined になる）。
+    if (
+      Array.isArray(ui.compareColors) &&
+      ui.compareColors.length === compareColors.length &&
+      ui.compareColors.every((c) => typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c))
+    )
+      setCompareColors(ui.compareColors as string[]);
     setModelVisible((x) => sameKind(ui.modelVisible, x));
     setModelColor((x) => sameKind(ui.modelColor, x));
     setKindVisible((x) => sameKind(ui.kindVisible, x));

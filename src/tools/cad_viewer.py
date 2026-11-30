@@ -2243,7 +2243,7 @@ async def _ask_selection(
     ai_enabled = bool(_setting("cad_viewer_ai_enabled", True)) and bool(save_id)
     # 3D ビューア専用のタイムアウト（[cad_viewer] timeout_seconds）。ビューアを閉じずにブラウザを閉じると、
     # 会話の生成がこの秒数まで待ち続けるので、既定は有限にしてある。
-    seconds = int(_setting("show_cad_viewer_timeout_seconds", 3600))
+    seconds = int(_setting("show_cad_viewer_timeout_seconds", 43200))
     timeout = _resolve_ask_timeout(seconds)
     thread_id = cl.user_session.get("thread_id") or "_no_session"
 

@@ -605,8 +605,9 @@ DATA_PATH_FIELDS: tuple[tuple[str, str], ...] = (
     ("default_workdir", "[default_workdir] dir（既定の作業ディレクトリ）"),
 )
 
-# SQLite ファイル本体と一緒に消す付随ファイル（WALモードのジャーナル等）。
-_SQLITE_SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
+# SQLite ファイル本体と一緒に消す付随ファイル（WALモードのジャーナル等と、スレッドDBの隣に置く
+# ユーザー別の集計結果 admin/user_summary.py の CACHE_SUFFIX。ユーザー名・トークン累計を含むので残さない）。
+_SQLITE_SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal", ".user_summary.json")
 
 
 @dataclass
