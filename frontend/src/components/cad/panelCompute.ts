@@ -1,5 +1,5 @@
 /**
- * 3 点ゲージ・砥石の計算を複数の Web Worker（panelWorker.ts）で並列に回す仕組みと、計算結果のキャッシュ。
+ * 3 点ゲージ・砥石（と、ならした曲率）の計算を複数の Web Worker（panelWorker.ts）で並列に回す仕組みと、計算結果のキャッシュ。
  *
  * - 並列: Worker をいくつか立ち上げ（CPU の数 − 1、最大 MAX_WORKERS）、測るモデル（① ② ③ ④）ごとに Worker の組を割り当てる。
  *   ② ③ ④ は同時に進み、1 つのモデルの解析点も CHUNK 点ずつ組の中の Worker に配る。Worker は形の索引を覚えておくので、
@@ -127,13 +127,64 @@ export class PanelComputePool {
     regionFaces: number[] | null,
     opts: { signal?: AbortSignal; onProgress?: (model: number, fraction: number) => void } = {}
   ): Promise<Map<number, PanelResult>> {
+    const needBase = settings.reference === 'deviation' || !!regionFaces;
+    return this.runJobs(
+      meshes,
+      jobs.map((job) => {
+        const mesh = meshes[job.model];
+        const base = job.model > 0 && needBase ? meshes[0] : null;
+        return {
+          model: job.model,
+          base,
+          prepare: {
+            op: 'prepare',
+            model: mesh?.key,
+            base: base?.key ?? null,
+            isBase: job.model === 0,
+            settings,
+            axesRows: job.axesRows,
+            toBase: job.toBase,
+            field: base ? job.field : null,
+            regionFaces
+          }
+        };
+      }),
+      1,
+      opts
+    );
+  }
+
+  /**
+   * models のモデルの主曲率を、頂点ごとに半径 radius の 2 次曲面を当てはめて求める（スキャンのノイズ・FEM の節点の凹凸を
+   * ならす）。結果の values は k1（頂点の数）の後に k2 を続けた配列。求まらない頂点は NaN。
+   */
+  async curvature(
+    meshes: (PanelModelMesh | null)[],
+    models: number[],
+    radius: number,
+    opts: { signal?: AbortSignal; onProgress?: (model: number, fraction: number) => void } = {}
+  ): Promise<Map<number, PanelResult>> {
+    return this.runJobs(
+      meshes,
+      models.map((model) => ({ model, base: null, prepare: { op: 'curvPrepare', model: meshes[model]?.key, radius } })),
+      2,
+      opts
+    );
+  }
+
+  /** モデルごとの仕事を Worker の組に分けて回す（stride は解析点 1 つあたりの値の数）。 */
+  private async runJobs(
+    meshes: (PanelModelMesh | null)[],
+    jobs: { model: number; base: PanelModelMesh | null; prepare: Record<string, unknown> }[],
+    stride: number,
+    opts: { signal?: AbortSignal; onProgress?: (model: number, fraction: number) => void }
+  ): Promise<Map<number, PanelResult>> {
     const W = this.slots.length;
     const J = jobs.length;
     // モデルごとの Worker の組（Worker が足りなければ 1 つの Worker が複数のモデルを順に受け持つ）。
     const groups: Slot[][] = jobs.map(() => []);
     if (W >= J) this.slots.forEach((s, i) => groups[i % J].push(s));
     else jobs.forEach((_, j) => groups[j].push(this.slots[j % W]));
-    const needBase = settings.reference === 'deviation' || !!regionFaces;
     const out = new Map<number, PanelResult>();
     const signal = opts.signal;
     // 止めたらすぐに終える（Worker が準備・1 区切りの計算の途中でも待たない。Worker の後片付けは下の finally が後で行う）。
@@ -148,7 +199,7 @@ export class PanelComputePool {
       jobs.map(async (job, j) => {
         const mesh = meshes[job.model];
         if (!mesh) return;
-        const base = job.model > 0 && needBase ? meshes[0] : null;
+        const base = job.base;
         const group = groups[j];
         const jobId = nextId++;
         await Promise.all(group.map(async (s) => {
@@ -159,24 +210,9 @@ export class PanelComputePool {
         let finished = false;
         try {
           // prepare も try の中（一部の Worker だけ prepare に成功して失敗したときも、下の finally で条件を捨てる）。
-          const prep = await Promise.all(
-            group.map((s) =>
-              this.call<{ count: number; spacing: number }>(s, {
-                op: 'prepare',
-                job: jobId,
-                model: mesh.key,
-                base: base?.key ?? null,
-                isBase: job.model === 0,
-                settings,
-                axesRows: job.axesRows,
-                toBase: job.toBase,
-                field: base ? job.field : null,
-                regionFaces
-              })
-            )
-          );
+          const prep = await Promise.all(group.map((s) => this.call<{ count: number; spacing: number }>(s, { ...job.prepare, job: jobId })));
           const count = prep[0].count;
-          const pointValues = new Float64Array(count);
+          const pointValues = new Float64Array(count * stride);
           let next = 0;
           let done = 0;
           await Promise.all(
@@ -190,7 +226,7 @@ export class PanelComputePool {
                 const part = await this.call<Float64Array>(s, { op: 'run', job: jobId, start, end });
                 // 止めた後に届いた結果では進み具合を知らせない（呼ぶ側が「キャンセルしました」を「計算中」に戻さないよう）。
                 if (signal?.aborted) throw abortError();
-                pointValues.set(part, start);
+                pointValues.set(part, start * stride);
                 done += end - start;
                 opts.onProgress?.(job.model, (done / Math.max(1, count)) * 0.95);
               }

@@ -120,6 +120,10 @@ interface SettingsProps {
   canCurvDiff: boolean;
   curvDiffState: { kind: 'idle' } | { kind: 'busy' } | { kind: 'error'; message: string };
   onCurvDiff: (on: boolean) => void;
+  /** 曲率の平滑化半径（0 = 読み込み時の値のまま）と、求め直している最中か。 */
+  curvSmooth: number;
+  onCurvSmooth: (r: number) => void;
+  curvSmoothState: { kind: 'idle' } | { kind: 'busy'; progress: number } | { kind: 'error'; message: string };
   range: RangeState;
   onRange: (r: RangeState) => void;
   onAutoRange: () => void;
@@ -443,6 +447,26 @@ export function AnalysisSettingsRow(p: SettingsProps) {
               ))}
             </select>
           </label>
+          <NumberField
+            label={t('cad.curvature.smooth')}
+            title={t('cad.curvature.smoothTitle')}
+            value={p.curvSmooth}
+            step={1}
+            min={0}
+            onChange={(v) => p.onCurvSmooth(Math.max(0, v))}
+          />
+          {p.units !== 'unknown' && p.units && <span className="cad-viewer-unit">{p.units}</span>}
+          {p.curvSmoothState.kind === 'busy' && (
+            <span className="cad-viewer-unit" role="status">
+              <span className="cad-viewer-spinner" aria-hidden="true" />
+              {t('cad.curvature.smoothBusy', { pct: Math.round(p.curvSmoothState.progress * 100) })}
+            </span>
+          )}
+          {p.curvSmoothState.kind === 'error' && (
+            <span className="cad-viewer-align-error" role="status">
+              {t('cad.curvature.smoothFailed', { error: p.curvSmoothState.message })}
+            </span>
+          )}
           {p.curvDiff && p.curvDiffState.kind === 'busy' && (
             <span className="cad-viewer-unit" role="status">
               <span className="cad-viewer-spinner" aria-hidden="true" />

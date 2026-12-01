@@ -164,3 +164,27 @@ test('a clean mesh gives the same values with the pin radius as without', () => 
     assert.ok(Math.abs(a - b) < 0.002, `${a} vs ${b}`);
   }
 });
+
+test('smoothed curvature: a quadric fit recovers the curvature of a noisy scan', () => {
+  // R 500 の球（凸 = 正なので k1 = k2 = 1/500）を 0.5 mm の格子にして、ノイズ ±0.01 を入れる（スキャンのつもり）。
+  const R = 500;
+  const { sm, P } = mesh((x, y) => -(R - Math.sqrt(R * R - x * x - y * y)), 40, 0.5, () => 0.5, 0.01, 7);
+  const out = new Float64Array(2);
+  const vals: number[] = [];
+  for (const [x, y] of [[0, 0], [10, -5], [-12, 8], [5, 15]]) {
+    assert.ok(sm.curvatureAt(vertexAt(P, x, y), 6, out));
+    vals.push(out[0], out[1]);
+  }
+  for (const k of vals) assert.ok(Math.abs(k - 1 / R) < 0.25 / R, `k ${k} vs ${1 / R}`);
+  // 半径の中の頂点が足りなければ求めない（読み込み時の値を使う）
+  assert.equal(sm.curvatureAt(vertexAt(P, 0, 0), 0.3, out), false);
+});
+
+test('smoothed curvature: sign and principal directions on a cylinder', () => {
+  // 外へふくらむ円柱（R 200、x の向きに曲がる）: k1 = 1/200、k2 = 0
+  const { sm, P } = mesh((x) => -(200 - Math.sqrt(200 * 200 - x * x)), 30, 1, () => 1);
+  const out = new Float64Array(2);
+  assert.ok(sm.curvatureAt(vertexAt(P, 3, -4), 5, out));
+  assert.ok(Math.abs(out[0] - 1 / 200) < 0.0002, `k1 ${out[0]}`);
+  assert.ok(Math.abs(out[1]) < 0.0002, `k2 ${out[1]}`);
+});

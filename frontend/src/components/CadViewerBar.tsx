@@ -609,6 +609,42 @@ const IDENTITY4 = [
   [0, 0, 0, 1]
 ];
 
+/** 3 点ゲージ・砥石・曲率の平滑化に渡す形（三角形・法線・形の識別）。faces なら面ごとの範囲も付ける。 */
+function readPanelMesh(
+  mesh: { positions: CadBuffer; indices: CadBuffer; faceRanges?: [number, number][] } | undefined,
+  normals: CadBuffer | undefined,
+  faces: boolean
+): PanelModelMesh | null {
+  if (!mesh?.positions || !mesh.indices) return null;
+  const positions = decodeFloat32(mesh.positions);
+  const indices = decodeUint32(mesh.indices);
+  return {
+    positions,
+    indices,
+    normals: normalsFromInt16(decodeInt16(normals), positions.length / 3),
+    faceRanges: faces ? (mesh.faceRanges ?? null) : null,
+    key: meshFingerprint(positions, indices)
+  };
+}
+
+/** 平滑化した曲率の結果（半径と形の組 → モデルごとの k1・k2。ビューアを開き直しても同じ組なら求め直さない。数は少しだけ覚える）。 */
+const smoothedCurvatureCache = {
+  map: new Map<string, (Float32Array | null)[]>(),
+  get(key: string) {
+    const v = this.map.get(key);
+    if (v) {
+      this.map.delete(key);
+      this.map.set(key, v);
+    }
+    return v;
+  },
+  set(key: string, v: (Float32Array | null)[]) {
+    this.map.delete(key);
+    this.map.set(key, v);
+    while (this.map.size > 6) this.map.delete(this.map.keys().next().value!);
+  }
+};
+
 /** 3 点ゲージ・砥石の初めの設定（長さは 100。小さいモデルは対角線の 1/4。比較モデルに偏差があれば基準との差）。 */
 function defaultPanelSettings(bbox: { min: number[]; max: number[] }, diff: boolean): Record<PanelCheckKind, PanelCheckSettings> {
   const d = Math.hypot(...bbox.max.map((v, i) => v - (bbox.min[i] ?? 0)));
@@ -870,15 +906,107 @@ function CadViewerPanel({
   const datumKind = datumPicking && isHoleDatum(datumPicking) ? 'hole' : 'point';
   const [datumMode, setDatumMode] = useState<DatumMode>('priority');
   const [padRadius, setPadRadius] = useState(datumPadRadiusDefault);
-  const curvature = useMemo(() => {
+  const loadedCurvature = useMemo(() => {
     if (!data.analysis?.k1 || !data.analysis.k2) return null;
     return { k1: decodeFloat32(data.analysis.k1), k2: decodeFloat32(data.analysis.k2) };
   }, [data]);
   // 比較モデル ②③④ の曲率（① と同じ読み込みで求めた主曲率から。曲率の表示中だけ）。
-  const compareCurvature = useMemo(
+  const loadedCompareCurvature = useMemo(
     () => comparisons.map((c, i) => (usable[i] && c.analysis?.k1 && c.analysis.k2 ? { k1: decodeFloat32(c.analysis.k1), k2: decodeFloat32(c.analysis.k2) } : null)),
     [comparisons, usable]
   );
+  // 曲率の平滑化半径（0 = 読み込み時の値のまま）。0 より大きければ、頂点ごとに周りの面に 2 次曲面を当てはめて主曲率を
+  // 求め直す（スキャンのノイズ・FEM の節点の凹凸をならす。panelInspection.ts の curvatureAt を Worker で並列に回す）。
+  // 頂点が足りず求まらない頂点（要素の大きい所）は読み込み時の値を使う。
+  const [curvSmooth, setCurvSmooth] = useState(0);
+  const [curvSmoothed, setCurvSmoothed] = useState<{ key: string; values: (Float32Array | null)[] } | null>(null);
+  const [curvSmoothState, setCurvSmoothState] = useState<{ kind: 'idle' } | { kind: 'busy'; progress: number } | { kind: 'error'; message: string }>({ kind: 'idle' });
+  const curvSmoothOn = analysisMode === 'curvature' && curvSmooth > 0;
+  const curvMeshes = useMemo<(PanelModelMesh | null)[] | null>(() => {
+    if (!curvSmoothOn) return null;
+    return [
+      loadedCurvature ? readPanelMesh(data.mesh, data.analysis?.normals, false) : null,
+      ...comparisons.map((c, i) => (loadedCompareCurvature[i] ? readPanelMesh(c.mesh, c.analysis?.normals, false) : null))
+    ];
+  }, [curvSmoothOn, data, comparisons, loadedCurvature, loadedCompareCurvature]);
+  const curvSmoothKey = curvMeshes ? `${curvSmooth}|${curvMeshes.map((m) => m?.key ?? '').join('#')}` : '';
+  const curvPool = useRef<PanelComputePool | null>(null);
+  useEffect(() => {
+    if (!curvMeshes) {
+      setCurvSmoothState({ kind: 'idle' });
+      return;
+    }
+    const key = curvSmoothKey;
+    const hit = smoothedCurvatureCache.get(key);
+    if (hit) {
+      setCurvSmoothed({ key, values: hit });
+      setCurvSmoothState({ kind: 'idle' });
+      return;
+    }
+    const ctrl = new AbortController();
+    const models = curvMeshes.flatMap((m, k) => (m ? [k] : []));
+    const fractions = new Map(models.map((k) => [k, 0]));
+    setCurvSmoothState({ kind: 'busy', progress: 0 });
+    const pool = (curvPool.current ??= new PanelComputePool());
+    void pool
+      .curvature(curvMeshes, models, curvSmooth, {
+        signal: ctrl.signal,
+        onProgress: (model, f) => {
+          if (ctrl.signal.aborted) return;
+          fractions.set(model, f);
+          const all = [...fractions.values()];
+          setCurvSmoothState({ kind: 'busy', progress: all.reduce((a, b) => a + b, 0) / all.length });
+        }
+      })
+      .then((out) => {
+        if (ctrl.signal.aborted) return;
+        const values = [0, 1, 2, 3].map((k) => out.get(k)?.values ?? null);
+        smoothedCurvatureCache.set(key, values);
+        setCurvSmoothed({ key, values });
+        setCurvSmoothState({ kind: 'idle' });
+      })
+      .catch((err) => {
+        if (ctrl.signal.aborted) return;
+        setCurvSmoothState({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
+      });
+    return () => ctrl.abort();
+    // curvSmoothKey は curvMeshes と curvSmooth から作る。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [curvSmoothKey]);
+  // 曲率の表示を閉じたら Worker を止めてメモリーを返す（結果は smoothedCurvatureCache に残る）。
+  useEffect(() => {
+    if (analysisMode === 'curvature') return;
+    curvPool.current?.dispose();
+    curvPool.current = null;
+  }, [analysisMode]);
+  useEffect(
+    () => () => {
+      curvPool.current?.dispose();
+      curvPool.current = null;
+    },
+    []
+  );
+  // 表示に使う曲率（平滑化していて求め終わっていれば、その値。求まらない頂点は読み込み時の値）。
+  const smoothedFor = useCallback(
+    (k: number, loaded: { k1: Float32Array; k2: Float32Array } | null) => {
+      const s = curvSmoothOn && curvSmoothed?.key === curvSmoothKey ? curvSmoothed.values[k] : null;
+      if (!loaded || !s || s.length !== loaded.k1.length * 2) return loaded;
+      const n = loaded.k1.length;
+      const k1 = new Float32Array(n);
+      const k2 = new Float32Array(n);
+      for (let v = 0; v < n; v++) {
+        const a = s[v];
+        const b = s[n + v];
+        const ok = Number.isFinite(a) && Number.isFinite(b);
+        k1[v] = ok ? a : loaded.k1[v];
+        k2[v] = ok ? b : loaded.k2[v];
+      }
+      return { k1, k2 };
+    },
+    [curvSmoothOn, curvSmoothed, curvSmoothKey]
+  );
+  const curvature = useMemo(() => smoothedFor(0, loadedCurvature), [smoothedFor, loadedCurvature]);
+  const compareCurvature = useMemo(() => loadedCompareCurvature.map((c, i) => smoothedFor(i + 1, c)), [smoothedFor, loadedCompareCurvature]);
   // 曲率の「① との差」: ②③④ の各頂点の曲率から、位置合わせした位置で対応する ① の表面の曲率を引いて見せる（① は灰色）。
   // ① の曲率は backend（cad_viewer_curvature_ref）が ② ③ ④ の頂点ごとに求め、位置を合わせ直すと取り直す。
   const canCurvDiff = canAlign && !!saveId && hasReference && !!curvature && compareCurvature.some(Boolean);
@@ -981,19 +1109,7 @@ function CadViewerPanel({
   // 三角形・法線・形の識別は開いたときに 1 回だけ作る。
   const panelMeshes = useMemo<(PanelModelMesh | null)[] | null>(() => {
     if (!panelOpen) return null;
-    const read = (mesh: { positions: CadBuffer; indices: CadBuffer; faceRanges?: [number, number][] } | undefined, normals: CadBuffer | undefined, faces: boolean) => {
-      if (!mesh?.positions || !mesh.indices) return null;
-      const positions = decodeFloat32(mesh.positions);
-      const indices = decodeUint32(mesh.indices);
-      return {
-        positions,
-        indices,
-        normals: normalsFromInt16(decodeInt16(normals), positions.length / 3),
-        faceRanges: faces ? (mesh.faceRanges ?? null) : null,
-        key: meshFingerprint(positions, indices)
-      };
-    };
-    return [read(data.mesh, data.analysis?.normals, true), ...comparisons.map((c, i) => (usable[i] ? read(c.mesh, c.analysis?.normals, false) : null))];
+    return [readPanelMesh(data.mesh, data.analysis?.normals, true), ...comparisons.map((c, i) => (usable[i] ? readPanelMesh(c.mesh, c.analysis?.normals, false) : null))];
   }, [panelOpen, data, comparisons, usable]);
   // 今の設定で求めるもの（モデルごとの仕事とキャッシュのキー）。求められないときはその理由。
   const panelRequest = useMemo(() => {
@@ -2219,6 +2335,7 @@ function CadViewerPanel({
     analysisMode,
     zebra,
     curvatureKind,
+    curvSmooth,
     curvRange,
     devRange,
     tolerance,
@@ -2293,6 +2410,7 @@ function CadViewerPanel({
     if (typeof ui.analysisMode === 'string' && modes.includes(ui.analysisMode as AnalysisMode)) setAnalysisMode(ui.analysisMode as AnalysisMode);
     setZebra((z) => ({ ...z, ...(migrateZebra(sameKind(ui.zebra, z), Math.hypot(...data.bbox.size) / 2) as Partial<ZebraSettings>) }));
     if (typeof ui.curvatureKind === 'string' && (CURVATURE_KINDS as string[]).includes(ui.curvatureKind)) setCurvatureKind(ui.curvatureKind as CurvatureKind);
+    if (typeof ui.curvSmooth === 'number' && ui.curvSmooth >= 0) setCurvSmooth(ui.curvSmooth);
     const range = (v: unknown): RangeState | null =>
       v && typeof v === 'object' && Number.isFinite((v as RangeState).min) && Number.isFinite((v as RangeState).max) ? { ...(v as RangeState) } : null;
     setCurvRange(range(ui.curvRange));
@@ -2405,6 +2523,7 @@ function CadViewerPanel({
     history,
     analysisMode,
     curvatureKind,
+    curvSmooth,
     localAxisId,
     expanded,
     split,
@@ -3192,6 +3311,7 @@ function CadViewerPanel({
             }
             const L = aiLiveRef.current;
             if (typeof a.kind === 'string') setCurvatureKind(a.kind as CurvatureKind);
+            if (typeof a.smooth_radius === 'number' && a.smooth_radius >= 0) setCurvSmooth(a.smooth_radius);
             if (a.range === 'auto' || (typeof a.kind === 'string' && a.range === undefined)) setCurvRange(null);
             else if (a.range && typeof a.range === 'object') {
               const r = a.range as { min?: number; max?: number };
@@ -3208,7 +3328,7 @@ function CadViewerPanel({
               }
             }
             setAnalysisMode('curvature');
-            lines.push(`${n}: curvature ${String(a.kind ?? L.curvatureKind)}${diffNote}${a.range ? ` range ${JSON.stringify(a.range)}` : ''}`);
+            lines.push(`${n}: curvature ${String(a.kind ?? L.curvatureKind)}${typeof a.smooth_radius === 'number' ? `, smooth radius ${a.smooth_radius}` : ''}${diffNote}${a.range ? ` range ${JSON.stringify(a.range)}` : ''}`);
             break;
           }
           case 'deviation': {
@@ -3411,7 +3531,7 @@ function CadViewerPanel({
       }
     };
     if (L.analysisMode === 'zebra' || (colormapShown && L.zebraOverlayKind !== 'off')) out.zebra = zebraForAi(L.zebra);
-    if (L.analysisMode === 'curvature') out.curvature = { kind: L.curvatureKind, diff: L.curvDiffOn, range: range(L.effCurvRange), linked: L.rangeLinked };
+    if (L.analysisMode === 'curvature') out.curvature = { kind: L.curvatureKind, smooth_radius: L.curvSmooth, diff: L.curvDiffOn, range: range(L.effCurvRange), linked: L.rangeLinked };
     if (L.analysisMode === 'deviation') out.deviation = { tolerance: L.tolerance, range: range(L.effDevRange), linked: L.rangeLinked };
     if (isPanelMode(L.analysisMode))
       out.panel_check = { ...panelForAi(L.panelSettings[L.analysisMode], L.panelSelectedOnly), selected_faces: L.panelSelectedOnly ? L.panelRegionFaces.length : L.panelFaces.length, threshold: L.panelThreshold, range: range(L.effPanelRange) };
@@ -4251,6 +4371,12 @@ function CadViewerPanel({
                   curvDiff={curvDiff}
                   canCurvDiff={canCurvDiff}
                   curvDiffState={curvDiffState}
+                  curvSmooth={curvSmooth}
+                  onCurvSmooth={(r) => {
+                    setCurvSmooth(r);
+                    setCurvRange(null);
+                  }}
+                  curvSmoothState={curvSmoothState}
                   onCurvDiff={(on) => {
                     setCurvDiff(on);
                     setCurvRange(null);

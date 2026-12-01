@@ -114,7 +114,7 @@ _OPS: dict[str, dict[str, str]] = {
         "line_width": "num",
         "reset_light": "bool",
     },
-    "curvature": {"kind": "curvature", "range": "range_auto", "linked": "bool", "diff": "bool"},
+    "curvature": {"kind": "curvature", "smooth_radius": "num", "range": "range_auto", "linked": "bool", "diff": "bool"},
     "deviation": {"tolerance": "num", "range": "range_auto", "linked": "bool"},
     "panel_check": {
         "kind": "panel_kind",
@@ -390,7 +390,8 @@ Settings of the panels (every field is optional; fields you leave out keep their
     rotation a plane light faces the model from the -Y side (its default plane_offset is [0, -d, 0]). With view_fixed true the axes are the
     screen right, up and toward you. So "a plane light at Y = -1000 from the origin" = {light: plane, view_fixed: false, plane_base: [0, 0, 0],
     plane_offset: [0, -1000, 0], rot_x_deg: 0, rot_y_deg: 0, rot_z_deg: 0}.
-- curvature {kind: mean|gauss|k1|k2|absmax, range: {min, max} or "auto", linked (keep min = -max), diff (true = the curvature of ②③④
+- curvature {kind: mean|gauss|k1|k2|absmax, smooth_radius (fit radius that smooths scan noise / FEM node roughness, about 3 to 8 for
+    scans; 0 = the loaded values), range: {min, max} or "auto", linked (keep min = -max), diff (true = the curvature of ②③④
     minus that of the matching surface of ①, ① gray; false = each model's own)}: shows the curvature map
 - deviation {tolerance (±), range: {min, max} or "auto", linked}: shows the deviation map of ②③④
 - panel_check {kind (required): gauge|stoning, length, width (stone width, 0 = line), direction: auto|x|y|z|line,

@@ -477,6 +477,11 @@ export const ja = {
   'cad.curvature.legendDiff': '{name}の ① との差',
   'cad.curvature.diffLoading': '① の曲率を対応させています…',
   'cad.curvature.diffFailed': '① との差を求められませんでした: {error}',
+  'cad.curvature.smooth': '平滑化半径',
+  'cad.curvature.smoothTitle':
+    '0 より大きくすると、頂点ごとにこの半径の中の面に 2 次曲面を当てはめて曲率を求め直す（スキャンのノイズや FEM の節点ごとの凹凸をならす）。大きいほどならすが、小さな R や面ひずみもなまる。曲率は 2 階微分なのでノイズに敏感で、スキャンでは 3〜8 程度。要素の大きい所（半径の中の頂点が足りない所）は読み込み時の値のまま。0 で読み込み時の値（頂点の法線の差から求めた値）',
+  'cad.curvature.smoothBusy': '平滑化中 {pct}%',
+  'cad.curvature.smoothFailed': '曲率をならして求められませんでした: {error}',
   'cad.deviation.tolerance': '公差 ±',
   'cad.deviation.toleranceTitle': 'この範囲の偏差を緑で表示する（確定すると、公差内の面積の割合も AI へ返す）',
   'cad.deviation.value': '{mark} 偏差 {value}',
@@ -1217,6 +1222,11 @@ const en: Record<MessageKey, string> = {
   'cad.curvature.legendDiff': '{name} diff from ①',
   'cad.curvature.diffLoading': 'Matching the curvature of ①…',
   'cad.curvature.diffFailed': 'Could not compute the diff from ①: {error}',
+  'cad.curvature.smooth': 'Smoothing radius',
+  'cad.curvature.smoothTitle':
+    'When above 0, recompute the curvature at each vertex by fitting a quadratic surface to the surface within this radius (smooths scan noise and the node-by-node roughness of FEM results). Larger smooths more but also blurs small radii and defects. Curvature is a second derivative and very sensitive to noise; about 3 to 8 for scans. Where elements are large (too few vertices in the radius) the loaded values are kept. 0 = the loaded values (from the differences of vertex normals)',
+  'cad.curvature.smoothBusy': 'Smoothing {pct}%',
+  'cad.curvature.smoothFailed': 'Could not compute the smoothed curvature: {error}',
   'cad.deviation.tolerance': 'Tolerance ±',
   'cad.deviation.toleranceTitle': 'Show deviations in this range in green (confirming also returns the area ratio within it to the AI)',
   'cad.deviation.value': '{mark} deviation {value}',

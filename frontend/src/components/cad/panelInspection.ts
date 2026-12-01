@@ -543,6 +543,42 @@ export class SurfaceSampler {
     return Math.max(-lim, Math.min(lim, off));
   }
 
+  /**
+   * 頂点 v の主曲率（k1 ≥ k2、外向きの法線に対して凸 = 正。src/cad/analysis.py と同じ向き）を、周り半径 r の頂点に
+   * 当てはめた 2 次曲面から求めて out[0]・out[1] に入れる。外れ値は 1 回除く（ピンの当てはめと同じ）。頂点の法線の差から
+   * 求める曲率（読み込み時の値）は、スキャンのノイズ・FEM の節点の凹凸をそのまま拾うので、それをならすのに使う。
+   * 頂点が足りなければ false。
+   */
+  curvatureAt(v: number, r: number, out: Float64Array): boolean {
+    const w = this.wId[v] * 3;
+    const nx = this.wNrm[w];
+    const ny = this.wNrm[w + 1];
+    const nz = this.wNrm[w + 2];
+    if (!Number.isFinite(this.fitOffset(this.wPos[w], this.wPos[w + 1], this.wPos[w + 2], nx, ny, nz, r))) return false;
+    // 当てはめは u・v を r で割った座標。高さ z は外向きの法線の向き。
+    const c = this.coef;
+    const zu = c[1] / r;
+    const zv = c[2] / r;
+    const zuu = (2 * c[3]) / (r * r);
+    const zuv = c[4] / (r * r);
+    const zvv = (2 * c[5]) / (r * r);
+    const E = 1 + zu * zu;
+    const F = zu * zv;
+    const G = 1 + zv * zv;
+    const s = Math.sqrt(1 + zu * zu + zv * zv);
+    const L = zuu / s;
+    const M = zuv / s;
+    const N = zvv / s;
+    const det = E * G - F * F;
+    // 高さが外向きなので、凸（外へふくらむ）面は z の 2 階微分が負。凸 = 正にするため平均曲率の符号を返す。
+    const H = -(E * N - 2 * F * M + G * L) / (2 * det);
+    const K = (L * N - M * M) / det;
+    const root = Math.sqrt(Math.max(0, H * H - K));
+    out[0] = H + root;
+    out[1] = H - root;
+    return Number.isFinite(out[0]) && Number.isFinite(out[1]);
+  }
+
   /** ピンの当てはめ用の頂点の索引（セルの大きさ = 半径。半径が変わったら作り直す）。 */
   private pinGrid: { r: number; start: Int32Array; items: Int32Array; mask: number } | null = null;
   private fu = new Float64Array(256);
@@ -923,6 +959,15 @@ export function autoSpacing(length: number, area: number, edge: number): number 
   const byLength = length * SPACING_RATIO;
   const byBudget = area > 0 ? Math.sqrt(area / POINT_BUDGET) : 0;
   return Math.max(byLength, byBudget, edge * 0.5);
+}
+
+/**
+ * 曲率をならして求めるときの解析点の間隔（半径の半分を基本に、面積が大きいときは解析点が POINT_BUDGET の 2 倍ほどに
+ * 収まるよう広げる。ならした曲率は半径より細かく変わらないので、ほかの頂点は補えば足りる）。
+ */
+export function curvatureSpacing(radius: number, area: number, edge: number): number {
+  const byBudget = area > 0 ? Math.sqrt(area / (POINT_BUDGET * 2)) : 0;
+  return Math.max(radius * 0.5, byBudget, edge * 0.5);
 }
 
 /**

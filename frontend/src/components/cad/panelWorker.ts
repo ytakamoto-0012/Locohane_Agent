@@ -5,14 +5,16 @@
  * メッセージ（すべて {id, op, ...}。返事は {id, result} か {id, error}）:
  * - load: 形（三角形・法線・面ごとの範囲）を読み、索引を作って key で覚える（同じ key は作り直さない）。
  * - prepare: 1 つのモデルを測る条件を job の番号で覚え、解析点を選ぶ。解析点の数と間隔を返す。
- * - run: 解析点の [start, end) の値を返す。
- * - finish: 全解析点の値からすべての頂点の値を補って返し、条件を忘れる。
+ * - curvPrepare: 曲率をならして求める仕事（半径 radius の 2 次曲面の当てはめ）を job の番号で覚え、解析点を選ぶ。
+ * - run: 解析点の [start, end) の値を返す（曲率は点ごとに k1・k2 の 2 つ）。
+ * - finish: 全解析点の値からすべての頂点の値を補って返し、条件を忘れる（曲率は k1 の後に k2 を続けた配列）。
  * - drop: 条件を忘れる（キャンセル）。forget: keep に無い形を忘れる。
  */
 
 import {
   SurfaceSampler,
   autoSpacing,
+  curvatureSpacing,
   faceMask,
   interpolate,
   makeContext,
@@ -32,8 +34,17 @@ interface Job {
   crisp: boolean;
 }
 
+/** 曲率をならして求める仕事。 */
+interface CurvJob {
+  sm: SurfaceSampler;
+  radius: number;
+  picked: Int32Array;
+  spacing: number;
+}
+
 const samplers = new Map<string, SurfaceSampler>();
 const jobs = new Map<number, Job>();
+const curvJobs = new Map<number, CurvJob>();
 
 type Msg =
   | { id: number; op: 'load'; key: string; positions: Float32Array; indices: Uint32Array; normals: Float32Array | null; faceRanges: [number, number][] | null }
@@ -50,6 +61,7 @@ type Msg =
       field: Float32Array | null;
       regionFaces: number[] | null;
     }
+  | { id: number; op: 'curvPrepare'; job: number; model: string; radius: number }
   | { id: number; op: 'run'; job: number; start: number; end: number }
   | { id: number; op: 'finish'; job: number; pointValues: Float64Array }
   | { id: number; op: 'drop'; job: number }
@@ -86,7 +98,27 @@ function handle(m: Msg): { result: unknown; transfer?: Transferable[] } {
       jobs.set(m.job, { ctx, picked, spacing, mask, crisp: !!faces });
       return { result: { count: picked.length, spacing } };
     }
+    case 'curvPrepare': {
+      const sm = samplers.get(m.model);
+      if (!sm) throw new Error(`model ${m.model} is not loaded`);
+      const spacing = curvatureSpacing(m.radius, sm.area, sm.edge);
+      const picked = pickPoints(sm, spacing, null);
+      curvJobs.set(m.job, { sm, radius: m.radius, picked, spacing });
+      return { result: { count: picked.length, spacing } };
+    }
     case 'run': {
+      const cj = curvJobs.get(m.job);
+      if (cj) {
+        const n = Math.max(0, m.end - m.start);
+        const out = new Float64Array(n * 2).fill(NaN);
+        const k = new Float64Array(2);
+        for (let i = 0; i < n; i++) {
+          if (!cj.sm.curvatureAt(cj.picked[m.start + i], cj.radius, k)) continue;
+          out[i * 2] = k[0];
+          out[i * 2 + 1] = k[1];
+        }
+        return { result: out, transfer: [out.buffer] };
+      }
       const job = jobs.get(m.job);
       if (!job) throw new Error(`job ${m.job} is not prepared`);
       const out = new Float64Array(Math.max(0, m.end - m.start));
@@ -94,6 +126,23 @@ function handle(m: Msg): { result: unknown; transfer?: Transferable[] } {
       return { result: out, transfer: [out.buffer] };
     }
     case 'finish': {
+      const cj = curvJobs.get(m.job);
+      if (cj) {
+        curvJobs.delete(m.job);
+        const n = cj.picked.length;
+        const k1 = new Float64Array(n);
+        const k2 = new Float64Array(n);
+        for (let i = 0; i < n; i++) {
+          k1[i] = m.pointValues[i * 2];
+          k2[i] = m.pointValues[i * 2 + 1];
+        }
+        const a = interpolate(cj.sm, cj.picked, k1, cj.spacing, null, false);
+        const b = interpolate(cj.sm, cj.picked, k2, cj.spacing, null, false);
+        const values = new Float32Array(a.length * 2);
+        values.set(a, 0);
+        values.set(b, a.length);
+        return { result: values, transfer: [values.buffer] };
+      }
       const job = jobs.get(m.job);
       if (!job) throw new Error(`job ${m.job} is not prepared`);
       jobs.delete(m.job);
@@ -102,6 +151,7 @@ function handle(m: Msg): { result: unknown; transfer?: Transferable[] } {
     }
     case 'drop':
       jobs.delete(m.job);
+      curvJobs.delete(m.job);
       return { result: true };
     case 'forget':
       for (const k of [...samplers.keys()]) if (!m.keep.includes(k)) samplers.delete(k);
