@@ -28,6 +28,17 @@
  * 縁: 定規・砥石が面の縁からはみ出す向きは、縁までの短い方の距離（二分で求める）に合わせてピッチ・長さを左右対称に縮めて当てる
  * （edgeShrink。外板の検査は縁の近くを見たいことが多いため。「単体」では短い分だけ値が小さくなるが、「① との差」ではそのまま比べられる）。
  *
+ * ピンの大きさ（pinRadius）: 断面の各点の高さは、その点の周り半径 r の頂点に 2 次曲面を最小二乗で当てはめた値で読む
+ * （実物のゲージのピンの先の大きさ・GOM の面の平滑化に当たる）。FEM（AutoForm・PAM-STAMP）の結果の節点ごとの細かい
+ * 凹凸・スキャン（ATOS 等）のノイズを 1 点で読むと、その凹凸がそのまま値のばらつきになり、閾値 0.01 程度の面ひずみが
+ * 埋もれるため。2 次曲面なので形の曲率は崩さない。当てはめから大きく外れた頂点（メッシュエラーの尖り等）は 1 回除いて
+ * 当てはめ直す。半径の中の頂点が少ない（要素の大きい所）ときは三角形の上の高さをそのまま使う。0 または省略で自動
+ * （辺の長さの中央値の 2 倍と長さの 3% の大きい方）。
+ *
+ * 面を見失わないこと: 高さは近い頂点を角に持つ三角形から探し、当たらなければ三角形を格子に登録した索引で探し直す
+ * （FEM の適応細分化で 8mm と 1mm の要素が接する所では、近い頂点がすべて細かい側になり、点を含む大きな三角形の角が
+ * 候補に入らないため）。
+ *
  * 計算量を抑えるため、解析点（間隔 spacing ごとに 1 点の頂点。間隔は長さと面積から自動で決める）で求め、
  * ほかの頂点は近くの解析点から距離の重みで補う。
  */
@@ -54,6 +65,30 @@ export interface PanelCheckSettings {
   reference: PanelReference;
   /** 縁の近くで定規・砥石が面からはみ出すとき、縁までの距離に合わせてピッチ・長さを縮めるか（省略時 true）。 */
   edgeShrink?: boolean;
+  /** ピンの大きさ＝高さを読むときに当てはめる半径（モデルの単位）。0 または省略で自動（autoPinRadius）。 */
+  pinRadius?: number;
+}
+
+/** 自動のピンの半径: 辺の長さの中央値のこの倍と、 */
+const PIN_AUTO_EDGE = 2;
+/** 長さ（ピッチ）のこの割合の大きい方。 */
+const PIN_AUTO_LENGTH = 0.05;
+/** ただし長さのこの割合まで（要素の大きいメッシュで面ひずみまでならさないように）。 */
+const PIN_AUTO_MAX = 0.08;
+/** 当てはめに使う頂点のおよその上限（細かいスキャンは頂点を間引いて索引に入れる。多いと遅いだけで精度は変わらない）。 */
+const PIN_TARGET_POINTS = 150;
+/** 2 次曲面を当てはめるのに要る頂点の数（これより少なければ当てはめず、三角形を頂点の法線で曲面に補って読む）。 */
+const PIN_MIN_QUADRIC = 10;
+/** 当てはめに使う頂点の法線のそろい（cos）。小径 R の向こう側の面を混ぜない。 */
+const PIN_NORMAL_DOT = 0.7;
+/** 当てはめから外れた頂点を除く基準（重み付きの残差の二乗平均の平方根の倍）。 */
+const PIN_OUTLIER = 3;
+/** 三角形の索引で、1 つの三角形を登録するセルの数の上限（超える大きな三角形は別の一覧に入れて毎回調べる）。 */
+const TRI_GRID_MAX_CELLS = 512;
+
+/** 自動のピンの半径（settings.pinRadius が 0・省略のとき）。 */
+export function autoPinRadius(length: number, edge: number): number {
+  return Math.min(Math.max(edge * PIN_AUTO_EDGE, length * PIN_AUTO_LENGTH), length * PIN_AUTO_MAX);
 }
 
 /** 長さに対する解析点の間隔の割合（これより細かくはしない）。 */
@@ -247,6 +282,8 @@ export class SurfaceSampler {
   private readonly wNrm: Float32Array;
   /** まとめた頂点の代表（元の頂点の番号）。 */
   private readonly wRep: Int32Array;
+  /** 元の頂点 → まとめた頂点の番号。 */
+  private readonly wId: Int32Array;
   // 最後に当たった三角形と、交点の重心座標。
   hitTri = -1;
   hitU = 0;
@@ -277,6 +314,7 @@ export class SurfaceSampler {
     this.wPos = weld.pos;
     this.wNrm = weld.nrm;
     this.wRep = weld.rep;
+    this.wId = weld.id;
     let size = 1;
     while (size < m * 2) size <<= 1;
     this.mask = size - 1;
@@ -303,8 +341,8 @@ export class SurfaceSampler {
     for (let t = 0; t < this.idx.length; t++) this.triItems[tf[id[this.idx[t]]]++] = (t / 3) | 0;
   }
 
-  private hash(ix: number, iy: number, iz: number): number {
-    return ((Math.imul(ix, 73856093) ^ Math.imul(iy, 19349663) ^ Math.imul(iz, 83492791)) >>> 0) & this.mask;
+  private hash(ix: number, iy: number, iz: number, mask = this.mask): number {
+    return ((Math.imul(ix, 73856093) ^ Math.imul(iy, 19349663) ^ Math.imul(iz, 83492791)) >>> 0) & mask;
   }
 
   private keyOf(x: number, y: number, z: number): number {
@@ -334,6 +372,28 @@ export class SurfaceSampler {
       }
       if (!Number.isNaN(bestT)) return bestT;
     }
+    // 近い頂点の三角形に当たらない（大きさの違う要素の境目で、点を含む大きな三角形の角が近い頂点に入らない等）ときは、
+    // 三角形の索引で探し直す。
+    const g = this.triGridGet();
+    const cx = Math.floor(x / this.cell);
+    const cy = Math.floor(y / this.cell);
+    const cz = Math.floor(z / this.cell);
+    const test = (tri: number) => {
+      if (this.rayTriangle(tri, x, y, z, nx, ny, nz) && (Number.isNaN(bestT) || Math.abs(this.rayT) < Math.abs(bestT))) {
+        bestT = this.rayT;
+        this.hitTri = tri;
+        this.hitU = this.rayU;
+        this.hitV = this.rayV;
+      }
+    };
+    for (let dx = -1; dx <= 1; dx++)
+      for (let dy = -1; dy <= 1; dy++)
+        for (let dz = -1; dz <= 1; dz++) {
+          const h = this.hash(cx + dx, cy + dy, cz + dz, g.mask);
+          for (let k = g.start[h]; k < g.start[h + 1]; k++) test(g.items[k]);
+        }
+    for (let k = 0; k < g.big.length; k++) test(g.big[k]);
+    if (!Number.isNaN(bestT)) return bestT;
     // 三角形に当たらない（頂点のすぐ近くの細い隙間等）ときは、いちばん近い頂点の接平面で読む。縁の外は値なし。
     const v = cands[0];
     const px = this.wPos[v * 3];
@@ -389,6 +449,214 @@ export class SurfaceSampler {
   }
 
   private vertexTri: Int32Array | null = null;
+
+  /** 三角形の索引（外接箱が重なるセルに登録。初めて要るときに作る）。big はセルが多すぎて登録しなかった大きな三角形。 */
+  private triGrid: { start: Int32Array; items: Int32Array; mask: number; big: Int32Array } | null = null;
+
+  private triGridGet(): { start: Int32Array; items: Int32Array; mask: number; big: Int32Array } {
+    if (this.triGrid) return this.triGrid;
+    const p = this.pos;
+    const ix = this.idx;
+    const c = this.cell;
+    const nTri = Math.floor(ix.length / 3);
+    let size = 1;
+    while (size < nTri * 2) size <<= 1;
+    const mask = size - 1;
+    const range = new Int32Array(6);
+    const cellsOf = (t: number): number => {
+      let lx = Infinity, ly = Infinity, lz = Infinity, hx = -Infinity, hy = -Infinity, hz = -Infinity;
+      for (let k = 0; k < 3; k++) {
+        const v = ix[t * 3 + k] * 3;
+        lx = Math.min(lx, p[v]); ly = Math.min(ly, p[v + 1]); lz = Math.min(lz, p[v + 2]);
+        hx = Math.max(hx, p[v]); hy = Math.max(hy, p[v + 1]); hz = Math.max(hz, p[v + 2]);
+      }
+      range[0] = Math.floor(lx / c); range[1] = Math.floor(hx / c);
+      range[2] = Math.floor(ly / c); range[3] = Math.floor(hy / c);
+      range[4] = Math.floor(lz / c); range[5] = Math.floor(hz / c);
+      return (range[1] - range[0] + 1) * (range[3] - range[2] + 1) * (range[5] - range[4] + 1);
+    };
+    const counts = new Int32Array(size + 1);
+    const big: number[] = [];
+    for (let t = 0; t < nTri; t++) {
+      const n = cellsOf(t);
+      if (!(n <= TRI_GRID_MAX_CELLS)) {
+        big.push(t);
+        continue;
+      }
+      for (let i = range[0]; i <= range[1]; i++) for (let j = range[2]; j <= range[3]; j++) for (let k = range[4]; k <= range[5]; k++) counts[this.hash(i, j, k, mask) + 1]++;
+    }
+    for (let i = 0; i < size; i++) counts[i + 1] += counts[i];
+    const items = new Int32Array(counts[size]);
+    const fill = counts.slice(0, size);
+    for (let t = 0; t < nTri; t++) {
+      if (!(cellsOf(t) <= TRI_GRID_MAX_CELLS)) continue;
+      for (let i = range[0]; i <= range[1]; i++) for (let j = range[2]; j <= range[3]; j++) for (let k = range[4]; k <= range[5]; k++) items[fill[this.hash(i, j, k, mask)]++] = t;
+    }
+    return (this.triGrid = { start: counts, items, mask, big: Int32Array.from(big) });
+  }
+
+  /**
+   * 点 (x, y, z) を通り向き n の線の上の面の高さを、ピンの半径 r の当てはめで読む（heightAt と同じく点からの距離。
+   * r が 0 以下なら heightAt のまま）。heightAt が当たった三角形（hitTri 等）はそのまま残る。
+   */
+  readHeight(x: number, y: number, z: number, nx: number, ny: number, nz: number, r: number): number {
+    const t = this.heightAt(x, y, z, nx, ny, nz);
+    if (!(r > 0) || !Number.isFinite(t)) return t;
+    const hx = x + nx * t;
+    const hy = y + ny * t;
+    const hz = z + nz * t;
+    const fit = this.fitOffset(hx, hy, hz, nx, ny, nz, r);
+    if (Number.isFinite(fit)) return t + fit;
+    // 半径の中の頂点が足りない（要素の大きい所）: 三角形は曲面の弦なので、頂点の法線で三角形の中を曲面として補う。
+    return t + this.phongOffset(hx, hy, hz, nx, ny, nz);
+  }
+
+  /**
+   * 直前の heightAt で当たった三角形の上の点 h を、頂点の法線で曲面に補った点（Phong tessellation。Boubekeur & Alexa
+   * 2008）との n 方向の差。三角形の弦の誤差（大きな要素の曲面で端のピンが面より低く読める）を消す。三角形が無ければ 0。
+   */
+  private phongOffset(hx: number, hy: number, hz: number, nx: number, ny: number, nz: number): number {
+    if (this.hitTri < 0) return 0;
+    const t = this.hitTri * 3;
+    const w = [1 - this.hitU - this.hitV, this.hitU, this.hitV];
+    let ox = 0;
+    let oy = 0;
+    let oz = 0;
+    for (let k = 0; k < 3; k++) {
+      const v = this.idx[t + k] * 3;
+      // 同じ位置の頂点をまとめて平均した法線（三角形ごとに頂点を持つ STL で、法線が面の法線のままでも滑らかになる）
+      const wv = this.wId[this.idx[t + k]] * 3;
+      const ax = this.wNrm[wv];
+      const ay = this.wNrm[wv + 1];
+      const az = this.wNrm[wv + 2];
+      // h を頂点の接平面へ写す動き
+      const d = (hx - this.pos[v]) * ax + (hy - this.pos[v + 1]) * ay + (hz - this.pos[v + 2]) * az;
+      ox -= w[k] * d * ax;
+      oy -= w[k] * d * ay;
+      oz -= w[k] * d * az;
+    }
+    // 頂点の接平面への写しの重み付き和は、円弧の弦のたわみ s(1−s)e²/(2R) のちょうど 2 倍になるので半分にする
+    // （Phong tessellation の形の係数 α = 1/2。2 次曲面で正確）。
+    const off = 0.5 * (ox * nx + oy * ny + oz * nz);
+    // 頂点の法線が大きく食い違う所（折れ目の近く等）で飛ばないよう、辺の長さの 5% までにする。
+    const lim = this.edge * 0.05;
+    return Math.max(-lim, Math.min(lim, off));
+  }
+
+  /** ピンの当てはめ用の頂点の索引（セルの大きさ = 半径。半径が変わったら作り直す）。 */
+  private pinGrid: { r: number; start: Int32Array; items: Int32Array; mask: number } | null = null;
+  private fu = new Float64Array(256);
+  private fv = new Float64Array(256);
+  private fz = new Float64Array(256);
+  private fw = new Float64Array(256);
+
+  private pinGridGet(r: number): { r: number; start: Int32Array; items: Int32Array; mask: number } {
+    if (this.pinGrid && this.pinGrid.r === r) return this.pinGrid;
+    const total = this.wRep.length;
+    // 半径の中に入るおよその頂点の数（面積あたりの頂点の数 × 円の面積）が多ければ、stride ごとに 1 つだけ入れる。
+    const expected = this.area > 0 ? (total / this.area) * Math.PI * r * r : 0;
+    const stride = Math.max(1, Math.floor(expected / PIN_TARGET_POINTS));
+    // 番号の並びは面の上で規則的なことが多い（行ごと等）ので、番号のハッシュで散らして選ぶ（縞にならないように）。
+    const picked: number[] = [];
+    for (let i = 0; i < total; i++) if (stride === 1 || (Math.imul(i, 2654435761) >>> 0) % stride === 0) picked.push(i);
+    const m = picked.length;
+    let size = 1;
+    while (size < m * 2) size <<= 1;
+    const mask = size - 1;
+    const keys = new Int32Array(m);
+    const counts = new Int32Array(size + 1);
+    for (let j = 0; j < m; j++) {
+      const i = picked[j];
+      keys[j] = this.hash(Math.floor(this.wPos[i * 3] / r), Math.floor(this.wPos[i * 3 + 1] / r), Math.floor(this.wPos[i * 3 + 2] / r), mask);
+      counts[keys[j] + 1]++;
+    }
+    for (let i = 0; i < size; i++) counts[i + 1] += counts[i];
+    const items = new Int32Array(m);
+    const fill = counts.slice(0, size);
+    for (let j = 0; j < m; j++) items[fill[keys[j]]++] = picked[j];
+    return (this.pinGrid = { r, start: counts, items, mask });
+  }
+
+  /**
+   * 面の上の点 h の周り半径 r の頂点（法線が n とそろうもの）に、n を高さとする 2 次曲面（少なければ平面）を
+   * 重み付きの最小二乗で当てはめ、h を通る n の線の上での当てはめの高さ − h の高さ（= 0）を返す。外れ値を 1 回除く。
+   * 頂点が足りなければ NaN。
+   */
+  private fitOffset(hx: number, hy: number, hz: number, nx: number, ny: number, nz: number, r: number): number {
+    const g = this.pinGridGet(r);
+    // 接平面の向き
+    const hlp: V3 = Math.abs(nx) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+    const e1 = normalize(cross([nx, ny, nz], hlp));
+    if (!e1) return NaN;
+    const e2 = cross([nx, ny, nz], e1);
+    const cx = Math.floor(hx / r);
+    const cy = Math.floor(hy / r);
+    const cz = Math.floor(hz / r);
+    const r2 = r * r;
+    let n = 0;
+    for (let dx = -1; dx <= 1; dx++)
+      for (let dy = -1; dy <= 1; dy++)
+        for (let dz = -1; dz <= 1; dz++) {
+          const hsh = this.hash(cx + dx, cy + dy, cz + dz, g.mask);
+          for (let k = g.start[hsh]; k < g.start[hsh + 1]; k++) {
+            const v = g.items[k];
+            const px = this.wPos[v * 3] - hx;
+            const py = this.wPos[v * 3 + 1] - hy;
+            const pz = this.wPos[v * 3 + 2] - hz;
+            const d2 = px * px + py * py + pz * pz;
+            if (d2 >= r2) continue;
+            if (this.wNrm[v * 3] * nx + this.wNrm[v * 3 + 1] * ny + this.wNrm[v * 3 + 2] * nz < PIN_NORMAL_DOT) continue;
+            if (n >= this.fu.length) {
+              const grow = (a: Float64Array) => {
+                const b = new Float64Array(a.length * 2);
+                b.set(a);
+                return b;
+              };
+              this.fu = grow(this.fu);
+              this.fv = grow(this.fv);
+              this.fz = grow(this.fz);
+              this.fw = grow(this.fw);
+            }
+            this.fu[n] = (px * e1[0] + py * e1[1] + pz * e1[2]) / r;
+            this.fv[n] = (px * e2[0] + py * e2[1] + pz * e2[2]) / r;
+            this.fz[n] = px * nx + py * ny + pz * nz;
+            this.fw[n] = 1 - d2 / r2;
+            n++;
+          }
+        }
+    // 平面の当てはめは曲率の分だけ低く（凸では）読むので、2 次曲面が当てはめられないときは Phong の補いに任せる。
+    if (n < PIN_MIN_QUADRIC) return NaN;
+    let a = fitSurface(this.fu, this.fv, this.fz, this.fw, n, 6, this.coef);
+    if (!Number.isFinite(a)) return NaN;
+    // 外れ値（メッシュエラーの尖り等）を除いて当てはめ直す。
+    const terms = 6;
+    let sw = 0;
+    let sr = 0;
+    for (let i = 0; i < n; i++) {
+      const e = this.fz[i] - evalSurface(this.coef, this.fu[i], this.fv[i], terms);
+      sw += this.fw[i];
+      sr += this.fw[i] * e * e;
+    }
+    const lim = PIN_OUTLIER * Math.sqrt(sr / Math.max(sw, 1e-30));
+    if (lim > 0) {
+      let m = 0;
+      for (let i = 0; i < n; i++) {
+        if (Math.abs(this.fz[i] - evalSurface(this.coef, this.fu[i], this.fv[i], terms)) > lim) continue;
+        this.fu[m] = this.fu[i];
+        this.fv[m] = this.fv[i];
+        this.fz[m] = this.fz[i];
+        this.fw[m] = this.fw[i];
+        m++;
+      }
+      if (m < n && m >= PIN_MIN_QUADRIC) {
+        const b = fitSurface(this.fu, this.fv, this.fz, this.fw, m, terms, this.coef);
+        if (Number.isFinite(b)) a = b;
+      }
+    }
+    return a;
+  }
+
+  private readonly coef = new Float64Array(6);
 
   private rayT = 0;
   private rayU = 0;
@@ -478,6 +746,79 @@ export class SurfaceSampler {
     }
     return cand;
   }
+}
+
+/** 当てはめの基底 [1, u, v, u², uv, v²] の先頭 terms 個の値。 */
+function basis(u: number, v: number, out: Float64Array): void {
+  out[0] = 1;
+  out[1] = u;
+  out[2] = v;
+  out[3] = u * u;
+  out[4] = u * v;
+  out[5] = v * v;
+}
+
+const basisBuf = new Float64Array(6);
+const normalMat = new Float64Array(36);
+const normalRhs = new Float64Array(6);
+
+/** 当てはめた面の (u, v) での高さ。 */
+function evalSurface(coef: Float64Array, u: number, v: number, terms: number): number {
+  basis(u, v, basisBuf);
+  let s = 0;
+  for (let i = 0; i < terms; i++) s += coef[i] * basisBuf[i];
+  return s;
+}
+
+/**
+ * 重み付きの最小二乗で z ≈ Σ coef·basis(u, v) を解く（terms = 6 で 2 次曲面、3 で平面）。係数を coef に入れ、
+ * (0, 0) での高さ（coef[0]）を返す。解けなければ NaN。
+ */
+function fitSurface(us: Float64Array, vs: Float64Array, zs: Float64Array, ws: Float64Array, n: number, terms: number, coef: Float64Array): number {
+  const A = normalMat;
+  const b = normalRhs;
+  A.fill(0);
+  b.fill(0);
+  for (let k = 0; k < n; k++) {
+    basis(us[k], vs[k], basisBuf);
+    const w = ws[k];
+    for (let i = 0; i < terms; i++) {
+      const wi = w * basisBuf[i];
+      b[i] += wi * zs[k];
+      for (let j = i; j < terms; j++) A[i * 6 + j] += wi * basisBuf[j];
+    }
+  }
+  for (let i = 0; i < terms; i++) for (let j = 0; j < i; j++) A[i * 6 + j] = A[j * 6 + i];
+  // 部分ピボットのガウスの消去法
+  const scale = Math.max(A[0], 1e-300);
+  for (let c = 0; c < terms; c++) {
+    let piv = c;
+    for (let r = c + 1; r < terms; r++) if (Math.abs(A[r * 6 + c]) > Math.abs(A[piv * 6 + c])) piv = r;
+    if (Math.abs(A[piv * 6 + c]) < scale * 1e-12) return NaN;
+    if (piv !== c) {
+      for (let j = 0; j < terms; j++) {
+        const t = A[c * 6 + j];
+        A[c * 6 + j] = A[piv * 6 + j];
+        A[piv * 6 + j] = t;
+      }
+      const t = b[c];
+      b[c] = b[piv];
+      b[piv] = t;
+    }
+    for (let r = c + 1; r < terms; r++) {
+      const f = A[r * 6 + c] / A[c * 6 + c];
+      if (f === 0) continue;
+      for (let j = c; j < terms; j++) A[r * 6 + j] -= f * A[c * 6 + j];
+      b[r] -= f * b[c];
+    }
+  }
+  for (let i = terms - 1; i >= 0; i--) {
+    let s = b[i];
+    for (let j = i + 1; j < terms; j++) s -= A[i * 6 + j] * coef[j];
+    coef[i] = s / A[i * 6 + i];
+  }
+  for (let i = terms; i < 6; i++) coef[i] = 0;
+  return coef[0];
 }
 
 /**
@@ -586,9 +927,9 @@ export function autoSpacing(length: number, area: number, edge: number): number 
 
 /**
  * 片側の断面を読む。p から向き d へ s = step, 2·step, … と進み、各点の高さ（法線の向き）を out に入れる。
- * 読めた点の数を返す（途中で面が切れたらそこまで）。
+ * 読めた点の数を返す（途中で面が切れたらそこまで）。r はピンの半径（0 なら三角形の上の高さのまま）。
  */
-function traceSide(sm: SurfaceSampler, px: number, py: number, pz: number, n: V3, d: V3, sign: number, steps: number, step: number, out: Float64Array): number {
+function traceSide(sm: SurfaceSampler, px: number, py: number, pz: number, n: V3, d: V3, sign: number, steps: number, step: number, out: Float64Array, r = 0): number {
   let prev = 0;
   let prev2 = 0;
   for (let k = 1; k <= steps; k++) {
@@ -598,7 +939,7 @@ function traceSide(sm: SurfaceSampler, px: number, py: number, pz: number, n: V3
     const x = px + d[0] * s + n[0] * pred;
     const y = py + d[1] * s + n[1] * pred;
     const z = pz + d[2] * s + n[2] * pred;
-    const t = sm.heightAt(x, y, z, n[0], n[1], n[2]);
+    const t = sm.readHeight(x, y, z, n[0], n[1], n[2], r);
     if (!Number.isFinite(t)) return k - 1;
     const h = pred + t;
     out[k - 1] = h;
@@ -724,8 +1065,9 @@ function makeProfile(lines: number, steps: number): Profile {
 
 /**
  * 点 p・法線 n・向き d で、中心の線と（offsets の）ずらした線の断面を読む。ずらした線の高さは中心の点の接平面からの高さにする。
+ * r はピンの半径（中心の点の高さも当てはめで読む。頂点そのものの凹凸を拾わないように）。
  */
-function readProfile(sm: SurfaceSampler, p: V3, n: V3, d: V3, offsets: number[], steps: number, step: number, out: Profile): void {
+function readProfile(sm: SurfaceSampler, p: V3, n: V3, d: V3, offsets: number[], steps: number, step: number, out: Profile, r = 0): void {
   const c = cross(n, d);
   for (let li = 0; li < offsets.length; li++) {
     const o = offsets[li];
@@ -733,8 +1075,10 @@ function readProfile(sm: SurfaceSampler, p: V3, n: V3, d: V3, offsets: number[],
     let oy = p[1];
     let oz = p[2];
     let z0 = 0;
+    // 断面の高さを読み始める点の、p の接平面からの高さ（断面の高さに足す）
+    let shift = 0;
     if (o !== 0) {
-      const t = sm.heightAt(p[0] + c[0] * o, p[1] + c[1] * o, p[2] + c[2] * o, n[0], n[1], n[2]);
+      const t = sm.readHeight(p[0] + c[0] * o, p[1] + c[1] * o, p[2] + c[2] * o, n[0], n[1], n[2], r);
       if (!Number.isFinite(t)) {
         out.z0[li] = NaN;
         out.nl[li] = 0;
@@ -745,13 +1089,17 @@ function readProfile(sm: SurfaceSampler, p: V3, n: V3, d: V3, offsets: number[],
       oy = p[1] + c[1] * o + n[1] * t;
       oz = p[2] + c[2] * o + n[2] * t;
       z0 = t;
+      shift = t;
+    } else if (r > 0) {
+      const t = sm.readHeight(p[0], p[1], p[2], n[0], n[1], n[2], r);
+      if (Number.isFinite(t)) z0 = t;
     }
     out.z0[li] = z0;
-    out.nl[li] = traceSide(sm, ox, oy, oz, n, d, -1, steps, step, out.left[li]);
-    out.nr[li] = traceSide(sm, ox, oy, oz, n, d, 1, steps, step, out.right[li]);
-    if (z0 !== 0) {
-      for (let i = 0; i < out.nl[li]; i++) out.left[li][i] += z0;
-      for (let i = 0; i < out.nr[li]; i++) out.right[li][i] += z0;
+    out.nl[li] = traceSide(sm, ox, oy, oz, n, d, -1, steps, step, out.left[li], r);
+    out.nr[li] = traceSide(sm, ox, oy, oz, n, d, 1, steps, step, out.right[li], r);
+    if (shift !== 0) {
+      for (let i = 0; i < out.nl[li]; i++) out.left[li][i] += shift;
+      for (let i = 0; i < out.nr[li]; i++) out.right[li][i] += shift;
     }
   }
 }
@@ -876,6 +1224,8 @@ export interface PanelContext {
   field: Float32Array | null;
   /** ① の面の番号の集合（範囲を絞るとき）。このモデルが ① なら頂点の印 baseMask を使う。 */
   regionFaces: Set<number> | null;
+  /** ピンの半径（モデルの単位。① との差では ① の断面も同じ半径で読む）。 */
+  pinRadius: number;
   buf: {
     a: Profile;
     b: Profile;
@@ -917,6 +1267,7 @@ export function makeContext(
     toBase,
     field,
     regionFaces,
+    pinRadius: settings.pinRadius && settings.pinRadius > 0 ? settings.pinRadius : autoPinRadius(settings.length, sm.edge),
     buf: { a: makeProfile(3, steps), b: makeProfile(3, steps), env: Array.from({ length: 4 }, () => new Float64Array(steps)), reach: new Float64Array(steps) }
   };
 }
@@ -948,9 +1299,9 @@ export function valueAt(ctx: PanelContext, v: number): number {
   const useBase = diff && corr && ctx.base && ctx.toBase;
   const evalAlong = (d: V3, dq: V3 | null, h: number) => {
     const step = h / steps;
-    readProfile(sm, p, n, d, offsets, steps, step, a);
+    readProfile(sm, p, n, d, offsets, steps, step, a, ctx.pinRadius);
     if (useBase && dq) {
-      readProfile(ctx.base!, corr!.q, corr!.nq, dq, offsets, steps, step, b);
+      readProfile(ctx.base!, corr!.q, corr!.nq, dq, offsets, steps, step, b, ctx.pinRadius);
       subtractProfile(a, b, corr!.sign);
     }
     return profileValue(a, settings, steps, step, env);

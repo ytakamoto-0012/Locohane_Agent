@@ -61,7 +61,8 @@ export function panelForAi(p: PanelCheckSettings, selectedOnly = false): Record<
     ...(p.lineDirection ? { line_direction: p.lineDirection } : {}),
     reference: p.reference,
     selected_only: selectedOnly,
-    edge_shrink: p.edgeShrink !== false
+    edge_shrink: p.edgeShrink !== false,
+    pin_radius: p.pinRadius ?? 0
   };
 }
 

@@ -16,7 +16,7 @@ const MAX_WORKERS = 6;
 /** 1 回に Worker へ配る解析点の数（小さいほどキャンセル・進み具合が細かくなる）。 */
 const CHUNK = 1500;
 /** 計算の中身を変えたら上げる（古いキャッシュを使わないように）。 */
-const ALGO_VERSION = 2;
+const ALGO_VERSION = 3;
 
 export interface PanelModelMesh extends PanelMeshInput {
   /** 形の識別（中身から作る。同じ形なら同じ値）。 */
@@ -253,7 +253,8 @@ export function settingsKey(s: PanelCheckSettings): string {
     s.direction === 'line' ? s.lineDirection : null,
     stone ? s.side : '',
     s.reference,
-    s.edgeShrink !== false
+    s.edgeShrink !== false,
+    s.pinRadius && s.pinRadius > 0 ? s.pinRadius : 0
   ]);
 }
 

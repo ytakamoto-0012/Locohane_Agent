@@ -619,7 +619,8 @@ function defaultPanelSettings(bbox: { min: number[]; max: number[] }, diff: bool
     side: 'low' as const,
     reference: diff ? ('deviation' as const) : ('shape' as const),
     lineDirection: null,
-    edgeShrink: true
+    edgeShrink: true,
+    pinRadius: 0
   };
   return { gauge: { ...common, kind: 'gauge', direction: 'x' }, stoning: { ...common, kind: 'stoning', direction: 'auto' } };
 }
@@ -3240,6 +3241,7 @@ function CadViewerPanel({
             if (typeof a.length === 'number' && a.length > 0) next.length = a.length;
             if (typeof a.width === 'number' && a.width >= 0) next.width = a.width;
             if (typeof a.edge_shrink === 'boolean') next.edgeShrink = a.edge_shrink;
+            if (typeof a.pin_radius === 'number' && a.pin_radius >= 0) next.pinRadius = a.pin_radius;
             let selectedOnly = L.panelSelectedOnly;
             if (typeof a.selected_only === 'boolean') {
               selectedOnly = a.selected_only;

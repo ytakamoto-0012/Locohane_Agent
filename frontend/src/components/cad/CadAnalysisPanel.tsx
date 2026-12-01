@@ -671,6 +671,14 @@ export function PanelCheckRow(p: {
       {!gauge && (
         <NumberField label={t('cad.panel.width')} title={t('cad.panel.widthTitle')} value={s.width} step={5} min={0} onChange={(v) => p.onSettings({ ...s, width: Math.max(0, v) })} />
       )}
+      <NumberField
+        label={t('cad.panel.pinRadius')}
+        title={t('cad.panel.pinRadiusTitle')}
+        value={s.pinRadius ?? 0}
+        step={1}
+        min={0}
+        onChange={(v) => p.onSettings({ ...s, pinRadius: Math.max(0, v) })}
+      />
       {unit && <span className="cad-viewer-unit">{unit}</span>}
       <span className="cad-viewer-sep" />
       <label className="cad-viewer-chip" title={t('cad.panel.directionTitle')}>

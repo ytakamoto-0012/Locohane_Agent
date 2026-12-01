@@ -445,6 +445,9 @@ export const ja = {
   'cad.panel.edgeShrink': '縁で縮める',
   'cad.panel.edgeShrinkTitle':
     '縁の近くで定規・砥石が面からはみ出す向きは、縁までの短い方の距離に合わせてピッチ・長さを左右対称に縮めて当てる（設定の長さの 10% 未満になる縁の際は値を出さない）。「単体」では短いピッチの分だけ値が小さくなるが、「① との差」ではそのまま比べられる。オフなら、3 点ゲージは両端が面に載らない向きを使わず、砥石は片側が長さの 1/4 まで届けば使う',
+  'cad.panel.pinRadius': 'ピン半径',
+  'cad.panel.pinRadiusTitle':
+    '高さを読む各点で、この半径の中の面に 2 次曲面を当てはめて読む（ピンの先の大きさ・面の平滑化に当たる）。FEM の結果の節点ごとの細かい凹凸やスキャンのノイズを拾わないため。大きいほどならすが、面ひずみより小さく。0 で自動（長さの 5%、要素の大きいメッシュは辺の長さの 2 倍。長さの 8% まで）',
   'cad.range.out': '範囲外の色',
   'cad.range.outTitle': 'オンにすると、最大を超える値と最小を下回る値を、それぞれ下の色で塗る（オフなら範囲の端の色のまま。すべてのカラーマップで共通）',
   'cad.range.outUnder': '下',
@@ -1182,6 +1185,9 @@ const en: Record<MessageKey, string> = {
   'cad.panel.edgeShrink': 'Shrink at edges',
   'cad.panel.edgeShrinkTitle':
     'Where the rule or stone would run off the surface near an edge, shorten the pitch/length symmetrically to the shorter distance to the edge (no value where it would be under 10% of the set length). In "Single" the shorter pitch gives smaller values, but "Diff to ①" compares as is. When off, the gauge skips directions whose ends are off the surface and the stone is used if each side reaches a quarter of the length',
+  'cad.panel.pinRadius': 'Pin radius',
+  'cad.panel.pinRadiusTitle':
+    'At each point where a height is read, fit a quadratic surface to the surface within this radius (like the size of the pin tip / surface smoothing), so that the node-by-node roughness of FEM results and scan noise are not picked up. Larger smooths more; keep it smaller than the defects. 0 = auto (5% of the length, twice the edge length on coarse meshes, at most 8% of the length)',
   'cad.range.out': 'Out-of-range colors',
   'cad.range.outTitle': 'When on, values above the maximum and below the minimum get the colors below (when off they keep the end colors of the range; shared by all color maps)',
   'cad.range.outUnder': 'Below',

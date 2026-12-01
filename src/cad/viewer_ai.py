@@ -126,6 +126,7 @@ _OPS: dict[str, dict[str, str]] = {
         "reference": "panel_reference",
         "selected_only": "bool",
         "edge_shrink": "bool",
+        "pin_radius": "num",
         "threshold": "num",
         "range": "range_auto",
     },
@@ -394,7 +395,8 @@ Settings of the panels (every field is optional; fields you leave out keep their
 - deviation {tolerance (±), range: {min, max} or "auto", linked}: shows the deviation map of ②③④
 - panel_check {kind (required): gauge|stoning, length, width (stone width, 0 = line), direction: auto|x|y|z|line,
     line_direction [x, y, z] (with direction line), side: low|high|both (stoning), reference: shape|deviation,
-    selected_only (compute only on the selected faces of ① and the same area of ②③④), edge_shrink, threshold (± green band),
+    selected_only (compute only on the selected faces of ① and the same area of ②③④), edge_shrink, pin_radius (radius of the
+    surface fit at each read point = pin tip size, smooths FEM node roughness / scan noise; 0 = auto), threshold (± green band),
     range: {min, max} or "auto"}: shows the 3-point gauge / stoning map and starts computing it (a result for the same settings is reused)
 - colormap {out_of_range (color values outside the range), over_color, under_color, zebra_overlay: off|stripes|lines (zebra over the
     color map), value_pins (click shows a value label), value_region, value_linked, clear_value_labels}
