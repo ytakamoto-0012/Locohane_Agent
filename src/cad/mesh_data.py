@@ -63,7 +63,25 @@ def rnd(value: float, digits: int = 6) -> float:
 
 
 def vec(values: Sequence[float], digits: int = 6) -> list[float]:
+    # numpy の配列は先に Python の float の並びにする（要素ごとに numpy のスカラーを float にするより速い）。
+    if isinstance(values, np.ndarray):
+        values = values.tolist()
     return [rnd(v, digits) for v in values]
+
+
+def _round_list(values: np.ndarray, digits: int = 6) -> list[float]:
+    """1 次元の配列の各値を rnd で丸めた並び。"""
+    return [0.0 if (r := round(v, digits)) == 0 else r for v in np.asarray(values, dtype=np.float64).tolist()]
+
+
+def _round_rows(rows: np.ndarray, digits: int = 6) -> list[list[float]]:
+    """2 次元の配列の行ごとに vec で丸めた並び。"""
+    return [[0.0 if (r := round(v, digits)) == 0 else r for v in row] for row in np.asarray(rows, dtype=np.float64).tolist()]
+
+
+def _bboxes(lo: np.ndarray, hi: np.ndarray) -> list[dict[str, list[float]]]:
+    """行ごとの最小・最大（(n, 3) の配列 2 つ）から、bbox_of と同じ形の外接箱の並びを作る。"""
+    return [{"min": a, "max": b, "size": c} for a, b, c in zip(_round_rows(lo), _round_rows(hi), _round_rows(hi - lo))]
 
 
 def hex_color(rgb: Sequence[int]) -> str:
@@ -152,58 +170,85 @@ def stl_to_viewer_data(path: str | Path, *, max_triangles: int, region_angle_deg
     if tri_colors is not None:
         colors = np.repeat(tri_colors, 3, axis=0)
 
+    # 面（領域）ごとの値は、三角形が数十万になるので領域の範囲ごとにまとめて numpy で求める（1 面ずつ求めると遅い）。
     faces: list[dict] = []
-    centroids = tris.mean(axis=1)
-    for r in range(region_count):
-        s, c = int(starts[r]), int(counts[r])
-        a = areas[s : s + c]
-        total = float(a.sum())
-        weights = a / total if total > 0 else np.full(c, 1.0 / c)
-        center = (centroids[s : s + c] * weights[:, None]).sum(axis=0)
-        normal = (normals[s : s + c] * a[:, None]).sum(axis=0)
-        norm = float(np.linalg.norm(normal))
-        normal = normal / norm if norm > 0 else normal
-        info: dict[str, Any] = {
-            "id": r,
-            "kind": "face",
-            "geomType": "PLANE",
-            "area": rnd(total),
-            "center": vec(center),
-            "normal": vec(normal),
-            "planeOffset": rnd(float(normal @ center)),
-            "triangles": c,
-            "bbox": bbox_of(tris[s : s + c].reshape(-1, 3)),
-        }
+    if region_count:
+        centroids = tris.mean(axis=1)
+        totals = np.add.reduceat(areas, starts)
+        tri_total = np.repeat(totals, counts)
+        weights = np.where(tri_total > 0, areas / np.where(tri_total > 0, tri_total, 1.0), 1.0 / np.repeat(counts, counts))
+        centers = np.add.reduceat(centroids * weights[:, None], starts, axis=0)
+        normal_sums = np.add.reduceat(normals * areas[:, None], starts, axis=0)
+        norms = np.linalg.norm(normal_sums, axis=1)
+        face_normals = np.divide(normal_sums, norms[:, None], out=normal_sums.copy(), where=norms[:, None] > 0)
+        offsets = np.einsum("ij,ij->i", face_normals, centers)
+        face_lo = np.minimum.reduceat(tris.min(axis=1), starts, axis=0)
+        face_hi = np.maximum.reduceat(tris.max(axis=1), starts, axis=0)
+        face_colors: list[str | None] | None = None
         if tri_colors is not None:
-            info["color"] = hex_color(tri_colors[s]) if tri_colored is None or bool(tri_colored[s]) else None
-        faces.append(info)
+            first = tri_colors[starts]
+            colored = tri_colored[starts] if tri_colored is not None else np.ones(region_count, dtype=bool)
+            face_colors = [hex_color(c) if ok else None for c, ok in zip(first.tolist(), colored.tolist())]
+        for r, (total, center, normal, offset, c, bbox) in enumerate(
+            zip(
+                _round_list(totals),
+                _round_rows(centers),
+                _round_rows(face_normals),
+                _round_list(offsets),
+                counts.tolist(),
+                _bboxes(face_lo, face_hi),
+            )
+        ):
+            info: dict[str, Any] = {
+                "id": r,
+                "kind": "face",
+                "geomType": "PLANE",
+                "area": total,
+                "center": center,
+                "normal": normal,
+                "planeOffset": offset,
+                "triangles": c,
+                "bbox": bbox,
+            }
+            if face_colors is not None:
+                info["color"] = face_colors[r]
+            faces.append(info)
     if faces:
         # 各軸で中心が最も大きい・小さい面に、CadQuery のセレクタ風の目印を添える。
         _add_extreme_hints(faces)
 
-    edge_segments: list[np.ndarray] = []
-    edge_ranges: list[list[int]] = []
+    # エッジ（領域の境目）も、線分をまとめて 1 つの配列にしてからエッジごとの範囲で求める。
     edges: list[dict] = []
-    seg_total = 0
-    for (ra, rb), pairs in sorted(groups.boundaries.items()):
-        pts = groups.vertices[np.array(pairs)]  # (k, 2, 3)
-        lengths = np.linalg.norm(pts[:, 1] - pts[:, 0], axis=1)
-        edge_segments.append(pts.reshape(-1, 3))
-        edge_ranges.append([seg_total, len(pairs)])
-        seg_total += len(pairs)
-        edges.append(
-            {
-                "id": len(edges),
-                "kind": "edge",
-                "geomType": "MESH_BOUNDARY",
-                "length": rnd(float(lengths.sum())),
-                "segments": len(pairs),
-                "faces": [ra] if rb < 0 else [ra, rb],
-                "openBoundary": rb < 0,
-                "bbox": bbox_of(pts.reshape(-1, 3)),
-            }
-        )
-    edge_positions = np.concatenate(edge_segments).astype(np.float32) if edge_segments else np.zeros((0, 3), np.float32)
+    edge_ranges: list[list[int]] = []
+    boundary_items = sorted(groups.boundaries.items())
+    if boundary_items:
+        seg_counts = np.array([len(pairs) for _, pairs in boundary_items], dtype=np.int64)
+        seg_starts = np.r_[0, np.cumsum(seg_counts)[:-1]]
+        all_pairs = np.array([p for _, pairs in boundary_items for p in pairs], dtype=np.int64)
+        pts = groups.vertices[all_pairs]  # (線分の数, 2, 3)
+        seg_lengths = np.linalg.norm(pts[:, 1] - pts[:, 0], axis=1)
+        edge_lengths = np.add.reduceat(seg_lengths, seg_starts)
+        edge_lo = np.minimum.reduceat(pts.min(axis=1), seg_starts, axis=0)
+        edge_hi = np.maximum.reduceat(pts.max(axis=1), seg_starts, axis=0)
+        for ((ra, rb), _pairs), start, count, length, bbox in zip(
+            boundary_items, seg_starts.tolist(), seg_counts.tolist(), _round_list(edge_lengths), _bboxes(edge_lo, edge_hi)
+        ):
+            edge_ranges.append([start, count])
+            edges.append(
+                {
+                    "id": len(edges),
+                    "kind": "edge",
+                    "geomType": "MESH_BOUNDARY",
+                    "length": length,
+                    "segments": count,
+                    "faces": [ra] if rb < 0 else [ra, rb],
+                    "openBoundary": rb < 0,
+                    "bbox": bbox,
+                }
+            )
+        edge_positions = pts.reshape(-1, 3).astype(np.float32)
+    else:
+        edge_positions = np.zeros((0, 3), np.float32)
 
     source = {"kind": "file", "format": "STL", "path": str(path), "binary": stl.binary}
     if stl.color_format:
@@ -374,8 +419,16 @@ def merge_color_changes(
 
 
 def write_viewer_json(data: dict[str, Any], out_path: str | Path) -> None:
-    """ビューア用データを JSON で書く（数値の NaN・無限大は null にする）。"""
-    Path(out_path).write_text(json.dumps(_finite(data), ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    """ビューア用データを JSON で書く（数値の NaN・無限大は null にする）。
+
+    大きなデータ（要素が数十万）を毎回すべて辿り直すと遅いので、まず NaN・無限大を許さずに書き、
+    それに当たったときだけ _finite で null に置き換えてから書き直す。
+    """
+    try:
+        text = json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    except ValueError:
+        text = json.dumps(_finite(data), ensure_ascii=False, separators=(",", ":"))
+    Path(out_path).write_text(text, encoding="utf-8")
 
 
 def _finite(value: Any) -> Any:

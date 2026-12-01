@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 
 from src.cad.formats import format_of
-from src.cad.mesh_data import FORMAT, TooManyTrianglesError, stl_to_viewer_data
+from src.cad.mesh_data import FORMAT, TooManyTrianglesError, stl_to_viewer_data, write_viewer_json
 from src.cad.stl_reader import StlError, read_stl
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -143,6 +143,14 @@ def test_format_of_extensions() -> None:
     assert format_of("a.brp") == "BREP"
     assert format_of("a.stl") == "STL"
     assert format_of("a.obj") is None
+
+
+def test_write_viewer_json_turns_nan_and_infinity_into_null(tmp_path) -> None:
+    out = tmp_path / "v.json"
+    write_viewer_json({"a": 1.5, "b": [float("nan"), {"c": float("inf")}], "d": "x"}, out)
+    assert json.loads(out.read_text(encoding="utf-8")) == {"a": 1.5, "b": [None, {"c": None}], "d": "x"}
+    write_viewer_json({"a": 1.5, "b": [2.0]}, out)
+    assert json.loads(out.read_text(encoding="utf-8")) == {"a": 1.5, "b": [2.0]}
 
 
 def test_run_cad_cli_reads_stl_without_cadquery_import(tmp_path) -> None:

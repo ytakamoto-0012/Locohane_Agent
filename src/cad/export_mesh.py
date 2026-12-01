@@ -833,7 +833,8 @@ def check_shape(
         out["validSkipped"] = f"not checked: the file has more than {BREP_CHECK_MAX_FILE_FACES} faces (the check takes long on large models)"
     else:
         try:
-            out["valid"] = bool(BRepCheck_Analyzer(root).IsValid())
+            # 面の多い形では数秒かかるので、OCCT の並列の検査を使う（結果は逐次と同じ）。
+            out["valid"] = bool(BRepCheck_Analyzer(root, True, True).IsValid())
         except Exception:  # noqa: BLE001
             out["valid"] = None
     # 面 1 つにしか属さないエッジ（継ぎ目・単独の線を除く）。ソリッドなら 0 のはず。

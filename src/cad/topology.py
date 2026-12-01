@@ -598,16 +598,20 @@ class _Boundary:
             angle = np.where(valid, by_normal, angle)
         lo, hi = np.minimum(fa, fb), np.maximum(fa, fb)
         key = lo * (int(hi.max()) + 1) + hi
-        order = np.argsort(key, kind="stable")
+        # 面の組ごと（key の順）に、組の中では角度の小さい順に並べ、真ん中の値で中央値を求める
+        # （組が数十万あるので、組ごとに np.median を呼ぶと遅い）。
+        order = np.lexsort((angle, key))
         sorted_key = key[order]
+        sorted_angle = angle[order]
         starts = np.flatnonzero(np.r_[True, sorted_key[1:] != sorted_key[:-1]])
-        ends = np.r_[starts[1:], len(sorted_key)]
-        faces_out: list[int] = []
-        angles_out: list[float] = []
-        for s, e in zip(starts.tolist(), ends.tolist()):
-            k = order[s]
-            faces_out += [int(lo[k]), int(hi[k])]
-            angles_out.append(round(float(np.median(angle[order[s:e]])), 2))
+        sizes = np.diff(np.r_[starts, len(sorted_key)])
+        medians = (sorted_angle[starts + (sizes - 1) // 2] + sorted_angle[starts + sizes // 2]) / 2
+        # np.median と同じく、NaN を含む組の中央値は NaN にする（lexsort は NaN を組の最後に置く）。
+        has_nan = np.isnan(sorted_angle[starts + sizes - 1])
+        medians[has_nan] = np.nan
+        first = order[starts]
+        faces_out = np.column_stack([lo[first], hi[first]]).ravel().tolist()
+        angles_out = [round(v, 2) for v in medians.tolist()]
         return {"faces": faces_out, "angles": angles_out}
 
     # --- ループ ---
@@ -699,7 +703,7 @@ class _Boundary:
         return closed
 
 
-def _loop_info(pts: np.ndarray, loop_tris: list[int], tri_normals: np.ndarray, tri_face: np.ndarray) -> dict[str, Any] | None:
+def _loop_info(pts: np.ndarray, loop_tris: Sequence[int] | np.ndarray, tri_normals: np.ndarray, tri_face: np.ndarray) -> dict[str, Any] | None:
     """ループ 1 つの形の情報（中心・法線・面積・周長・直径・平面からのずれ・外接箱・縁の面）。"""
     if len(pts) < 3:
         return None
@@ -711,7 +715,8 @@ def _loop_info(pts: np.ndarray, loop_tris: list[int], tri_normals: np.ndarray, t
     center = (((pts + nxt) / 2) * seg_len[:, None]).sum(axis=0) / perimeter
     area_vec = 0.5 * np.cross(pts - center, nxt - center).sum(axis=0)
     area = float(np.linalg.norm(area_vec))
-    surf = tri_normals[np.array(loop_tris)].sum(axis=0) if loop_tris else np.zeros(3)
+    tri_idx = np.asarray(loop_tris, dtype=np.int64)
+    surf = tri_normals[tri_idx].sum(axis=0) if len(tri_idx) else np.zeros(3)
     surf_norm = float(np.linalg.norm(surf))
     if area > 1e-12 * perimeter * perimeter:
         normal = area_vec / area
@@ -726,7 +731,8 @@ def _loop_info(pts: np.ndarray, loop_tris: list[int], tri_normals: np.ndarray, t
     in_plane = rel - np.outer(off, normal)
     radii = np.linalg.norm(in_plane, axis=1)
     lo, hi = pts.min(axis=0), pts.max(axis=0)
-    faces = sorted({int(tri_face[t]) for t in loop_tris if tri_face[t] >= 0})
+    loop_faces = np.unique(tri_face[tri_idx]) if len(tri_idx) else np.zeros(0, dtype=np.int64)
+    faces = loop_faces[loop_faces >= 0].tolist()
     return {
         "center": vec(center),
         "normal": vec(normal),
@@ -783,9 +789,9 @@ def _closed_loops(
 
     face_ranges = (data.get("mesh") or {}).get("faceRanges") or []
     raw_holes, raw_outers = closed_shape_loops(positions, indices, face_ranges, faces, set(features))
-    face_tris: dict[int, list[int]] = {}
+    face_tris: dict[int, np.ndarray] = {}
     for fid, (start, count) in enumerate(face_ranges):
-        face_tris[fid] = list(range(int(start), int(start) + int(count)))
+        face_tris[fid] = np.arange(int(start), int(start) + int(count), dtype=np.int64)
 
     def info_of(raw: dict) -> dict[str, Any] | None:
         info = _loop_info(raw["points"], face_tris.get(raw["face"], []), tri_normals, tri_face)
@@ -820,9 +826,28 @@ def _attach_closed_edges(loops: list[dict], edges: list[dict], edge_geom: dict[s
     """閉じた形のループに、その上を通るエッジ（ループの面に属し、エッジの真ん中の点がループの線の近くにあるもの）の ID を付ける。"""
     seg = _decode(edge_geom.get("positions"), "f4", 3).astype(np.float64)
     ranges = edge_geom.get("ranges") or []
+    if not loops:
+        return
     by_face: dict[int, list[int]] = {}
     for li, loop in enumerate(loops):
         by_face.setdefault(loop["_faces"][0], []).append(li)
+    # ループごとの線分（始点・向き）と、許容距離だけ広げた外接箱。1 つの面に穴が数百あると、エッジごとに全部の
+    # ループと距離を測ると遅いので、外接箱に入るループだけを測る（許容距離以内の点は必ず広げた外接箱に入る）。
+    seg_start: list[np.ndarray] = []
+    seg_dir: list[np.ndarray] = []
+    seg_len2: list[np.ndarray] = []
+    tols = np.empty(len(loops))
+    box_lo = np.empty((len(loops), 3))
+    box_hi = np.empty((len(loops), 3))
+    for li, loop in enumerate(loops):
+        p = loop["_points"]
+        d = np.roll(p, -1, axis=0) - p
+        seg_start.append(p)
+        seg_dir.append(d)
+        seg_len2.append(np.maximum((d * d).sum(axis=1), 1e-300))
+        tols[li] = max(0.02 * loop["_diag"], 1e-9)
+        box_lo[li] = p.min(axis=0) - tols[li]
+        box_hi[li] = p.max(axis=0) + tols[li]
     found: dict[int, list[int]] = {}
     for eid, e in enumerate(edges):
         if e.get("seam") or eid >= len(ranges):
@@ -833,13 +858,14 @@ def _attach_closed_edges(loops: list[dict], edges: list[dict], edge_geom: dict[s
             continue
         pts = seg[int(start) * 2 : (int(start) + int(count)) * 2]
         sample = (pts[len(pts) // 2 - 1] + pts[len(pts) // 2]) / 2 if len(pts) >= 2 else pts[0]
+        cand_arr = np.asarray(cand)
+        inside = np.all((box_lo[cand_arr] <= sample) & (sample <= box_hi[cand_arr]), axis=1)
         best: tuple[float, int] | None = None
-        for li in cand:
-            p = loops[li]["_points"]
-            d = np.roll(p, -1, axis=0) - p
-            t = np.clip(((sample - p) * d).sum(axis=1) / np.maximum((d * d).sum(axis=1), 1e-300), 0, 1)
+        for li in cand_arr[inside].tolist():
+            p, d = seg_start[li], seg_dir[li]
+            t = np.clip(((sample - p) * d).sum(axis=1) / seg_len2[li], 0, 1)
             dist = float(np.linalg.norm(p + d * t[:, None] - sample, axis=1).min())
-            if dist <= max(0.02 * loops[li]["_diag"], 1e-9) and (best is None or dist < best[0]):
+            if dist <= tols[li] and (best is None or dist < best[0]):
                 best = (dist, li)
         if best is not None:
             found.setdefault(best[1], []).append(eid)
