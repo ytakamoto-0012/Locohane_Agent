@@ -656,7 +656,7 @@ function defaultPanelSettings(bbox: { min: number[]; max: number[] }, diff: bool
     reference: diff ? ('deviation' as const) : ('shape' as const),
     lineDirection: null,
     edgeShrink: true,
-    pinRadius: 0
+    smoothRadius: 0
   };
   return { gauge: { ...common, kind: 'gauge', direction: 'x' }, stoning: { ...common, kind: 'stoning', direction: 'auto' } };
 }
@@ -1008,7 +1008,8 @@ function CadViewerPanel({
   const curvature = useMemo(() => smoothedFor(0, loadedCurvature), [smoothedFor, loadedCurvature]);
   const compareCurvature = useMemo(() => loadedCompareCurvature.map((c, i) => smoothedFor(i + 1, c)), [smoothedFor, loadedCompareCurvature]);
   // 曲率の「① との差」: ②③④ の各頂点の曲率から、位置合わせした位置で対応する ① の表面の曲率を引いて見せる（① は灰色）。
-  // ① の曲率は backend（cad_viewer_curvature_ref）が ② ③ ④ の頂点ごとに求め、位置を合わせ直すと取り直す。
+  // ② ③ ④ の頂点に対応する ① の表面の点（三角形の角と重み）は backend（cad_viewer_curvature_ref）が求め、位置を合わせ直すと
+  // 取り直す。① の曲率はその点でブラウザが補う（平滑化した ① の曲率でも同じ点で比べられるように）。
   const canCurvDiff = canAlign && !!saveId && hasReference && !!curvature && compareCurvature.some(Boolean);
   const [curvDiff, setCurvDiff] = useState(false);
   const curvDiffOn = curvDiff && canCurvDiff && analysisMode === 'curvature';
@@ -1024,14 +1025,39 @@ function CadViewerPanel({
         if (!c || analysisMode !== 'curvature') return null;
         const own = curvatureValues(c.k1, c.k2, curvatureKind);
         if (!curvDiffOn) return own;
+        // ref: 頂点ごとに対応する ① の三角形の角（int32 × 3）の後に重み（float32 × 3）。① の曲率（平滑化していれば
+        // 平滑化した値）をその重みで補う（① と ②③④ を同じ平滑化で比べるため、backend では補わない）。
         const ref = baseCurvAt[i];
-        if (!ref || ref.length !== own.length * 2) return null;
-        const base = curvatureValues(ref.subarray(0, own.length), ref.subarray(own.length), curvatureKind);
-        const out = new Float32Array(own.length);
-        for (let v = 0; v < own.length; v++) out[v] = own[v] - base[v];
+        const n = own.length;
+        if (!ref || !curvature || ref.length !== n * 6) return null;
+        const corner = new Int32Array(ref.buffer, ref.byteOffset, n * 3);
+        const weight = ref.subarray(n * 3);
+        const nb = curvature.k1.length;
+        const bk1 = new Float32Array(n);
+        const bk2 = new Float32Array(n);
+        for (let v = 0; v < n; v++) {
+          let a = 0;
+          let b = 0;
+          for (let k = 0; k < 3; k++) {
+            const j = corner[v * 3 + k];
+            const w = weight[v * 3 + k];
+            if (j < 0 || j >= nb) {
+              a = NaN;
+              b = NaN;
+              break;
+            }
+            a += w * curvature.k1[j];
+            b += w * curvature.k2[j];
+          }
+          bk1[v] = a;
+          bk2[v] = b;
+        }
+        const base = curvatureValues(bk1, bk2, curvatureKind);
+        const out = new Float32Array(n);
+        for (let v = 0; v < n; v++) out[v] = own[v] - base[v];
         return out;
       }),
-    [compareCurvature, curvatureKind, analysisMode, curvDiffOn, baseCurvAt]
+    [compareCurvature, curvature, curvatureKind, analysisMode, curvDiffOn, baseCurvAt]
   );
   // 範囲を自動にしているときは、値の分布から決める（曲率は平均・ガウス・k1・k2 を 0 中心、偏差も 0 中心）。
   // 曲率は ① と ②③④ の値をまとめて見る（色の意味をそろえるため、範囲は共通）。
@@ -1976,7 +2002,7 @@ function CadViewerPanel({
   };
 
   // Esc: 通常以外のモード（非表示領域・計測・回転中心・範囲選択）なら通常に戻し、通常のときは全選択解除。
-  // 何も選んでいなければ拡大表示を戻す。ポインタがビューアの上にあるか、ビューアの中にフォーカスがあるとき
+  // 拡大表示は戻さない（「戻す」ボタンだけ）。ポインタがビューアの上にあるか、ビューアの中にフォーカスがあるとき
   // （拡大表示中はいつでも）だけ効き、文字の入力欄の中では何もしない。計測の途中の点を捨てる Esc は先に効く（上の capture）。
   const onEscape = useRef<(e: KeyboardEvent) => void>(() => {});
   onEscape.current = (e: KeyboardEvent) => {
@@ -1996,7 +2022,7 @@ function CadViewerPanel({
     else if (datumPickingOn) setDatumPicking(null);
     else if (boxMode !== 'off') setBoxMode('off');
     else if (selection.length) setSelection([]);
-    else if (expanded) setExpanded(false);
+    // 拡大表示は Esc では戻さない（モードや選択を解除するつもりで押した Esc で拡大が解けると邪魔なため。「戻す」ボタンで戻す）。
     else return;
     e.preventDefault();
   };
@@ -2137,7 +2163,8 @@ function CadViewerPanel({
         if (!polling) return;
         try {
           const st = (await client.callAction(alignStatusAction({ save_id: saveId }), sessionId))?.response;
-          if (polling && st?.ok && st.running)
+          // 計算を終えて結果を書いている間（running のまま段階が空）は、表示を「準備中」に戻さない。
+          if (polling && st?.ok && st.running && st.stage)
             setAlignState((cur) =>
               cur.kind === 'busy' ? { kind: 'busy', progress: typeof st.progress === 'number' ? st.progress : null, stage: String(st.stage ?? '') } : cur
             );
@@ -2423,7 +2450,14 @@ function CadViewerPanel({
     setValuePins((x) => sameKind(ui.valuePins, x));
     setValueRegion((x) => sameKind(ui.valueRegion, x));
     setValueLinked((x) => sameKind(ui.valueLinked, x));
-    const savedPanel = ui.panelSettings as Partial<Record<PanelCheckKind, Partial<PanelCheckSettings>>> | undefined;
+    const savedPanel = ui.panelSettings as Partial<Record<PanelCheckKind, Partial<PanelCheckSettings> & { pinRadius?: unknown }>> | undefined;
+    if (savedPanel && typeof savedPanel === 'object')
+      // 以前の名前（pinRadius）で保存した平滑化半径を読み替える。
+      for (const k of ['gauge', 'stoning'] as const) {
+        const sp = savedPanel[k];
+        if (sp && typeof sp === 'object' && sp.smoothRadius === undefined && typeof sp.pinRadius === 'number') sp.smoothRadius = sp.pinRadius;
+        if (sp && typeof sp === 'object') delete sp.pinRadius;
+      }
     if (savedPanel && typeof savedPanel === 'object')
       setPanelSettings((s) => ({
         gauge: { ...sameKind(savedPanel.gauge, s.gauge), kind: 'gauge', reference: savedPanel.gauge?.reference === 'deviation' && !hasReference ? 'shape' : sameKind(savedPanel.gauge?.reference, s.gauge.reference) },
@@ -3361,7 +3395,9 @@ function CadViewerPanel({
             if (typeof a.length === 'number' && a.length > 0) next.length = a.length;
             if (typeof a.width === 'number' && a.width >= 0) next.width = a.width;
             if (typeof a.edge_shrink === 'boolean') next.edgeShrink = a.edge_shrink;
-            if (typeof a.pin_radius === 'number' && a.pin_radius >= 0) next.pinRadius = a.pin_radius;
+            // smooth_radius（曲率と同じ名前）。以前の名前 pin_radius も受ける。
+            const smooth = typeof a.smooth_radius === 'number' ? a.smooth_radius : a.pin_radius;
+            if (typeof smooth === 'number' && smooth >= 0) next.smoothRadius = smooth;
             let selectedOnly = L.panelSelectedOnly;
             if (typeof a.selected_only === 'boolean') {
               selectedOnly = a.selected_only;

@@ -265,7 +265,7 @@ const rnd = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294
   runCase('z only, no shrink', { direction: 'z', edgeShrink: false });
   runCase(`auto, no shrink, pitch=${PITCH / 2}`, { edgeShrink: false, length: PITCH / 2 });
   // ピンの当てはめをしない（三角形の上の 1 点で読む。0 は自動なので、とても小さい半径にする）。自動との差が節点の凹凸・ノイズの分。
-  runCase('auto, no shrink, 1-point read', { edgeShrink: false, pinRadius: 1e-9 });
+  runCase('auto, no shrink, 1-point read', { edgeShrink: false, smoothRadius: 1e-9 });
   let shrunk = 0;
   for (let i = 0; i < picks.length; i++) if (Number.isFinite(shrink[i]) && !Number.isFinite(full[i])) shrunk++;
   console.log(`    points that only got a value by shrinking the pitch: ${shrunk}/${picks.length}  ← 縁から遠い点でも多ければ、途中で面を見失って短いゲージになっている`);

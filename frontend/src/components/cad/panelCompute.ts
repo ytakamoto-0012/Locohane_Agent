@@ -290,7 +290,7 @@ export function settingsKey(s: PanelCheckSettings): string {
     stone ? s.side : '',
     s.reference,
     s.edgeShrink !== false,
-    s.pinRadius && s.pinRadius > 0 ? s.pinRadius : 0
+    s.smoothRadius && s.smoothRadius > 0 ? s.smoothRadius : 0
   ]);
 }
 

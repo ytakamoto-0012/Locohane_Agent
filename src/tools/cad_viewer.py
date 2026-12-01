@@ -1246,7 +1246,7 @@ class _CompareState:
     values_path: Path | None = None
     target: Any = None  # src.cad.align.TargetMesh（このモデルの三角形。偏差を塗る側）
     surface: Any = None  # src.cad.align.SurfaceIndex（このモデルの表面。① の面・データムを当てる側）
-    # 曲率の「① との差」で使う、このモデルの頂点に対応する ① の表面の主曲率（k1・k2 の float32 の並び）。
+    # 曲率の「① との差」で使う、このモデルの頂点に対応する ① の表面の点（① の三角形の角の番号と重み）。
     # キーは変換（位置を合わせ直すと作り直す）。
     curv_key: bytes = b""
     curv_id: str = ""
@@ -1355,7 +1355,7 @@ def _new_align_state(data: dict, thread_id: str) -> _AlignState | None:
     # 位置合わせに要る ① の表面の索引・比較モデルの三角形は大きなモデルで数秒かかるので、開いた直後に裏で作っておく
     # （初めて「ベストフィット」等を押したときに待たないよう）。計算はこの続きの索引を使い、作り終わるまで待つ。
     if _setting("cad_viewer_align_prewarm", True):
-        threading.Thread(target=_prewarm_align, args=(state,), name="cad-align-prewarm", daemon=True).start()
+        threading.Thread(target=_prewarm_align, args=(state,), name="cad-prewarm", daemon=True).start()
     return state
 
 
@@ -1625,39 +1625,37 @@ def align_viewer_status(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _curvature_reference_compute(state: _AlignState, model: _CompareState) -> dict[str, Any] | None:
-    """比較モデルの頂点ごとの、対応する ① の表面の主曲率（k1 の並び → k2 の並び、float32）を書き出す。
+def _curvature_reference_compute(state: _AlignState, model: _CompareState) -> dict[str, Any]:
+    """比較モデルの頂点ごとに、今の位置合わせで対応する ① の表面の点（① の表示用の三角形の最近点）を書き出す。
 
-    ① の曲率が無ければ None。今の変換で前に求めていれば作り直さない。
+    中身は頂点の数 n に対して、① の三角形の角の頂点の番号（int32 で n×3、頂点ごとに 3 つ）の後に、その重心座標
+    （float32 で n×3）を続けたバイト列。ブラウザはこれで ① の頂点ごとの曲率（平滑化したものを含む）を補い、
+    比較モデルの曲率から引く（① の曲率を backend で補うと、ブラウザで平滑化したときに ①だけ平滑化されない）。
+    今の変換で前に求めていれば作り直さない。
     """
     import numpy as np
 
-    from ..cad.align import SurfaceIndex, apply, surface_field_at
+    from ..cad.align import SurfaceIndex, apply, surface_corners_at
     from ..cad.analysis import weld
-    from ..cad.reference import _decode, mesh_arrays
+    from ..cad.reference import mesh_arrays
 
-    analysis = state.data.get("analysis") if isinstance(state.data.get("analysis"), dict) else {}
-    if not analysis.get("k1") or not analysis.get("k2"):
-        return None
     key = np.ascontiguousarray(model.transform, dtype=np.float64).tobytes()
     if model.curv_id and model.curv_key == key:
         return {"values_id": model.curv_id}
     pos, idx = mesh_arrays(state.data)
-    k1 = _decode(analysis["k1"], "f4").astype(np.float64)
-    k2 = _decode(analysis["k2"], "f4").astype(np.float64)
-    if len(k1) != len(pos) or len(k2) != len(pos):
-        return None
     with state.build_lock:
         if state.base_faces_index is None:
             state.base_faces_index = SurfaceIndex(pos, idx)
         index = state.base_faces_index
     target = _ensure_model_target(state, model)
     upos, inv = weld(target.positions.astype(np.float32))
-    vals = surface_field_at(index, pos, idx, np.stack([k1, k2], axis=1), apply(model.transform, upos.astype(np.float64)))[inv]
+    corner, weights = surface_corners_at(index, pos, idx, apply(model.transform, upos.astype(np.float64)))
     path = state.workdir / f"cad_curvature_ref_{time.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}.f32"
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.part")
-    tmp.write_bytes(np.ascontiguousarray(np.concatenate([vals[:, 0], vals[:, 1]]), dtype="<f4").tobytes())
+    tmp.write_bytes(
+        np.ascontiguousarray(corner[inv], dtype="<i4").tobytes() + np.ascontiguousarray(weights[inv], dtype="<f4").tobytes()
+    )
     os.replace(tmp, path)
     _drop_curvature_reference(model)
     model.curv_key, model.curv_id, model.curv_path = key, uuid.uuid4().hex, path
@@ -1680,7 +1678,8 @@ async def curvature_reference(payload: dict[str, Any]) -> dict[str, Any]:
     """曲率の「① との差」（app.py の action_callback "cad_viewer_curvature_ref"）。
 
     payload: {save_id, models: [比較モデルの位置（0 = ②）。省くとすべて]}。比較モデルの頂点ごとに、今の位置合わせで対応する
-    ① の表面の主曲率を求め、ブラウザが GET /locohane/cad/data/{values_id} で取りに来る float32 の並び（k1 の並びの後に k2 の並び）にする。
+    ① の表面の点（三角形の角 3 つと重み）を求め、ブラウザが GET /locohane/cad/data/{values_id} で取りに来るバイト列にする
+    （中身は _curvature_reference_compute。ブラウザはこれで ① の頂点ごとの曲率を補って差を描く）。
 
     Returns:
         {"ok": True, "results": [{"model", "values_id"}, ...], "errors": [{"model", "error"}, ...]} か {"ok": False, "error"}。
@@ -1705,8 +1704,6 @@ async def curvature_reference(payload: dict[str, Any]) -> dict[str, Any]:
         if isinstance(out, BaseException):
             logger.info("show_cad_viewer: curvature reference of %s failed: %s", _MARKS[model.number], out)
             errors.append({"model": model.number, "error": str(out)})
-        elif out is None:
-            errors.append({"model": model.number, "error": "the base model ① has no curvature"})
         else:
             results.append({"model": model.number, **out})
     if not results:

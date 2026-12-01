@@ -1142,19 +1142,18 @@ def deviations(target: TargetMesh, index: SurfaceIndex, T: np.ndarray, progress:
     return d[inv].astype(np.float32)
 
 
-def surface_field_at(
-    index: SurfaceIndex, positions: np.ndarray, triangles: np.ndarray, field: np.ndarray, points: np.ndarray
-) -> np.ndarray:
-    """points (q,3) の最近点での、基準の頂点ごとの値 field (n, m) を、最近点が載る三角形の中で重心座標で補った値 (q, m)。
+def surface_corners_at(
+    index: SurfaceIndex, positions: np.ndarray, triangles: np.ndarray, points: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """points (q,3) の最近点が載る基準の三角形の角（頂点の番号 (q,3) int64）と、その中の重心座標（重み (q,3)、和は 1）。
 
     index は positions・triangles（基準の頂点・三角形）から作ったもの。曲率の「① との差」で、比較モデルの頂点に
-    対応する ① の表面の曲率を求めるのに使う。
+    対応する ① の表面の点を、① の頂点ごとの値（ブラウザで平滑化した曲率など）から補うのに使う。
     """
     pts = np.asarray(points, dtype=np.float64).reshape(-1, 3)
     pos = np.asarray(positions, dtype=np.float64).reshape(-1, 3)
-    vals = np.asarray(field, dtype=np.float64).reshape(len(pos), -1)
     if not len(pts):
-        return np.zeros((0, vals.shape[1]))
+        return np.zeros((0, 3), dtype=np.int64), np.zeros((0, 3))
     tri = np.empty(len(pts), dtype=np.int64)
     _d, near, _n = index._closest(pts, tri)
     corner = np.asarray(triangles, dtype=np.int64).reshape(-1, 3)[tri]
@@ -1171,9 +1170,20 @@ def surface_field_at(
     wv = np.clip(np.where(ok, (d11 * d20 - d01 * d21) / safe, 1 / 3), 0, 1)
     ww = np.clip(np.where(ok, (d00 * d21 - d01 * d20) / safe, 1 / 3), 0, 1)
     wu = np.clip(1 - wv - ww, 0, 1)
-    total = wu + wv + ww
+    weights = np.stack([wu, wv, ww], axis=1)
+    total = weights.sum(axis=1, keepdims=True)
     total[total == 0] = 1
-    return (wu[:, None] * vals[corner[:, 0]] + wv[:, None] * vals[corner[:, 1]] + ww[:, None] * vals[corner[:, 2]]) / total[:, None]
+    return corner, weights / total
+
+
+def surface_field_at(
+    index: SurfaceIndex, positions: np.ndarray, triangles: np.ndarray, field: np.ndarray, points: np.ndarray
+) -> np.ndarray:
+    """points (q,3) の最近点での、基準の頂点ごとの値 field (n, m) を、最近点が載る三角形の中で重心座標で補った値 (q, m)。"""
+    pos = np.asarray(positions, dtype=np.float64).reshape(-1, 3)
+    vals = np.asarray(field, dtype=np.float64).reshape(len(pos), -1)
+    corner, weights = surface_corners_at(index, pos, triangles, points)
+    return np.einsum("qk,qkm->qm", weights, vals[corner])
 
 
 def deviation_stats(values: np.ndarray, weights: np.ndarray | None = None, tolerance: float | None = None) -> dict[str, Any]:

@@ -1371,14 +1371,21 @@ async def test_compare_models_bestfit_and_realign_from_the_viewer(env, tmp_path)
         # 計算していないときの進み具合の問い合わせ。
         idle = cad_viewer.align_viewer_status({"save_id": props["save_id"]})
         assert idle == {"ok": True, "running": False, "progress": None, "stage": "", "models": {}}
-        # 曲率の「① との差」: ② ③ の頂点ごとの ① の主曲率（k1 の並び → k2 の並び。箱なので 0）。
+        # 曲率の「① との差」: ② ③ の頂点ごとの、対応する ① の三角形の角（int32 × 3）の後に重み（float32 × 3）。
         ref = await cad_viewer.curvature_reference({"save_id": props["save_id"]})
         assert ref["ok"] and [x["model"] for x in ref["results"]] == [0, 1]
-        k = np.frombuffer(cad_viewer.viewer_package(ref["results"][0]["values_id"]).path.read_bytes(), dtype="<f4")
-        assert len(k) == 2 * len(np.frombuffer(base64.b64decode(data["comparisons"][0]["mesh"]["positions"]), dtype="<f4")) // 3
-        # ② は ① にぴったり重なっている（ベストフィット済み）ので、値は ① の主曲率の範囲に収まる（箱の角はメッシュの曲率が 0 でない）。
-        base_k = np.frombuffer(base64.b64decode(data["analysis"]["k1"]), dtype="<f4")
-        assert np.isfinite(k).all() and k.max() <= base_k.max() + 1e-5
+        raw = cad_viewer.viewer_package(ref["results"][0]["values_id"]).path.read_bytes()
+        n = len(np.frombuffer(base64.b64decode(data["comparisons"][0]["mesh"]["positions"]), dtype="<f4")) // 3
+        assert len(raw) == n * 6 * 4
+        corner = np.frombuffer(raw[: n * 12], dtype="<i4").reshape(n, 3)
+        weights = np.frombuffer(raw[n * 12 :], dtype="<f4").reshape(n, 3)
+        base_pos = np.frombuffer(base64.b64decode(data["mesh"]["positions"]), dtype="<f4").reshape(-1, 3).astype(np.float64)
+        assert corner.min() >= 0 and corner.max() < len(base_pos)
+        assert np.allclose(weights.sum(axis=1), 1, atol=1e-5) and weights.min() >= 0
+        # ② は ① にぴったり重なっている（ベストフィット済み）ので、補った ① の点は ② の頂点を ① へ移した位置に一致する。
+        cmp_pos = np.frombuffer(base64.b64decode(data["comparisons"][0]["mesh"]["positions"]), dtype="<f4").reshape(-1, 3)
+        moved = cmp_pos.astype(np.float64) + T_true[:3, 3]
+        assert np.allclose(np.einsum("qk,qkd->qd", weights, base_pos[corner]), moved, atol=1e-3)
         # 同じ位置なら作り直さない（同じ ID）。
         again = await cad_viewer.curvature_reference({"save_id": props["save_id"], "models": [0]})
         assert again["results"][0]["values_id"] == ref["results"][0]["values_id"]

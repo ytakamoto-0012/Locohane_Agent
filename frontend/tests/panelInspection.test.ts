@@ -126,7 +126,7 @@ test('node roughness of FEM results is smoothed by the pin radius', () => {
     return (v[Math.floor(v.length * 0.95)] - v[Math.floor(v.length * 0.05)]) / 2;
   };
   const auto = spread(gauge(sm));
-  const point = spread(gauge(sm, { pinRadius: 0.01 }));
+  const point = spread(gauge(sm, { smoothRadius: 0.01 }));
   assert.ok(point > 0.015, `1-point read picks up the roughness (${point})`);
   assert.ok(auto < 0.009, `auto pin radius smooths it (${auto})`);
   // へこみは残る（曲率の分 100²/8/20000 = 0.0625 を引いて −0.05）
@@ -160,7 +160,7 @@ test('a clean mesh gives the same values with the pin radius as without', () => 
   for (const [x, y] of [[0, 0], [30, 10], [-60, 40]]) {
     const i = vertexAt(P, x, y);
     const a = valueAt(gauge(sm, { direction: 'auto' }), i);
-    const b = valueAt(gauge(sm, { direction: 'auto', pinRadius: 0.01 }), i);
+    const b = valueAt(gauge(sm, { direction: 'auto', smoothRadius: 0.01 }), i);
     assert.ok(Math.abs(a - b) < 0.002, `${a} vs ${b}`);
   }
 });

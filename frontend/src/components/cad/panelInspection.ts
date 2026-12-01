@@ -28,12 +28,12 @@
  * 縁: 定規・砥石が面の縁からはみ出す向きは、縁までの短い方の距離（二分で求める）に合わせてピッチ・長さを左右対称に縮めて当てる
  * （edgeShrink。外板の検査は縁の近くを見たいことが多いため。「単体」では短い分だけ値が小さくなるが、「① との差」ではそのまま比べられる）。
  *
- * ピンの大きさ（pinRadius）: 断面の各点の高さは、その点の周り半径 r の頂点に 2 次曲面を最小二乗で当てはめた値で読む
+ * 平滑化半径（smoothRadius。曲率の平滑化と同じ当てはめ）: 断面の各点の高さは、その点の周り半径 r の頂点に 2 次曲面を最小二乗で当てはめた値で読む
  * （実物のゲージのピンの先の大きさ・GOM の面の平滑化に当たる）。FEM（AutoForm・PAM-STAMP）の結果の節点ごとの細かい
  * 凹凸・スキャン（ATOS 等）のノイズを 1 点で読むと、その凹凸がそのまま値のばらつきになり、閾値 0.01 程度の面ひずみが
  * 埋もれるため。2 次曲面なので形の曲率は崩さない。当てはめから大きく外れた頂点（メッシュエラーの尖り等）は 1 回除いて
- * 当てはめ直す。半径の中の頂点が少ない（要素の大きい所）ときは三角形の上の高さをそのまま使う。0 または省略で自動
- * （辺の長さの中央値の 2 倍と長さの 3% の大きい方）。
+ * 当てはめ直す。半径の中の頂点が少ない（要素の大きい所）ときは三角形を頂点の法線で曲面に補って読む。0 または省略で自動
+ * （辺の長さの中央値の 2 倍と長さの 5% の大きい方。ただし長さの 8% まで。autoSmoothRadius）。
  *
  * 面を見失わないこと: 高さは近い頂点を角に持つ三角形から探し、当たらなければ三角形を格子に登録した索引で探し直す
  * （FEM の適応細分化で 8mm と 1mm の要素が接する所では、近い頂点がすべて細かい側になり、点を含む大きな三角形の角が
@@ -65,8 +65,8 @@ export interface PanelCheckSettings {
   reference: PanelReference;
   /** 縁の近くで定規・砥石が面からはみ出すとき、縁までの距離に合わせてピッチ・長さを縮めるか（省略時 true）。 */
   edgeShrink?: boolean;
-  /** ピンの大きさ＝高さを読むときに当てはめる半径（モデルの単位）。0 または省略で自動（autoPinRadius）。 */
-  pinRadius?: number;
+  /** 平滑化半径＝高さを読むときに当てはめる半径（モデルの単位）。0 または省略で自動（autoSmoothRadius）。 */
+  smoothRadius?: number;
 }
 
 /** 自動のピンの半径: 辺の長さの中央値のこの倍と、 */
@@ -86,8 +86,8 @@ const PIN_OUTLIER = 3;
 /** 三角形の索引で、1 つの三角形を登録するセルの数の上限（超える大きな三角形は別の一覧に入れて毎回調べる）。 */
 const TRI_GRID_MAX_CELLS = 512;
 
-/** 自動のピンの半径（settings.pinRadius が 0・省略のとき）。 */
-export function autoPinRadius(length: number, edge: number): number {
+/** 自動のピンの半径（settings.smoothRadius が 0・省略のとき）。 */
+export function autoSmoothRadius(length: number, edge: number): number {
   return Math.min(Math.max(edge * PIN_AUTO_EDGE, length * PIN_AUTO_LENGTH), length * PIN_AUTO_MAX);
 }
 
@@ -1270,7 +1270,7 @@ export interface PanelContext {
   /** ① の面の番号の集合（範囲を絞るとき）。このモデルが ① なら頂点の印 baseMask を使う。 */
   regionFaces: Set<number> | null;
   /** ピンの半径（モデルの単位。① との差では ① の断面も同じ半径で読む）。 */
-  pinRadius: number;
+  smoothRadius: number;
   buf: {
     a: Profile;
     b: Profile;
@@ -1312,7 +1312,7 @@ export function makeContext(
     toBase,
     field,
     regionFaces,
-    pinRadius: settings.pinRadius && settings.pinRadius > 0 ? settings.pinRadius : autoPinRadius(settings.length, sm.edge),
+    smoothRadius: settings.smoothRadius && settings.smoothRadius > 0 ? settings.smoothRadius : autoSmoothRadius(settings.length, sm.edge),
     buf: { a: makeProfile(3, steps), b: makeProfile(3, steps), env: Array.from({ length: 4 }, () => new Float64Array(steps)), reach: new Float64Array(steps) }
   };
 }
@@ -1344,9 +1344,9 @@ export function valueAt(ctx: PanelContext, v: number): number {
   const useBase = diff && corr && ctx.base && ctx.toBase;
   const evalAlong = (d: V3, dq: V3 | null, h: number) => {
     const step = h / steps;
-    readProfile(sm, p, n, d, offsets, steps, step, a, ctx.pinRadius);
+    readProfile(sm, p, n, d, offsets, steps, step, a, ctx.smoothRadius);
     if (useBase && dq) {
-      readProfile(ctx.base!, corr!.q, corr!.nq, dq, offsets, steps, step, b, ctx.pinRadius);
+      readProfile(ctx.base!, corr!.q, corr!.nq, dq, offsets, steps, step, b, ctx.smoothRadius);
       subtractProfile(a, b, corr!.sign);
     }
     return profileValue(a, settings, steps, step, env);

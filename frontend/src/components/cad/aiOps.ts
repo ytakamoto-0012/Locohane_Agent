@@ -62,7 +62,7 @@ export function panelForAi(p: PanelCheckSettings, selectedOnly = false): Record<
     reference: p.reference,
     selected_only: selectedOnly,
     edge_shrink: p.edgeShrink !== false,
-    pin_radius: p.pinRadius ?? 0
+    smooth_radius: p.smoothRadius ?? 0
   };
 }
 

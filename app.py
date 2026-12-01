@@ -3643,7 +3643,8 @@ async def on_cad_viewer_align_status(action: cl.Action) -> dict:
 async def on_cad_viewer_curvature_ref(action: cl.Action) -> dict:
     """3D ビューアの曲率の「① との差」から呼ばれる action_callback。
 
-    比較モデルの頂点ごとに、今の位置合わせで対応する ① の表面の主曲率を求める（src/tools/cad_viewer.py の curvature_reference）。
+    比較モデルの頂点ごとに、今の位置合わせで対応する ① の表面の点（三角形の角と重み）を求める（src/tools/cad_viewer.py の
+    curvature_reference）。ブラウザはこれで ① の曲率を補って差を描く。
     値はブラウザが GET /locohane/cad/data/{values_id} で取りに来る。
 
     Returns:
