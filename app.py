@@ -1035,6 +1035,8 @@ _NON_CHAT_ACTION_NAMES = frozenset(
         "cad_viewer_views",
         "cad_viewer_sew",
         "cad_viewer_align",
+        "cad_viewer_align_status",
+        "cad_viewer_curvature_ref",
         "cad_viewer_ai",
     }
 )
@@ -3621,6 +3623,35 @@ async def on_cad_viewer_align(action: cl.Action) -> dict:
     from src.tools.cad_viewer import align_viewer_model
 
     return await align_viewer_model(dict(action.payload or {}))
+
+
+@cl.action_callback("cad_viewer_align_status")
+async def on_cad_viewer_align_status(action: cl.Action) -> dict:
+    """3D ビューアの位置合わせの計算中に、進み具合を問い合わせる（payload の cancel が true なら止める）action_callback。
+
+    比較モデルごとに並べて合わせている cad_viewer_align の進み具合を返す（src/tools/cad_viewer.py の align_viewer_status）。
+
+    Returns:
+        {"ok": True, "running", "progress", "stage", "models"} か {"ok": False, "error"}。
+    """
+    from src.tools.cad_viewer import align_viewer_status
+
+    return align_viewer_status(dict(action.payload or {}))
+
+
+@cl.action_callback("cad_viewer_curvature_ref")
+async def on_cad_viewer_curvature_ref(action: cl.Action) -> dict:
+    """3D ビューアの曲率の「① との差」から呼ばれる action_callback。
+
+    比較モデルの頂点ごとに、今の位置合わせで対応する ① の表面の主曲率を求める（src/tools/cad_viewer.py の curvature_reference）。
+    値はブラウザが GET /locohane/cad/data/{values_id} で取りに来る。
+
+    Returns:
+        {"ok": True, "results": [{"model", "values_id"}, ...], "errors"} か {"ok": False, "error"}。
+    """
+    from src.tools.cad_viewer import curvature_reference
+
+    return await curvature_reference(dict(action.payload or {}))
 
 
 @cl.action_callback("cad_viewer_ai")

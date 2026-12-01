@@ -8,7 +8,7 @@ import httpx
 
 from ..config import Config
 from . import references
-from .catalog import Collection, catalog_exists, open_catalog
+from .catalog import Collection, list_collections_cached
 from ..embedding_usage import EmbeddingMeter
 from .embeddings import embed_texts, embedding_model, shared_client
 from .keyword_index import keyword_index_exists, open_keyword_index
@@ -43,10 +43,7 @@ class _Target:
 
 def list_collections(cfg: Config) -> list[Collection]:
     """コレクション一覧（catalog.sqlite がまだ無ければ空。別のインスタンスの参照は含まない）。"""
-    if not catalog_exists(cfg.vector_db_dir):
-        return []
-    with open_catalog(cfg.vector_db_dir) as catalog:
-        return catalog.list_collections()
+    return list_collections_cached(cfg.vector_db_dir)
 
 
 def list_references(cfg: Config) -> list[references.ResolvedReference]:

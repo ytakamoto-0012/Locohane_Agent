@@ -136,7 +136,15 @@ export class PanelComputePool {
     const needBase = settings.reference === 'deviation' || !!regionFaces;
     const out = new Map<number, PanelResult>();
     const signal = opts.signal;
-    await Promise.all(
+    // 止めたらすぐに終える（Worker が準備・1 区切りの計算の途中でも待たない。Worker の後片付けは下の finally が後で行う）。
+    let onAbort: (() => void) | null = null;
+    const aborted = new Promise<never>((_, reject) => {
+      if (signal?.aborted) reject(abortError());
+      onAbort = () => reject(abortError());
+      signal?.addEventListener('abort', onAbort, { once: true });
+    });
+    aborted.catch(() => {});
+    const work = Promise.all(
       jobs.map(async (job, j) => {
         const mesh = meshes[job.model];
         if (!mesh) return;
@@ -180,6 +188,8 @@ export class PanelComputePool {
                 const end = Math.min(count, start + CHUNK);
                 next = end;
                 const part = await this.call<Float64Array>(s, { op: 'run', job: jobId, start, end });
+                // 止めた後に届いた結果では進み具合を知らせない（呼ぶ側が「キャンセルしました」を「計算中」に戻さないよう）。
+                if (signal?.aborted) throw abortError();
                 pointValues.set(part, start);
                 done += end - start;
                 opts.onProgress?.(job.model, (done / Math.max(1, count)) * 0.95);
@@ -197,6 +207,12 @@ export class PanelComputePool {
         }
       })
     );
+    work.catch(() => {});
+    try {
+      await Promise.race([work, aborted]);
+    } finally {
+      if (onAbort) signal?.removeEventListener('abort', onAbort);
+    }
     return out;
   }
 

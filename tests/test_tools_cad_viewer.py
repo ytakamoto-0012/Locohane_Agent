@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import struct
@@ -1367,6 +1368,20 @@ async def test_compare_models_bestfit_and_realign_from_the_viewer(env, tmp_path)
         assert bad["ok"] is False and "datum" in bad["error"]
         none = await cad_viewer.align_viewer_model({"save_id": props["save_id"], "models": [5], "method": "bestfit"})
         assert none["ok"] is False
+        # 計算していないときの進み具合の問い合わせ。
+        idle = cad_viewer.align_viewer_status({"save_id": props["save_id"]})
+        assert idle == {"ok": True, "running": False, "progress": None, "stage": "", "models": {}}
+        # 曲率の「① との差」: ② ③ の頂点ごとの ① の主曲率（k1 の並び → k2 の並び。箱なので 0）。
+        ref = await cad_viewer.curvature_reference({"save_id": props["save_id"]})
+        assert ref["ok"] and [x["model"] for x in ref["results"]] == [0, 1]
+        k = np.frombuffer(cad_viewer.viewer_package(ref["results"][0]["values_id"]).path.read_bytes(), dtype="<f4")
+        assert len(k) == 2 * len(np.frombuffer(base64.b64decode(data["comparisons"][0]["mesh"]["positions"]), dtype="<f4")) // 3
+        # ② は ① にぴったり重なっている（ベストフィット済み）ので、値は ① の主曲率の範囲に収まる（箱の角はメッシュの曲率が 0 でない）。
+        base_k = np.frombuffer(base64.b64decode(data["analysis"]["k1"]), dtype="<f4")
+        assert np.isfinite(k).all() and k.max() <= base_k.max() + 1e-5
+        # 同じ位置なら作り直さない（同じ ID）。
+        again = await cad_viewer.curvature_reference({"save_id": props["save_id"], "models": [0]})
+        assert again["results"][0]["values_id"] == ref["results"][0]["values_id"]
         return r["values_id"]
 
     _viewer.on_show = on_show
@@ -1619,6 +1634,41 @@ async def test_delegate_an_instruction_to_the_viewer_ai(env, tmp_path) -> None:
     assert "ai_instruction" not in _viewer.shown[-1]
     err = await _call(file_path=str(_cube_stl(tmp_path)), viewer_ai_auto_confirm=True)
     assert err.startswith("Error: viewer_ai_auto_confirm needs viewer_ai_instruction")
+
+
+@pytest.mark.asyncio
+async def test_alignment_can_be_cancelled_from_the_viewer(env, tmp_path, monkeypatch) -> None:
+    """「キャンセル」（cad_viewer_align_status の cancel）で位置合わせを止めると、位置を変えずに cancelled を返す。"""
+    pos, tris = _box_mesh(40, 20, 10)
+    nominal = _write_stl(tmp_path / "nominal.stl", pos[tris])
+    T_true = np.eye(4)
+    T_true[:3, 3] = [1.0, -0.5, 0.25]
+    scan = _write_stl(tmp_path / "scan.stl", _moved(T_true, pos)[tris])
+    real = cad_viewer._ensure_align_shared
+
+    async def on_show(props):
+        sid = props["save_id"]
+        state = cad_viewer._ALIGN_STATES[sid]
+        before = state.models[0].transform.copy()
+
+        def shared_then_cancel(st, need):
+            real(st, need)
+            # 計算中に利用者が「キャンセル」を押した（索引を作った後、合わせ始める前）。
+            assert cad_viewer.align_viewer_status({"save_id": sid})["running"] is True
+            cad_viewer.align_viewer_status({"save_id": sid, "cancel": True})
+
+        monkeypatch.setattr(cad_viewer, "_ensure_align_shared", shared_then_cancel)
+        res = await cad_viewer.align_viewer_model({"save_id": sid, "models": [0], "method": "bestfit"})
+        assert res == {"ok": False, "cancelled": True, "error": "cancelled"}
+        assert np.allclose(state.models[0].transform, before)
+        monkeypatch.setattr(cad_viewer, "_ensure_align_shared", real)
+        # 次の計算はキャンセルの印を消してから始める。
+        res = await cad_viewer.align_viewer_model({"save_id": sid, "models": [0], "method": "bestfit"})
+        assert res["ok"] and np.allclose(res["results"][0]["transform"]["translation"], T_true[:3, 3], atol=1e-3)
+
+    _viewer.on_show = on_show
+    _viewer.response = {"submitted": True, "selected": []}
+    await _call(file_path=nominal, compare_models=[scan], align="none")
 
 
 @pytest.mark.asyncio

@@ -3766,3 +3766,25 @@
 .cad-viewer-host.cad-viewer-box-mode:has(.cad-viewer-mode-badge.region) {
   outline-color: #c2410c;
 }
+
+/* 「クリックで値を表示」の間（面を選ばない）: 値を拾うカーソル・青緑の破線の枠・下端の印。 */
+.cad-viewer-host.cad-viewer-value-mode .cad-viewer-canvas {
+  cursor: cell;
+}
+
+.cad-viewer-host.cad-viewer-value-mode {
+  outline: 2px dashed #0f766e;
+  outline-offset: -2px;
+}
+
+.cad-viewer-mode-badge.value {
+  background: #0f766e;
+}
+
+/* 位置合わせの計算の進み具合（右のパネルの位置合わせの欄）。 */
+.cad-viewer-align-progress {
+  width: 120px;
+  height: 8px;
+  margin: 0 6px;
+  vertical-align: middle;
+}

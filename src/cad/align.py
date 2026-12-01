@@ -28,9 +28,12 @@ p について、T·p から基準モデルの表面までの符号付き距離�
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import math
+import os
+import threading
 from dataclasses import dataclass
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 import numpy as np
 
@@ -44,6 +47,9 @@ MAX_SAMPLES = 4_000_000
 NEIGHBOURS = 8
 # 一度に最近点を求める点の数（メモリーを抑える）。
 QUERY_CHUNK = 200_000
+# 最近点をスレッドで分けて求めるときの 1 区切りの点の数（これの 2 倍より少なければ分けない）。numpy・scipy の重い計算は
+# GIL を外すので、偏差（全頂点）・ICP の最近点がコアの数に近い倍率で速くなる（3D ビューアの位置合わせ）。
+PARALLEL_CHUNK = 20_000
 # ICP に使う対象の点の数（面積に比例してランダムに取る）。
 ICP_POINTS = 20_000
 COARSE_POINTS = 2_000
@@ -64,9 +70,53 @@ DATUM_D_WEIGHT = 0.3
 # 点のデータムの当て面の半径の既定（基準の対角線に対する割合。pad_radius が 0 以下のとき）。
 PAD_RADIUS_RATIO = 1 / 50
 PAD_POINTS = 4000
+# 基準モデルに基準穴に当たる穴が見つからないとき（穴の中心の近く＝穴の半径の 2.5 倍以内に壁・開口が無い）。
+_NO_HOLE = (
+    "no hole was found on the reference model near datum hole {name} (the compared model must already overlap the base "
+    "model within about the hole radius: run best fit first, or check that the same hole exists on both models)"
+)
 # 基準穴は 2 本まで（H1・H2）。
 MAX_HOLES = len(HOLE_DATUMS)
 METHODS = ("none", "bestfit", "faces", "datum")
+
+
+# 進み具合を知らせる関数（0〜1）。止めたいときは AlignCancelled を投げる。
+Progress = Callable[[float], None]
+
+_POOL: ThreadPoolExecutor | None = None
+_POOL_LOCK = threading.Lock()
+
+
+def _workers() -> int:
+    return max(2, min(16, os.cpu_count() or 2))
+
+
+def _pool() -> ThreadPoolExecutor:
+    """最近点・初めの位置の候補を並べて求めるスレッド（プロセスで 1 つを共有）。"""
+    global _POOL
+    with _POOL_LOCK:
+        if _POOL is None:
+            _POOL = ThreadPoolExecutor(max_workers=_workers(), thread_name_prefix="cad-align")
+        return _POOL
+
+
+def _wait_all(futures: list, progress: Progress | None, lo: float = 0.0, hi: float = 1.0) -> list:
+    """futures の結果を順に待つ（1 つ終わるごとに progress を lo〜hi で呼ぶ）。途中で止めたら残りを取り消す。"""
+    out = []
+    try:
+        for done, f in enumerate(futures, 1):
+            out.append(f.result())
+            if progress is not None:
+                progress(lo + (hi - lo) * done / len(futures))
+    except BaseException:
+        for f in futures:
+            f.cancel()
+        raise
+    return out
+
+
+class AlignCancelled(Exception):
+    """位置合わせを途中で止めた（ビューアの「キャンセル」）。"""
 
 
 class AlignError(ValueError):
@@ -152,6 +202,9 @@ class SurfaceIndex:
         corner = inv[tris[keep]]
         vn = vertex_normals(upos.astype(np.float64), corner)
         self.corner_normals = vn[corner]  # (t,3,3)
+        # 境界（開いた縁）の点は基準穴を探すときにだけ要るので、初めて使うときに作る（boundary_near）。
+        self._weld = (upos, corner)
+        self._boundary: tuple[np.ndarray, Any] | None = None
         lo, hi = pos.min(axis=0), pos.max(axis=0)
         self.diag = float(np.linalg.norm(hi - lo)) or 1.0
         self.bbox = (lo, hi)
@@ -207,15 +260,44 @@ class SurfaceIndex:
         self._closest(points, out)
         return out
 
-    def _closest(self, points: np.ndarray, tri_out: np.ndarray | None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    def _closest(
+        self, points: np.ndarray, tri_out: np.ndarray | None, progress: Progress | None = None
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         pts = np.asarray(points, dtype=np.float64).reshape(-1, 3)
         dist = np.empty(len(pts))
         near = np.empty((len(pts), 3))
         normal = np.empty((len(pts), 3))
+        # 共有のスレッドの中から呼ばれたとき（初めの位置の候補を並べて詰めている等）は分けない（空きを待ち合って止まらないよう）。
+        if len(pts) < 2 * PARALLEL_CHUNK or threading.current_thread().name.startswith("cad-align"):
+            self._closest_range(pts, 0, len(pts), dist, near, normal, tri_out, -1)
+            if progress is not None:
+                progress(1.0)
+            return dist, near, normal
+        # 区切りごとにスレッドで求める（区切りの中の KD 木の問い合わせは 1 スレッド。全体でコアの数だけ並ぶ）。
+        step = min(max(PARALLEL_CHUNK, -(-len(pts) // (_workers() * 4))), QUERY_CHUNK)
+        futures = [
+            _pool().submit(self._closest_range, pts, s, min(len(pts), s + step), dist, near, normal, tri_out, 1)
+            for s in range(0, len(pts), step)
+        ]
+        _wait_all(futures, progress)
+        return dist, near, normal
+
+    def _closest_range(
+        self,
+        pts: np.ndarray,
+        start: int,
+        end: int,
+        dist: np.ndarray,
+        near: np.ndarray,
+        normal: np.ndarray,
+        tri_out: np.ndarray | None,
+        workers: int,
+    ) -> None:
+        """pts[start:end] の最近点を dist・near・normal（・tri_out）の同じ位置に書く。"""
         k = min(NEIGHBOURS, len(self.samples))
-        for s in range(0, len(pts), QUERY_CHUNK):
-            q = pts[s : s + QUERY_CHUNK]
-            _, idx = self.tree.query(q, k=k, workers=-1)
+        for s in range(start, end, QUERY_CHUNK):
+            q = pts[s : min(end, s + QUERY_CHUNK)]
+            _, idx = self.tree.query(q, k=k, workers=workers)
             idx = idx.reshape(len(q), k)
             cand = self.owner[idx]  # (m,k)
             flat = cand.ravel()
@@ -253,7 +335,46 @@ class SurfaceIndex:
             normal[s : s + len(q)] = n
             if tri_out is not None:
                 tri_out[s : s + len(q)] = self.triangle_ids[tri]
-        return dist, near, normal
+
+    def boundary_near(self, center: np.ndarray, radius: float) -> np.ndarray:
+        """center から radius 以内の、表面の境界（1 つの三角形にしか属さない辺＝開いた縁）の上の点 (k,3)。
+
+        板金のサーフェース・スキャンの STL では、穴に壁が無く開口（境界）だけがあるため、基準穴はこの点からも探す。
+        """
+        if self._boundary is None:
+            self._boundary = self._boundary_points()
+        pts, tree = self._boundary
+        if tree is None:
+            return np.zeros((0, 3))
+        ids = np.asarray(tree.query_ball_point(center, r=radius), dtype=np.int64)
+        return pts[ids]
+
+    def _boundary_points(self) -> tuple[np.ndarray, Any]:
+        from scipy.spatial import cKDTree
+
+        upos, corner = self._weld
+        e = np.concatenate([corner[:, [0, 1]], corner[:, [1, 2]], corner[:, [2, 0]]])
+        e.sort(axis=1)
+        e = e[e[:, 0] != e[:, 1]]
+        m = np.int64(len(upos) + 1)
+        keys, counts = np.unique(e[:, 0] * m + e[:, 1], return_counts=True)
+        edge = keys[counts == 1]
+        if not len(edge):
+            return np.zeros((0, 3)), None
+        p0 = upos[edge // m].astype(np.float64)
+        p1 = upos[edge % m].astype(np.float64)
+        length = np.linalg.norm(p1 - p0, axis=1)
+        spacing = self.diag * SAMPLE_SPACING_RATIO
+        for _ in range(8):
+            k = np.clip(np.ceil(length / spacing), 1, 64).astype(np.int64)
+            if int((k + 1).sum()) <= MAX_SAMPLES:
+                break
+            spacing *= 1.6
+        seg = np.repeat(np.arange(len(k)), k + 1)
+        start = np.concatenate([[0], np.cumsum(k + 1)[:-1]])
+        t = (np.arange(len(seg)) - start[seg]) / k[seg]
+        pts = p0[seg] + t[:, None] * (p1[seg] - p0[seg])
+        return pts, cKDTree(pts)
 
     def sample_points(self, n: int, rng: np.random.Generator) -> np.ndarray:
         """表面から面積に比例してランダムに取った点（主軸を求めるため）。"""
@@ -459,13 +580,19 @@ def icp(
     groups: list[tuple[np.ndarray, int]],
     T0: np.ndarray,
     iterations: int = ICP_ITERATIONS,
+    progress: Progress | None = None,
 ) -> tuple[np.ndarray, dict[str, Any]]:
-    """groups（段ごとの (対象の点 (n,3)、決める自由度)）を基準の表面へ合わせる変換と、合いの指標。"""
+    """groups（段ごとの (対象の点 (n,3)、決める自由度)）を基準の表面へ合わせる変換と、合いの指標。
+
+    progress は繰り返しのたびに（回数 / iterations）で呼ぶ（収まれば途中で 1 になる）。
+    """
     T = T0.copy()
     scale = index.diag / 2
     floor = index.diag * 1e-4
     it = 0
     for it in range(1, iterations + 1):
+        if progress is not None:
+            progress((it - 1) / iterations)
         rows = []
         all_q = [apply(T, pts) for pts, _ in groups]
         center = np.concatenate(all_q).mean(axis=0)
@@ -487,6 +614,8 @@ def icp(
     pts = np.concatenate([apply(T, p) for p, _ in groups])
     d, _near, _n = index.closest(pts)
     inl = _trim(d, floor) > 0
+    if progress is not None:
+        progress(1.0)
     return T, {
         "iterations": it,
         "rms": rnd(float(np.sqrt(np.mean(d[inl] ** 2))) if inl.any() else float("nan"), 6),
@@ -548,27 +677,34 @@ def _plane_basis(a: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return u, np.cross(a, u)
 
 
+def _hole_points(index: SurfaceIndex, center: np.ndarray, axis: np.ndarray, radius: float) -> np.ndarray:
+    """center から radius 以内の、穴の輪郭の手がかりになる点: 軸に平行な壁（法線が軸にほぼ直交する表面）の見本の点と、
+    表面の開いた縁の点（板金のサーフェース・スキャンの STL の、壁の無い穴の開口）。"""
+    ids = np.asarray(index.tree.query_ball_point(center, r=radius), dtype=np.int64)
+    wall = index.samples[ids][np.abs(index.normals[index.owner[ids]] @ axis) < 0.5] if len(ids) else np.zeros((0, 3))
+    return np.concatenate([wall, index.boundary_near(center, radius)])
+
+
 def fit_reference_hole(index: SurfaceIndex, center: np.ndarray, axis: np.ndarray, radius: float) -> tuple[np.ndarray, float] | None:
     """基準モデルの、center（基準の座標に移した対象の穴の中心）の近くにある穴の中心（center を通り軸に直交する平面の上）と半径。
 
-    軸に平行な向きの壁（法線が軸にほぼ直交する表面）の見本の点を、軸に直交する平面へ写して円を当てはめる（Kåsa 法）。
+    軸に平行な向きの壁（法線が軸にほぼ直交する表面）の見本の点と、表面の開いた縁（壁の無い開口）の点を、
+    軸に直交する平面へ写して円を当てはめる（Kåsa 法）。
     穴の周りの点が半周に満たない・点が足りないときは None。
     """
     a = axis / np.linalg.norm(axis)
     u, v = _plane_basis(a)
     c = center.astype(np.float64)
     r_guess = max(radius, index.diag * 1e-4)
-    for _pass in range(2):
-        ids = np.asarray(index.tree.query_ball_point(c, r=2.5 * r_guess), dtype=np.int64)
-        if len(ids) < 12:
+    for _pass in range(3):
+        pts = _hole_points(index, c, a, 2.5 * r_guess)
+        if len(pts) < 12:
             return None
-        pts = index.samples[ids]
-        n = index.normals[index.owner[ids]]
         rel = pts - c
         axial = rel @ a
         x, y = rel @ u, rel @ v
         rd = np.hypot(x, y)
-        keep = (np.abs(n @ a) < 0.5) & (np.abs(axial) <= 2.5 * r_guess)
+        keep = np.abs(axial) <= 2.5 * r_guess
         keep &= (rd > 0.3 * r_guess) & (rd < 2.0 * r_guess) if _pass == 0 else (np.abs(rd - r_guess) < 0.3 * r_guess)
         if keep.sum() < 12:
             return None
@@ -613,14 +749,13 @@ def fit_reference_profile(
     h = inr * 1e-4
     c = center.astype(np.float64)
     for _pass in range(2):
-        ids = np.asarray(index.tree.query_ball_point(c, r=2.5 * reach), dtype=np.int64)
-        if len(ids) < 12:
+        pts = _hole_points(index, c, a, 2.5 * reach)
+        if len(pts) < 12:
             return None
-        rel = index.samples[ids] - c
-        n = index.normals[index.owner[ids]]
+        rel = pts - c
         xy = np.stack([rel @ x, rel @ y], axis=1)
         d = profile_sdf(profile, xy)
-        keep = (np.abs(n @ a) < 0.5) & (np.abs(rel @ a) <= 2.5 * reach)
+        keep = np.abs(rel @ a) <= 2.5 * reach
         keep &= ((d > -0.7 * inr) & (d < inr)) if _pass == 0 else (np.abs(d) < 0.3 * inr)
         if keep.sum() < 12:
             return None
@@ -652,7 +787,7 @@ def _profile_rows(datum: HoleDatum, T: np.ndarray, center: np.ndarray, scale: fl
     q, a, x, y = datum.frame(T)
     c0 = fit_reference_profile(index, q, a, x, datum.profile)
     if c0 is None:
-        raise AlignError(f"no hole was found on the reference model near datum hole {datum.name}")
+        raise AlignError(_NO_HOLE.format(name=datum.name))
     p = c0 - q
     xy = np.array([[p @ x, p @ y]])
     inr = profile_inradius(datum.profile)
@@ -689,7 +824,7 @@ def _datum_rows(
     a = T[:3, :3] @ datum.axis
     fit = fit_reference_hole(index, q, a, datum.diameter / 2)
     if fit is None:
-        raise AlignError(f"no hole was found on the reference model near datum hole {datum.name}")
+        raise AlignError(_NO_HOLE.format(name=datum.name))
     c0, _r = fit
     a = a / np.linalg.norm(a)
     e = (q - c0) - ((q - c0) @ a) * a
@@ -715,6 +850,7 @@ def datum_icp(
     stages: list[tuple[list[tuple[PadDatum | HoleDatum, float]], int]],
     T0: np.ndarray,
     iterations: int = ICP_ITERATIONS,
+    progress: Progress | None = None,
 ) -> tuple[np.ndarray, int]:
     """段ごとの（(データム, 重み) の並び, 決める自由度）でデータムに合わせる変換と、繰り返した回数。
 
@@ -726,6 +862,8 @@ def datum_icp(
     anchors = [d.points if isinstance(d, PadDatum) else d.center[None] for st, _cap in stages for d, _w in st]
     it = 0
     for it in range(1, iterations + 1):
+        if progress is not None:
+            progress((it - 1) / iterations)
         center = np.concatenate([apply(T, p) for p in anchors]).mean(axis=0)
         rows = []
         for members, cap in stages:
@@ -899,12 +1037,20 @@ def align(
     pad_radius: float = 0.0,
     d_weight: float = DATUM_D_WEIGHT,
     seed: int = 0,
+    progress: Progress | None = None,
 ) -> tuple[np.ndarray, dict[str, Any]]:
     """位置合わせの変換（対象 → 基準）と、その記録（方法・合いの指標・使った面・データム）。
 
     datums は {"A": {"type": "point", "point": [x, y, z]}, ..., "H1": {"type": "hole", "center", "axis", "diameter", "pin"}, ...}
     （対象の座標。A〜D は点、H1・H2 は基準穴。D・穴は任意）。
+    progress は進み具合（0〜1）で呼ぶ。AlignCancelled を投げれば止まる（そのまま呼んだ側へ伝わる）。
     """
+
+    def part(lo: float, hi: float) -> Progress | None:
+        if progress is None:
+            return None
+        return lambda f: progress(lo + (hi - lo) * f)
+
     rng = np.random.default_rng(seed)
     T0 = np.eye(4) if start is None else start
     if method == "none":
@@ -915,29 +1061,36 @@ def align(
             raise AlignError("the model has no triangles to align")
         small = src[rng.choice(len(src), size=min(COARSE_POINTS, len(src)), replace=False)]
         best_T, best_score = T0, math.inf
-        for cand in [T0, *coarse_candidates(src, index, rng)]:
+
+        def coarse(cand: np.ndarray) -> tuple[np.ndarray, float] | None:
             try:
-                T, info = icp(index, [(small, 6)], cand, iterations=COARSE_ITERATIONS)
+                T, _info = icp(index, [(small, 6)], cand, iterations=COARSE_ITERATIONS)
             except AlignError:
-                continue
+                return None
             d, _n, _m = index.closest(apply(T, small))
-            score = float(np.median(np.abs(d)))
-            if score < best_score:
-                best_T, best_score = T, score
-        T, info = icp(index, [(src, 6)], best_T)
+            return T, float(np.median(np.abs(d)))
+
+        # 初めの位置の候補（今の位置と、重心・主軸を合わせた 4 通り）はスレッドで並べて詰める。
+        cands = [T0, *coarse_candidates(src, index, rng)]
+        for got in _wait_all([_pool().submit(coarse, c) for c in cands], progress, 0.0, 0.4):
+            if got is not None and got[1] < best_score:
+                best_T, best_score = got
+        T, info = icp(index, [(src, 6)], best_T, progress=part(0.4, 1.0))
         return T, {"method": "bestfit", **info}
     if method == "faces":
         tris = target.triangles_of_faces(faces)
         src = target.sample(ICP_POINTS, rng, tris)
         if len(src) < 6:
             raise AlignError("select faces of the model to align with (best fit on the selected faces)")
-        T, info = icp(index, [(src, 6)], T0)
+        T, info = icp(index, [(src, 6)], T0, progress=progress)
         return T, {"method": "faces", "faces": sorted({int(f) for f in faces})[:200], "face_count": len(set(faces)), **info}
     if method == "datum":
         if datum_mode not in DATUM_MODES:
             raise AlignError(f"unknown datum mode {datum_mode!r}")
         dof = {**DATUM_DOF, **(datum_dof or {})}
         parsed = {n: _parse_datum(n, (datums or {}).get(n), target, index, pad_radius, rng) for n in DATUM_NAMES}
+        if progress is not None:
+            progress(0.1)
         given = {n: d for n, d in parsed.items() if d is not None}
         if not given:
             raise AlignError("pick the datums (A, and B / C / D or the datum holes H1 / H2 if needed) before aligning by datums")
@@ -962,7 +1115,7 @@ def align(
                 else:
                     stages.append(([(given["D"], 1.0)], 6))
                 used["D"] = {"weight": w}
-        T, it = datum_icp(index, stages, T0)
+        T, it = datum_icp(index, stages, T0, progress=part(0.1, 1.0))
         for n in used:
             used[n].update(_datum_report(given[n], T, index))
         pts = np.concatenate([apply(T, d.points) for d in given.values() if isinstance(d, PadDatum)] or [np.zeros((0, 3))])
@@ -980,13 +1133,47 @@ def align(
 # ---------------------------------------------------------------------------
 
 
-def deviations(target: TargetMesh, index: SurfaceIndex, T: np.ndarray) -> np.ndarray:
+def deviations(target: TargetMesh, index: SurfaceIndex, T: np.ndarray, progress: Progress | None = None) -> np.ndarray:
     """対象の各頂点（ビューア用データの並び）の、基準の表面までの符号付き距離（float32）。"""
     from .analysis import weld
 
     upos, inv = weld(target.positions.astype(np.float32))
-    d, _near, _n = index.closest(apply(T, upos.astype(np.float64)))
+    d, _near, _n = index._closest(apply(T, upos.astype(np.float64)), None, progress)
     return d[inv].astype(np.float32)
+
+
+def surface_field_at(
+    index: SurfaceIndex, positions: np.ndarray, triangles: np.ndarray, field: np.ndarray, points: np.ndarray
+) -> np.ndarray:
+    """points (q,3) の最近点での、基準の頂点ごとの値 field (n, m) を、最近点が載る三角形の中で重心座標で補った値 (q, m)。
+
+    index は positions・triangles（基準の頂点・三角形）から作ったもの。曲率の「① との差」で、比較モデルの頂点に
+    対応する ① の表面の曲率を求めるのに使う。
+    """
+    pts = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+    pos = np.asarray(positions, dtype=np.float64).reshape(-1, 3)
+    vals = np.asarray(field, dtype=np.float64).reshape(len(pos), -1)
+    if not len(pts):
+        return np.zeros((0, vals.shape[1]))
+    tri = np.empty(len(pts), dtype=np.int64)
+    _d, near, _n = index._closest(pts, tri)
+    corner = np.asarray(triangles, dtype=np.int64).reshape(-1, 3)[tri]
+    a, b, c = pos[corner[:, 0]], pos[corner[:, 1]], pos[corner[:, 2]]
+    v0, v1, v2 = b - a, c - a, near - a
+    d00 = np.einsum("ij,ij->i", v0, v0)
+    d01 = np.einsum("ij,ij->i", v0, v1)
+    d11 = np.einsum("ij,ij->i", v1, v1)
+    d20 = np.einsum("ij,ij->i", v2, v0)
+    d21 = np.einsum("ij,ij->i", v2, v1)
+    den = d00 * d11 - d01 * d01
+    ok = den != 0
+    safe = np.where(ok, den, 1.0)
+    wv = np.clip(np.where(ok, (d11 * d20 - d01 * d21) / safe, 1 / 3), 0, 1)
+    ww = np.clip(np.where(ok, (d00 * d21 - d01 * d20) / safe, 1 / 3), 0, 1)
+    wu = np.clip(1 - wv - ww, 0, 1)
+    total = wu + wv + ww
+    total[total == 0] = 1
+    return (wu[:, None] * vals[corner[:, 0]] + wv[:, None] * vals[corner[:, 1]] + ww[:, None] * vals[corner[:, 2]]) / total[:, None]
 
 
 def deviation_stats(values: np.ndarray, weights: np.ndarray | None = None, tolerance: float | None = None) -> dict[str, Any]:

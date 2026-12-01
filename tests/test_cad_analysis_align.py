@@ -288,6 +288,74 @@ def test_datum_hole_pin_with_clearance_stops_at_the_pin() -> None:
     assert info["datums"]["H1"]["offset"] == pytest.approx(0.3, abs=0.02)
 
 
+def _sheet_with_openings(holes: list[tuple[float, float]], r: float = 5.0) -> tuple[np.ndarray, np.ndarray]:
+    """z=0 の厚さの無い板（100×100。板金のサーフェース・スキャンの STL 等）に、壁の無い丸い開口だけがある形。"""
+    from scipy.spatial import Delaunay
+
+    g = np.linspace(0, 100, 41)
+    xx, yy = np.meshgrid(g, g)
+    pts = np.stack([xx.ravel(), yy.ravel()], axis=1)
+    for cx, cy in holes:
+        pts = pts[np.hypot(pts[:, 0] - cx, pts[:, 1] - cy) > r * 1.2]
+    for cx, cy in holes:
+        a = np.linspace(0, 2 * np.pi, 48, endpoint=False)
+        pts = np.concatenate([pts, np.stack([cx + r * np.cos(a), cy + r * np.sin(a)], axis=1)])
+    tris = Delaunay(pts).simplices
+    cen = pts[tris].mean(axis=1)
+    for cx, cy in holes:
+        tris = tris[np.hypot(cen[:, 0] - cx, cen[:, 1] - cy) > r * 0.999]
+        cen = pts[tris].mean(axis=1)
+    pos = np.concatenate([pts, np.zeros((len(pts), 1))], axis=1)
+    return pos, tris.astype(np.int64)
+
+
+def test_datum_holes_are_found_by_the_opening_when_the_hole_has_no_wall() -> None:
+    # ② がサーフェース・スキャンで穴の壁が無いと、壁の点から穴を探すだけでは「基準モデルに穴が無い」になっていた。
+    pos, tris = _sheet_with_openings([(30, 40), (80, 40)])
+    index = A.SurfaceIndex(pos, tris)
+    got = A.fit_reference_hole(index, np.array([31.0, 39.2, 0]), np.array([0, 0, 1.0]), 5.0)
+    assert got is not None
+    c, r = got
+    assert np.allclose(c, [30, 40, 0], atol=0.05) and r == pytest.approx(5.0, abs=0.1)
+    assert A.fit_reference_hole(index, np.array([60.0, 75, 0]), np.array([0, 0, 1.0]), 5.0) is None
+    T_true = np.eye(4)
+    T_true[:3, :3] = A.rotation(np.radians([0, 0, 1.0]))
+    T_true[:3, 3] = [1.0, -0.6, 0.2]
+    target = A.TargetMesh(_moved(T_true, pos), tris, [[0, len(tris)]])
+    datums = {"A": _pt(T_true, [55, 80, 0]), "H1": _hole(T_true, (30, 40), 10.0, 10.0), "H2": _hole(T_true, (80, 40), 10.0, 10.0)}
+    T, info = A.align(target, index, "datum", start=np.eye(4), datums=datums, pad_radius=15)
+    assert info["datums"]["H1"]["offset"] < 1e-2
+    assert np.allclose(T, T_true, atol=1e-2)
+
+
+def test_surface_field_at_interpolates_inside_the_nearest_triangle() -> None:
+    pos, tris = _sheet_with_openings([])
+    index = A.SurfaceIndex(pos, tris)
+    field = np.stack([pos[:, 0] * 2 + 1, pos[:, 1] - pos[:, 0]], axis=1)  # 平面の上の 1 次の値は三角形の中で正確に補える
+    pts = np.array([[12.3, 45.6, 0.7], [77.7, 3.2, -0.4]])
+    got = A.surface_field_at(index, pos, tris, field, pts)
+    assert np.allclose(got, [[12.3 * 2 + 1, 45.6 - 12.3], [77.7 * 2 + 1, 3.2 - 77.7]], atol=1e-9)
+
+
+def test_closest_in_threads_matches_the_single_thread_result(monkeypatch) -> None:
+    pos, tris = _icosphere(10.0, 4)
+    index = A.SurfaceIndex(pos, tris)
+    pts = np.random.default_rng(1).normal(size=(5000, 3)) * 12
+    monkeypatch.setattr(A, "PARALLEL_CHUNK", 10**9)
+    d1, n1, _ = index.closest(pts)
+    monkeypatch.setattr(A, "PARALLEL_CHUNK", 300)
+    seen: list[float] = []
+    d2, n2, _ = index._closest(pts, None, seen.append)
+    assert np.allclose(d1, d2) and np.allclose(n1, n2)
+    assert seen and seen[-1] == 1.0 and seen == sorted(seen)
+    # 進み具合の関数が AlignCancelled を投げれば止まる。
+    def stop(_f: float) -> None:
+        raise A.AlignCancelled()
+
+    with pytest.raises(A.AlignCancelled):
+        index._closest(pts, None, stop)
+
+
 def test_datum_d_by_priority_or_average() -> None:
     pos, tris, ranges, _normals = _box(100, 60, 20)
     index = A.SurfaceIndex(pos, tris)

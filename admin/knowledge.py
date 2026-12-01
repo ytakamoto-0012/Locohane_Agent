@@ -49,58 +49,8 @@ from .ingest_worker import IngestWorkerClient, WorkerError
 from admin.i18n import t as _t
 
 
-# コレクション一覧（ファイル数・チャンク数の集計つき）のキャッシュ。キー: カタログのフォルダ → (カタログの指紋, 一覧)。
-# 集計は files 表の全行を読むため、文書が多いと1回で数百ミリ秒〜数秒かかる。ナレッジ画面を1回開くだけでも、自分の一覧・
-# 参照ごとの参照元の一覧・参照元の候補（全インスタンス）の一覧で同じ集計を何度も繰り返し、取り込み中は 20 秒ごとに
-# やり直していたため、コレクションが 10 個程度でも画面が重かった（2026-11-19 ユーザー報告）。
-# catalog.sqlite と -wal の更新日時・サイズが変わっていなければ前回の結果を使う（書き込みがあれば必ず変わる）。
-_COLLECTIONS_CACHE: dict[str, tuple[tuple, list]] = {}
-_COLLECTIONS_CACHE_LOCK = threading.Lock()
-
-
-# 更新されたばかり（この時間以内）のカタログの一覧は覚えない。同じ時刻の刻みの中で2回書かれ、サイズも
-# 変わらないと指紋が同じになり、古い一覧を返してしまうため（Windows で再現。src/memory.py の _RACY_NS と同じ考え方）。
-_RACY_NS = 3_000_000_000
-
-
-def _catalog_is_racy(stamp: tuple) -> bool:
-    now = time.time_ns()
-    return any(part is not None and now - part[0] < _RACY_NS for part in stamp)
-
-
-def _catalog_stamp(directory: Path) -> tuple:
-    parts = []
-    for suffix in ("", "-wal"):
-        try:
-            st = (directory / (vcat.CATALOG_FILENAME + suffix)).stat()
-            parts.append((st.st_mtime_ns, st.st_size))
-        except OSError:
-            parts.append(None)
-    return tuple(parts)
-
-
-def list_collections_cached(directory: Path) -> list:
-    """directory のカタログのコレクション一覧（カタログが無ければ空）。カタログが変わっていなければ前回の結果を返す。
-
-    読んでいる間にカタログが書き換わった（読む前と後で指紋が違う）ときは覚えない（古い集計を使い続けないため）。
-    """
-    if not vcat.catalog_exists(directory):
-        return []
-    key = str(directory.resolve())
-    before = _catalog_stamp(directory)
-    with _COLLECTIONS_CACHE_LOCK:
-        hit = _COLLECTIONS_CACHE.get(key)
-    racy = _catalog_is_racy(before)
-    if hit is not None and hit[0] == before and not racy:
-        return list(hit[1])
-    with vcat.open_catalog(directory) as catalog:
-        collections = catalog.list_collections()
-    with _COLLECTIONS_CACHE_LOCK:
-        if _catalog_stamp(directory) == before and not racy:
-            _COLLECTIONS_CACHE[key] = (before, collections)
-        else:
-            _COLLECTIONS_CACHE.pop(key, None)
-    return list(collections)
+# コレクション一覧（集計つき）のキャッシュはチャット・検索と共有する（src/vector_db/catalog.py の list_collections_cached）。
+list_collections_cached = vcat.list_collections_cached
 
 CONFIG_INI_PATH = Path(__file__).resolve().parent.parent / "config.ini"
 SCHEDULER_ACTOR = "scheduler"

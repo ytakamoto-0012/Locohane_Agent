@@ -16,7 +16,7 @@ import threading
 from dotenv import dotenv_values
 
 from ..config import DEFAULT_CONFIG_PATH, Config, load_config
-from .catalog import Collection, Reference, catalog_exists, open_catalog
+from .catalog import Collection, Reference, catalog_exists, list_collections_cached, open_catalog
 
 # instance.json の kind（admin/instances.py の KIND_SKILL_LAB と同じ値）。スキル研究室はナレッジを持たない。
 _KIND_SKILL_LAB = "skill_lab"
@@ -97,10 +97,11 @@ def resolve(cfg: Config, reference: Reference) -> ResolvedReference:
         return ResolvedReference(reference, reason=f"cannot read the settings of instance {reference.source_instance}: {e}")
     if not source_cfg.vector_db_enabled:
         return ResolvedReference(reference, reason=f"[vector_db] enabled is false in instance {reference.source_instance}")
-    collection = None
-    if catalog_exists(source_cfg.vector_db_dir):
-        with open_catalog(source_cfg.vector_db_dir) as catalog:
-            collection = next((c for c in catalog.list_collections() if c.name == reference.source_collection), None)
+    # 参照元の一覧（集計つき）はカタログが変わるまで使い回す。参照ごとに files 表の全行を集計し直すと、
+    # 大きなコレクションを 10 個参照するだけでチャットの読み込みが参照元の 10 倍ほど遅くなった。
+    collection = next(
+        (c for c in list_collections_cached(source_cfg.vector_db_dir) if c.name == reference.source_collection), None
+    )
     if collection is None:
         return ResolvedReference(
             reference, reason=f"collection {reference.source_collection} does not exist in instance {reference.source_instance}"

@@ -591,6 +591,14 @@ function exportFormatsOf(d: { source?: { format?: string }; mesh?: { indices?: C
 }
 
 /** 3 点ゲージ・砥石のしきい値（±。この内側を緑で描く）の既定値（モデルの単位。外板の面ひずみはおよそ 0.01〜0.05mm で見える）。 */
+// 位置合わせの計算中に進み具合を問い合わせる間隔（ミリ秒。app.py の cad_viewer_align_status）。
+const ALIGN_POLL_MS = 400;
+
+/** 位置合わせの進み具合の問い合わせ（cancel: true なら計算を止める）。 */
+function alignStatusAction(payload: { save_id: string; cancel?: boolean }): IAction {
+  return { id: '', name: 'cad_viewer_align_status', payload, label: '', tooltip: '', forId: '', onClick: () => {} };
+}
+
 const PANEL_THRESHOLD_DEFAULT = 0.01;
 
 /** 単位行列（位置合わせの変換の無い比較モデル）。 */
@@ -865,18 +873,36 @@ function CadViewerPanel({
     if (!data.analysis?.k1 || !data.analysis.k2) return null;
     return { k1: decodeFloat32(data.analysis.k1), k2: decodeFloat32(data.analysis.k2) };
   }, [data]);
-  const curvValues = useMemo(
-    () => (curvature && analysisMode === 'curvature' ? curvatureValues(curvature.k1, curvature.k2, curvatureKind) : null),
-    [curvature, curvatureKind, analysisMode]
-  );
   // 比較モデル ②③④ の曲率（① と同じ読み込みで求めた主曲率から。曲率の表示中だけ）。
   const compareCurvature = useMemo(
     () => comparisons.map((c, i) => (usable[i] && c.analysis?.k1 && c.analysis.k2 ? { k1: decodeFloat32(c.analysis.k1), k2: decodeFloat32(c.analysis.k2) } : null)),
     [comparisons, usable]
   );
+  // 曲率の「① との差」: ②③④ の各頂点の曲率から、位置合わせした位置で対応する ① の表面の曲率を引いて見せる（① は灰色）。
+  // ① の曲率は backend（cad_viewer_curvature_ref）が ② ③ ④ の頂点ごとに求め、位置を合わせ直すと取り直す。
+  const canCurvDiff = canAlign && !!saveId && hasReference && !!curvature && compareCurvature.some(Boolean);
+  const [curvDiff, setCurvDiff] = useState(false);
+  const curvDiffOn = curvDiff && canCurvDiff && analysisMode === 'curvature';
+  const [baseCurvAt, setBaseCurvAt] = useState<(Float32Array | null)[]>([]);
+  const [curvDiffState, setCurvDiffState] = useState<{ kind: 'idle' } | { kind: 'busy' } | { kind: 'error'; message: string }>({ kind: 'idle' });
+  const curvValues = useMemo(
+    () => (curvature && analysisMode === 'curvature' && !curvDiffOn ? curvatureValues(curvature.k1, curvature.k2, curvatureKind) : null),
+    [curvature, curvatureKind, analysisMode, curvDiffOn]
+  );
   const compareCurvValues = useMemo(
-    () => compareCurvature.map((c) => (c && analysisMode === 'curvature' ? curvatureValues(c.k1, c.k2, curvatureKind) : null)),
-    [compareCurvature, curvatureKind, analysisMode]
+    () =>
+      compareCurvature.map((c, i) => {
+        if (!c || analysisMode !== 'curvature') return null;
+        const own = curvatureValues(c.k1, c.k2, curvatureKind);
+        if (!curvDiffOn) return own;
+        const ref = baseCurvAt[i];
+        if (!ref || ref.length !== own.length * 2) return null;
+        const base = curvatureValues(ref.subarray(0, own.length), ref.subarray(own.length), curvatureKind);
+        const out = new Float32Array(own.length);
+        for (let v = 0; v < own.length; v++) out[v] = own[v] - base[v];
+        return out;
+      }),
+    [compareCurvature, curvatureKind, analysisMode, curvDiffOn, baseCurvAt]
   );
   // 範囲を自動にしているときは、値の分布から決める（曲率は平均・ガウス・k1・k2 を 0 中心、偏差も 0 中心）。
   // 曲率は ① と ②③④ の値をまとめて見る（色の意味をそろえるため、範囲は共通）。
@@ -894,9 +920,11 @@ function CadViewerPanel({
   const effCurvRange = useMemo<RangeState>(() => {
     if (curvRange && !curvRange.auto) return curvRange;
     if (!allCurv) return { min: -1, max: 1, auto: true };
-    const [min, max] = autoRange(allCurv, curvatureKind !== 'absmax');
-    return { min: curvatureKind === 'absmax' ? 0 : min, max, auto: true };
-  }, [curvRange, allCurv, curvatureKind]);
+    // 差は 0 を挟んで正負に出る（曲率の大きさの差も）。
+    const signed = curvDiffOn || curvatureKind !== 'absmax';
+    const [min, max] = autoRange(allCurv, signed);
+    return { min: signed ? min : 0, max, auto: true };
+  }, [curvRange, allCurv, curvatureKind, curvDiffOn]);
   // 偏差の範囲を自動で決めるときは、すべての比較モデルの値をまとめて見る（色の意味をそろえるため、範囲は共通）。
   const allDeviation = useMemo(() => {
     const list = deviationValues.filter((v): v is Float32Array => !!v);
@@ -934,6 +962,10 @@ function CadViewerPanel({
     () => [...new Set(baseSelection.filter((s) => s.kind === 'face').map((s) => s.id))].sort((a, b) => a - b),
     [baseSelection]
   );
+  // 「選択した面のみ」で一度求めた面（その後で選択を外しても、チェックを外すか 3 点ゲージ・砥石を切り替える・閉じるまで覚えておく）。
+  // 面を選んでいればその面で求め、選んでいなければ覚えた面で求める。
+  const [panelRegion, setPanelRegion] = useState<number[] | null>(null);
+  const panelRegionFaces = useMemo(() => (panelFaces.length ? panelFaces : (panelRegion ?? [])), [panelFaces, panelRegion]);
   // 今出している値を求めたときの要求（今の要求と違えば「適用」を促す）。
   const [panelShownKey, setPanelShownKey] = useState('');
   const panelAbort = useRef<AbortController | null>(null);
@@ -966,7 +998,7 @@ function CadViewerPanel({
   const panelRequest = useMemo(() => {
     if (!panel || !panelMeshes) return null;
     if (panel.direction === 'line' && !panel.lineDirection) return { error: t('cad.panel.needLine') };
-    const region = panelSelectedOnly ? panelFaces : null;
+    const region = panelSelectedOnly ? panelRegionFaces : null;
     if (region && !region.length) return { error: t('cad.panel.needFaces') };
     const diff = panel.reference === 'deviation';
     const models = panelMeshes.flatMap((m, k) => (m && (!diff || (k > 0 && deviationValues[k - 1])) ? [k] : []));
@@ -983,11 +1015,12 @@ function CadViewerPanel({
     return { jobs, keys, settings: panel, region, key: keys.join('#') };
     // compareTransforms は位置を合わせ直すと deviationValues と一緒に変わる。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [panel, panelMeshes, panelSelectedOnly, panelFaces, deviationValues, t]);
+  }, [panel, panelMeshes, panelSelectedOnly, panelRegionFaces, deviationValues, t]);
   const panelRequestRef = useRef(panelRequest);
   panelRequestRef.current = panelRequest;
   /** 求めた（キャッシュから読んだ）値を出す。 */
-  const showPanel = useCallback((req: { jobs: PanelJobSpec[]; key: string }, results: PanelResult[], seconds: number | null) => {
+  const showPanel = useCallback((req: { jobs: PanelJobSpec[]; key: string; region: number[] | null }, results: PanelResult[], seconds: number | null) => {
+    if (req.region?.length) setPanelRegion(req.region);
     const vals: (Float32Array | null)[] = [null, null, null, null];
     req.jobs.forEach((j, i) => (vals[j.model] = results[i].values));
     setPanelValues(vals);
@@ -1005,7 +1038,12 @@ function CadViewerPanel({
     setPanelShownKey('');
     setPanelRange(null);
     setPanelState({ kind: 'idle' });
+    setPanelRegion(null);
   }, [panelMode]);
+  // 「選択した面のみ」を外したら、覚えた面も忘れる。
+  useEffect(() => {
+    if (!panelSelectedOnly) setPanelRegion(null);
+  }, [panelSelectedOnly]);
   // 設定・位置・範囲が変わったら、その結果がキャッシュにあれば計算せずに出す（無ければ「適用」を待つ）。
   useEffect(() => {
     if (!panelRequest || 'error' in panelRequest || panelRequest.key === panelShownKey) return;
@@ -1047,6 +1085,9 @@ function CadViewerPanel({
         const out = await pool.run(meshes, todo, req.settings, req.region, {
           signal: ctrl.signal,
           onProgress: (model, f) => {
+            // 止めた後・次の「適用」に置き換えられた後に、まだ動いていたほかのモデルの進み具合が届いても、
+            // 「キャンセルしました」を「計算中」に戻さない（戻すと「適用」が押せないままになっていた）。
+            if (ctrl.signal.aborted || panelAbort.current !== ctrl) return;
             fractions.set(model, f);
             const all = [...fractions.values()];
             setPanelProgress((cur) => cur.map((x, i) => (i === model ? (f >= 1 ? null : f) : x)));
@@ -1486,6 +1527,8 @@ function CadViewerPanel({
   const colormapOn = deviationOn || surfaceDisplay.mode === 'scalar';
   // 左ドラッグで枠を描くモード（範囲の最大値が範囲選択より優先。CadScene と同じ）。カーソルと 3D 表示の上端の印で知らせる。
   const dragBoxMode: 'region' | 'window' | 'crossing' | null = colormapOn && valueRegion ? 'region' : boxMode !== 'off' ? boxMode : null;
+  // 「クリックで値を表示」の間は面などを選ばない（CadScene.setValuePicking）。カーソル・枠・下端の印でモードを知らせる。
+  const valueClickMode = colormapOn && valuePins && !dragBoxMode;
   useEffect(() => {
     // 「範囲の最大値」でも吹き出しを出す（2 つは切り替え。どちらかがオンなら値を出す）。
     sceneRef.current?.setValuePicking(colormapOn && (valuePins || valueRegion));
@@ -1507,13 +1550,15 @@ function CadViewerPanel({
         const text = t('cad.panel.value', { name: panelLabel, value: `${v > 0 ? '+' : ''}${fmtScalar(v)}` });
         return model > 0 || marked ? `${mark} ${text}` : text;
       }
-      const text = t('cad.curvature.value', {
-        value: fmtScalar(v),
-        radius: Math.abs(v) > 1e-9 && curvatureKind !== 'gauss' ? fmtNum(1 / Math.abs(v)) : '∞'
-      });
+      const text = curvDiffOn
+        ? t('cad.curvature.diffValue', { value: `${v > 0 ? '+' : ''}${fmtScalar(v)}` })
+        : t('cad.curvature.value', {
+            value: fmtScalar(v),
+            radius: Math.abs(v) > 1e-9 && curvatureKind !== 'gauss' ? fmtNum(1 / Math.abs(v)) : '∞'
+          });
       return model > 0 || marked ? `${mark} ${text}` : text;
     });
-  }, [deviationOn, curvatureKind, t, status, panelMode, panelLabel]);
+  }, [deviationOn, curvatureKind, curvDiffOn, t, status, panelMode, panelLabel]);
   useEffect(() => {
     sceneRef.current?.setSplit(split, paneModels);
   }, [split, paneModels, status]);
@@ -1595,10 +1640,14 @@ function CadViewerPanel({
     // 曲率・偏差の表示中は、マウスの下の値（曲率は曲率半径も）を先に出す。
     if (compareHover && analysisMode === 'curvature') {
       const v = compareHover.value;
-      const value = `${MODEL_MARKS[compareHover.model] ?? ''} ${t('cad.curvature.value', {
-        value: fmtScalar(v),
-        radius: Math.abs(v) > 1e-9 && curvatureKind !== 'gauss' ? fmtNum(1 / Math.abs(v)) : '∞'
-      })}`;
+      const value = `${MODEL_MARKS[compareHover.model] ?? ''} ${
+        curvDiffOn
+          ? t('cad.curvature.diffValue', { value: `${v > 0 ? '+' : ''}${fmtScalar(v)}` })
+          : t('cad.curvature.value', {
+              value: fmtScalar(v),
+              radius: Math.abs(v) > 1e-9 && curvatureKind !== 'gauss' ? fmtNum(1 / Math.abs(v)) : '∞'
+            })
+      }`;
       return item ? `${value}  ${item}` : value;
     }
     if (panelMode && (compareHover || scalarHover !== null)) {
@@ -1621,7 +1670,7 @@ function CadViewerPanel({
     }
     if (!item && colormapOn && valueRegion) return t('cad.valueLabel.regionHint');
     return item || t(boxMode === 'off' ? 'cad.hint' : 'cad.hintBox');
-  }, [hover, data, dataOf, describeItem, t, boxMode, pivotPicking, basePickingOn, lightDragOn, zebra.light, datumPickingOn, datumPicking, datumKind, measureTool, measureError, pending, holeAngle, holeSizeTol, mode, topologyVersion, scalarHover, analysisMode, curvatureKind, compareHover, deviationOn, panelMode, panelLabel, linePickingOn, linePoints, colormapOn, valueRegion]);
+  }, [hover, data, dataOf, describeItem, t, boxMode, pivotPicking, basePickingOn, lightDragOn, zebra.light, datumPickingOn, datumPicking, datumKind, measureTool, measureError, pending, holeAngle, holeSizeTol, mode, topologyVersion, scalarHover, analysisMode, curvatureKind, curvDiffOn, compareHover, deviationOn, panelMode, panelLabel, linePickingOn, linePoints, colormapOn, valueRegion]);
 
   const selectAll = () => {
     const ids = sceneRef.current?.selectableIds(mode) ?? [];
@@ -1961,8 +2010,26 @@ function CadViewerPanel({
     extra?: { models: number[]; transforms: Record<string, number[][]>; alignments: Record<string, unknown> }
   ) => {
     if (!saveId || alignState.kind === 'busy') return;
-    setAlignState({ kind: 'busy' });
+    setAlignState({ kind: 'busy', progress: null, stage: 'prepare' });
     const models = extra?.models ?? (alignTarget >= 0 ? [alignTarget] : alignModels);
+    // 計算の進み具合を問い合わせる（backend は比較モデルごとに並べて合わせ、その平均を返す）。答えが返るまで続ける。
+    let polling = true;
+    const poll = async () => {
+      while (polling) {
+        await new Promise((r) => setTimeout(r, ALIGN_POLL_MS));
+        if (!polling) return;
+        try {
+          const st = (await client.callAction(alignStatusAction({ save_id: saveId }), sessionId))?.response;
+          if (polling && st?.ok && st.running)
+            setAlignState((cur) =>
+              cur.kind === 'busy' ? { kind: 'busy', progress: typeof st.progress === 'number' ? st.progress : null, stage: String(st.stage ?? '') } : cur
+            );
+        } catch {
+          // 問い合わせに失敗しても計算は続いている（次の問い合わせで出す）。
+        }
+      }
+    };
+    void poll();
     const action: IAction = {
       id: '',
       name: 'cad_viewer_align',
@@ -1984,7 +2051,12 @@ function CadViewerPanel({
     };
     try {
       const res = await client.callAction(action, sessionId);
+      polling = false;
       const r = res?.response;
+      if (r?.cancelled) {
+        setAlignState({ kind: 'cancelled' });
+        return;
+      }
       if (!r?.ok) {
         setAlignState({ kind: 'error', message: String(r?.error ?? t('cad.align.failedUnknown')) });
         return;
@@ -2010,8 +2082,8 @@ function CadViewerPanel({
       setDeviationValues(valuesNext);
       setAlignInfos(infosNext);
       setAlignStatsList(statsNext);
-      // 一部のモデルだけ合わせられなかったときは、その理由を出す。
-      const errors = (Array.isArray(r.errors) ? r.errors : []) as { model: number; error: string }[];
+      // 一部のモデルだけ合わせられなかったときは、その理由を出す（止めたモデルは理由に出さない）。
+      const errors = ((Array.isArray(r.errors) ? r.errors : []) as { model: number; error: string; cancelled?: boolean }[]).filter((e) => !e.cancelled);
       setAlignState(
         errors.length
           ? { kind: 'error', message: errors.map((e) => `${MODEL_MARKS[e.model + 1] ?? ''} ${e.error}`).join(' / ') }
@@ -2021,7 +2093,51 @@ function CadViewerPanel({
       if (!extra) setAnalysisMode('deviation');
     } catch (err) {
       setAlignState({ kind: 'error', message: err instanceof Error ? err.message : t('cad.align.failedUnknown') });
+    } finally {
+      polling = false;
     }
+  };
+  // 曲率の「① との差」を開いたら・位置を合わせ直したら、②③④ の頂点に対応する ① の曲率を取り直す。
+  useEffect(() => {
+    if (!curvDiffOn) return;
+    const models = compareCurvature.flatMap((c, i) => (c && deviationValues[i] ? [i] : []));
+    if (!models.length) return;
+    let alive = true;
+    setCurvDiffState({ kind: 'busy' });
+    // 前の位置で求めた ① の曲率で差を描かない（取り直す間は ②③④ も灰色）。
+    setBaseCurvAt([]);
+    const action: IAction = { id: '', name: 'cad_viewer_curvature_ref', payload: { save_id: saveId, models }, label: '', tooltip: '', forId: '', onClick: () => {} };
+    void (async () => {
+      try {
+        const r = (await client.callAction(action, sessionId))?.response;
+        if (!alive) return;
+        if (!r?.ok) {
+          setCurvDiffState({ kind: 'error', message: String(r?.error ?? t('cad.align.failedUnknown')) });
+          return;
+        }
+        const results = (Array.isArray(r.results) ? r.results : []) as { model: number; values_id: string }[];
+        const fetched = await Promise.all(results.map((x) => fetchCadFloat32(BACKEND_URL, String(x.values_id))));
+        if (!alive) return;
+        const next: (Float32Array | null)[] = comparisons.map(() => null);
+        results.forEach((x, k) => {
+          if (x.model >= 0 && x.model < next.length) next[x.model] = fetched[k];
+        });
+        setBaseCurvAt(next);
+        setCurvDiffState({ kind: 'idle' });
+      } catch (err) {
+        if (alive) setCurvDiffState({ kind: 'error', message: err instanceof Error ? err.message : t('cad.align.failedUnknown') });
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+    // deviationValues は位置を合わせ直すと変わる（そのときの位置で取り直す）。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [curvDiffOn, deviationValues]);
+  // 位置合わせの「キャンセル」: backend の計算を止める（止まると cad_viewer_align が cancelled を返す）。
+  const cancelAlign = () => {
+    if (!saveId) return;
+    void client.callAction(alignStatusAction({ save_id: saveId, cancel: true }), sessionId).catch(() => {});
   };
   // データムを拾い始める（null でやめる）。ほかのクリックで点を拾うモード（計測・回転中心・ゼブラの基準点）はやめる。
   const pickDatum = (name: DatumName | null) => {
@@ -2306,8 +2422,10 @@ function CadViewerPanel({
     rangeLinked,
     tolerance,
     panelSettings,
+    curvDiffOn,
     panelSelectedOnly,
     panelFaces,
+    panelRegionFaces,
     panelThreshold,
     outRange,
     zebraOverlayKind,
@@ -2948,7 +3066,9 @@ function CadViewerPanel({
             lines.push(
               st.kind === 'error'
                 ? `${n}: error: ${st.message}`
-                : `${n}: aligned (${String(a.method ?? 'bestfit')})${notes.length ? ` with ${notes.join(', ')}` : ''}; deviation colors shown`
+                : st.kind === 'cancelled'
+                  ? `${n}: cancelled by the user (position unchanged)`
+                  : `${n}: aligned (${String(a.method ?? 'bestfit')})${notes.length ? ` with ${notes.join(', ')}` : ''}; deviation colors shown`
             );
             break;
           }
@@ -3077,8 +3197,17 @@ function CadViewerPanel({
               setCurvRange({ min: r.min ?? L.effCurvRange.min, max: r.max ?? L.effCurvRange.max, auto: false });
             }
             if (typeof a.linked === 'boolean') setRangeLinked(a.linked);
+            let diffNote = '';
+            if (typeof a.diff === 'boolean') {
+              if (a.diff && !canCurvDiff) diffNote = ' (diff needs a compared model aligned to ① with curvature; kept off)';
+              else {
+                setCurvDiff(a.diff);
+                if (a.range === undefined) setCurvRange(null);
+                diffNote = a.diff ? ' diff from ①' : '';
+              }
+            }
             setAnalysisMode('curvature');
-            lines.push(`${n}: curvature ${String(a.kind ?? L.curvatureKind)}${a.range ? ` range ${JSON.stringify(a.range)}` : ''}`);
+            lines.push(`${n}: curvature ${String(a.kind ?? L.curvatureKind)}${diffNote}${a.range ? ` range ${JSON.stringify(a.range)}` : ''}`);
             break;
           }
           case 'deviation': {
@@ -3115,7 +3244,7 @@ function CadViewerPanel({
             if (typeof a.selected_only === 'boolean') {
               selectedOnly = a.selected_only;
               setPanelSelectedOnly(selectedOnly);
-              if (selectedOnly && !L.panelFaces.length) notes.push('selected_only needs faces of ① selected first (select them, then apply)');
+              if (selectedOnly && !L.panelRegionFaces.length) notes.push('selected_only needs faces of ① selected first (select them, then apply)');
             }
             if (a.side === 'low' || a.side === 'high' || a.side === 'both') next.side = a.side;
             if (a.reference === 'deviation' && !hasReference) notes.push('reference deviation needs a compared model; kept shape');
@@ -3280,10 +3409,10 @@ function CadViewerPanel({
       }
     };
     if (L.analysisMode === 'zebra' || (colormapShown && L.zebraOverlayKind !== 'off')) out.zebra = zebraForAi(L.zebra);
-    if (L.analysisMode === 'curvature') out.curvature = { kind: L.curvatureKind, range: range(L.effCurvRange), linked: L.rangeLinked };
+    if (L.analysisMode === 'curvature') out.curvature = { kind: L.curvatureKind, diff: L.curvDiffOn, range: range(L.effCurvRange), linked: L.rangeLinked };
     if (L.analysisMode === 'deviation') out.deviation = { tolerance: L.tolerance, range: range(L.effDevRange), linked: L.rangeLinked };
     if (isPanelMode(L.analysisMode))
-      out.panel_check = { ...panelForAi(L.panelSettings[L.analysisMode], L.panelSelectedOnly), selected_faces: L.panelFaces.length, threshold: L.panelThreshold, range: range(L.effPanelRange) };
+      out.panel_check = { ...panelForAi(L.panelSettings[L.analysisMode], L.panelSelectedOnly), selected_faces: L.panelSelectedOnly ? L.panelRegionFaces.length : L.panelFaces.length, threshold: L.panelThreshold, range: range(L.effPanelRange) };
     if (colormapShown)
       out.colormap = {
         out_of_range: L.outRange.on,
@@ -3857,10 +3986,18 @@ function CadViewerPanel({
             }}
           />
         )}
-        <div className={`cad-viewer-host${hiddenSpace ? ' cad-viewer-hidden-space' : ''}${dragBoxMode ? ' cad-viewer-box-mode' : ''}`} ref={hostRef}>
+        <div
+          className={`cad-viewer-host${hiddenSpace ? ' cad-viewer-hidden-space' : ''}${dragBoxMode ? ' cad-viewer-box-mode' : ''}${valueClickMode ? ' cad-viewer-value-mode' : ''}`}
+          ref={hostRef}
+        >
           {dragBoxMode && status === 'ready' && !hiddenSpace && (
             <div className={`cad-viewer-mode-badge${dragBoxMode === 'region' ? ' region' : ''}`} role="status">
               {t(dragBoxMode === 'region' ? 'cad.modeBadge.region' : dragBoxMode === 'crossing' ? 'cad.modeBadge.crossing' : 'cad.modeBadge.window')}
+            </div>
+          )}
+          {valueClickMode && status === 'ready' && !hiddenSpace && (
+            <div className="cad-viewer-mode-badge value" role="status">
+              {t('cad.modeBadge.value')}
             </div>
           )}
           {hiddenSpace && status === 'ready' && (
@@ -3912,7 +4049,15 @@ function CadViewerPanel({
           )}
           {status === 'ready' && (deviationOn || surfaceDisplay.mode === 'scalar') && (
             <ScalarLegend
-              title={deviationOn ? t('cad.deviation.legend') : panelMode ? panelLabel : t(`cad.curvature.${curvatureKind}` as MessageKey)}
+              title={
+                deviationOn
+                  ? t('cad.deviation.legend')
+                  : panelMode
+                    ? panelLabel
+                    : curvDiffOn
+                      ? t('cad.curvature.legendDiff', { name: t(`cad.curvature.${curvatureKind}` as MessageKey) })
+                      : t(`cad.curvature.${curvatureKind}` as MessageKey)
+              }
               min={deviationOn ? effDevRange.min : surfaceDisplay.mode === 'scalar' ? surfaceDisplay.scalar.min : 0}
               max={deviationOn ? effDevRange.max : surfaceDisplay.mode === 'scalar' ? surfaceDisplay.scalar.max : 1}
               tolerance={deviationOn ? tolerance : surfaceDisplay.mode === 'scalar' ? surfaceDisplay.scalar.tolerance : 0}
@@ -4037,7 +4182,7 @@ function CadViewerPanel({
                       }
                     }}
                     selectedOnly={panelSelectedOnly}
-                    selectedFaces={panelFaces.length}
+                    selectedFaces={panelSelectedOnly ? panelRegionFaces.length : panelFaces.length}
                     onSelectedOnly={setPanelSelectedOnly}
                     needsApply={panelNeedsApply}
                     onApply={() => void applyPanel()}
@@ -4101,6 +4246,13 @@ function CadViewerPanel({
                     }
                   }}
                   curvatureKind={curvatureKind}
+                  curvDiff={curvDiff}
+                  canCurvDiff={canCurvDiff}
+                  curvDiffState={curvDiffState}
+                  onCurvDiff={(on) => {
+                    setCurvDiff(on);
+                    setCurvRange(null);
+                  }}
                   onCurvatureKind={(k) => {
                     setCurvatureKind(k);
                     setCurvRange(null);
@@ -4108,7 +4260,7 @@ function CadViewerPanel({
                   range={analysisMode === 'deviation' ? effDevRange : panelMode ? effPanelRange : effCurvRange}
                   onRange={(r) => (analysisMode === 'deviation' ? setDevRange(r) : panelMode ? setPanelRange(r) : setCurvRange(r))}
                   onAutoRange={() => (analysisMode === 'deviation' ? setDevRange(null) : panelMode ? setPanelRange(null) : setCurvRange(null))}
-                  linkable={analysisMode === 'deviation' || !!panelMode || curvatureKind !== 'absmax'}
+                  linkable={analysisMode === 'deviation' || !!panelMode || curvDiffOn || curvatureKind !== 'absmax'}
                   linked={rangeLinked}
                   onLinked={setRangeLinked}
                   tolerance={panelMode ? panelThreshold : tolerance}
@@ -4164,6 +4316,7 @@ function CadViewerPanel({
                     setDatumPicking(null);
                   }}
                   onAlign={(m) => void runAlign(m)}
+                  onCancel={cancelAlign}
                 />
               </section>
             )}

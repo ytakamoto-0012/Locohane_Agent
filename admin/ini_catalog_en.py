@@ -1600,6 +1600,11 @@ DESCRIPTIONS: dict[str, str] = {
         'The weight of datum D when datums are used by "Priority" (the other datums count as 1). D joins the last stage and does not move the directions fixed by earlier stages (A, the datum holes, B).\n'
         'Not used by "Average" (all datums get the same weight).'
     ),
+    'cad_viewer.align_prewarm': (
+        'Whether to build, in the background right after a viewer with compared models (②③④) opens, the index of the surface of ① and the triangles of the compared models that alignment uses.\n'
+        'true means the first "Best fit" etc. does not wait for them (several seconds to more than ten on large models). false builds them when alignment is first used\n'
+        '(saving the memory and computation when alignment is not used).'
+    ),
     'cad_viewer.ai_enabled': (
         'The "AI" in the right panel of the viewer (a conversation window and an input box; the AI runs the operations you ask for in the viewer: selection, display, colors, view, measurement, analysis display and so on).\n'
         'While the viewer is open the main assistant is waiting for its answer, so this AI is called from the viewer by itself (it cannot change the shape; confirm and ask the main assistant for that).\n'

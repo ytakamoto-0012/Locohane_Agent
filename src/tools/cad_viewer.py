@@ -21,6 +21,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -1245,6 +1246,11 @@ class _CompareState:
     values_path: Path | None = None
     target: Any = None  # src.cad.align.TargetMesh（このモデルの三角形。偏差を塗る側）
     surface: Any = None  # src.cad.align.SurfaceIndex（このモデルの表面。① の面・データムを当てる側）
+    # 曲率の「① との差」で使う、このモデルの頂点に対応する ① の表面の主曲率（k1・k2 の float32 の並び）。
+    # キーは変換（位置を合わせ直すと作り直す）。
+    curv_key: bytes = b""
+    curv_id: str = ""
+    curv_path: Path | None = None
 
 
 @dataclass
@@ -1263,8 +1269,15 @@ class _AlignState:
     models: list[_CompareState]
     base_index: Any = None  # src.cad.align.SurfaceIndex（偏差を測る ① の表面。初めて合わせ直すときに作る）
     base_target: Any = None  # src.cad.align.TargetMesh（① の表示用の三角形。選んだ面・データムで合わせるとき）
-    base_faces_index: Any = None  # ① の表示用の三角形の索引（選んだ面ごとの偏差）
+    base_faces_index: Any = None  # ① の表示用の三角形の索引（選んだ面ごとの偏差・曲率の「① との差」）
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    # 索引（base_index 等）を作るとき（開いた直後に裏で作り始める _prewarm_align と、位置合わせの計算が同じものを作らないよう）。
+    build_lock: threading.Lock = field(default_factory=threading.Lock)
+    # 計算中の進み具合（モデルの番号 → 0〜1）と段階（"prepare" = 索引を作っている、"align" = 合わせている）。
+    # ブラウザが action_callback "cad_viewer_align_status" で問い合わせて、進み具合の表示に使う。
+    progress: dict[int, float] = field(default_factory=dict)
+    stage: str = ""
+    cancel: threading.Event = field(default_factory=threading.Event)
 
     @property
     def changed(self) -> bool:
@@ -1336,9 +1349,43 @@ def _new_align_state(data: dict, thread_id: str) -> _AlignState | None:
         )
     if not models:
         return None
-    return _AlignState(
+    state = _AlignState(
         data=data, thread_id=thread_id, workdir=_resolve_exec_workdir(), tolerance=tolerance or _deviation_tolerance(), models=models
     )
+    # 位置合わせに要る ① の表面の索引・比較モデルの三角形は大きなモデルで数秒かかるので、開いた直後に裏で作っておく
+    # （初めて「ベストフィット」等を押したときに待たないよう）。計算はこの続きの索引を使い、作り終わるまで待つ。
+    if _setting("cad_viewer_align_prewarm", True):
+        threading.Thread(target=_prewarm_align, args=(state,), name="cad-align-prewarm", daemon=True).start()
+    return state
+
+
+def _ensure_align_shared(state: _AlignState, need_base_target: bool) -> None:
+    """位置合わせで共有する ① の索引（と、選んだ面・データムで合わせるときの ① の三角形）を作る（作ってあれば何もしない）。"""
+    from ..cad.reference import base_index, target_mesh
+
+    with state.build_lock:
+        if state.base_index is None:
+            state.base_index = base_index(state.data)
+        if need_base_target and state.base_target is None:
+            state.base_target = target_mesh(state.data)
+
+
+def _ensure_model_target(state: _AlignState, model: _CompareState) -> Any:
+    from ..cad.reference import comparison_mesh
+
+    with state.build_lock:
+        if model.target is None:
+            model.target = comparison_mesh(_comparison_entries(state.data)[model.number])
+        return model.target
+
+
+def _prewarm_align(state: _AlignState) -> None:
+    try:
+        _ensure_align_shared(state, False)
+        for model in state.models:
+            _ensure_model_target(state, model)
+    except Exception:  # noqa: BLE001 - 作れなければ位置合わせのときに作り直して、その理由を利用者へ返す
+        logger.debug("show_cad_viewer: could not prepare the alignment index in advance", exc_info=True)
 
 
 def _face_ids(raw: Any, n_faces: int) -> list[int]:
@@ -1359,8 +1406,11 @@ def _align_compute(
     pad_radius: float = 0.0,
     matrix: Any = None,
     restored_info: dict[str, Any] | None = None,
+    progress: Any = None,
 ) -> dict[str, Any]:
-    """比較モデル 1 つを ① に合わせ直し、偏差を求め直す（重いのでスレッドで呼ぶ）。
+    """比較モデル 1 つを ① に合わせ直し、偏差を求め直す（重いのでスレッドで呼ぶ。モデルごとに並べて呼んでよい）。
+
+    progress はこのモデルの進み具合（0〜1）で呼ぶ関数（src.cad.align.AlignCancelled を投げれば止まる）。
 
     method "transform" は matrix（このモデル → ① の 4×4）の位置にそのまま置く（前に開いたときの位置合わせを戻すとき）。
 
@@ -1370,13 +1420,18 @@ def _align_compute(
     import numpy as np
 
     from ..cad.align import SurfaceIndex, align, deviation_stats, deviations, describe_transform
-    from ..cad.reference import base_index, comparison_mesh, mesh_arrays, target_mesh
+    from ..cad.reference import mesh_arrays
+
+    def part(lo: float, hi: float) -> Any:
+        if progress is None:
+            return None
+        return lambda f: progress(lo + (hi - lo) * f)
 
     entry = _comparison_entries(state.data)[model.number]
-    if state.base_index is None:
-        state.base_index = base_index(state.data)
-    if model.target is None:
-        model.target = comparison_mesh(entry)
+    _ensure_align_shared(state, method in ("faces", "datum"))
+    _ensure_model_target(state, model)
+    if progress is not None:
+        progress(0.0)
     if method == "reset":
         T, info = np.eye(4), {"method": "none"}
     elif method == "initial":
@@ -1387,13 +1442,13 @@ def _align_compute(
             raise ValueError("the transform must be a 4x4 matrix of numbers")
         info = dict(restored_info) if isinstance(restored_info, dict) else {"method": "restored"}
     elif method == "bestfit":
-        T, info = align(model.target, state.base_index, "bestfit", start=model.transform)
+        T, info = align(model.target, state.base_index, "bestfit", start=model.transform, progress=part(0.0, 0.8))
     else:
         if model.surface is None:
             pos, idx = mesh_arrays(entry)
             model.surface = SurfaceIndex(pos, idx)
-        if state.base_target is None:
-            state.base_target = target_mesh(state.data)
+        if progress is not None:
+            progress(0.15)
         T_inv, info = align(
             state.base_target,
             model.surface,
@@ -1405,9 +1460,10 @@ def _align_compute(
             datum_mode=datum_mode,
             pad_radius=pad_radius,
             d_weight=float(_setting("cad_viewer_datum_d_weight", 0.3)),
+            progress=part(0.15, 0.8),
         )
         T = np.linalg.inv(T_inv)
-    values = deviations(model.target, state.base_index, T)
+    values = deviations(model.target, state.base_index, T, progress=part(0.8, 1.0))
     stats = deviation_stats(values, model.target.vertex_weights(), state.tolerance)
     path = state.workdir / f"cad_deviation_{time.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}.f32"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1469,29 +1525,62 @@ async def align_viewer_model(payload: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "error": "The alignment is still running. Wait until it finishes."}
     results: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
+    from ..cad.align import AlignCancelled
+
     async with state.lock:
         # 公差は実行中の計算が使うので、断った要求で書き換えないよう、ロックを持ってから変える。
         tol = payload.get("tolerance")
         if isinstance(tol, (int, float)) and not isinstance(tol, bool) and math.isfinite(tol) and tol > 0:
             state.tolerance = float(tol)
-        for model in models:
+        state.cancel.clear()
+        state.progress = {m.number: 0.0 for m in models}
+        state.stage = "prepare"
+
+        def progress_of(number: int) -> Any:
+            def report(f: float) -> None:
+                if state.cancel.is_set():
+                    raise AlignCancelled()
+                state.stage = "align"
+                state.progress[number] = max(0.0, min(1.0, float(f)))
+
+            return report
+
+        def compute(model: _CompareState) -> dict[str, Any]:
+            return _align_compute(
+                state,
+                model,
+                method,
+                faces,
+                datums,
+                dof,
+                datum_mode,
+                pad_radius,
+                raw_transforms.get(str(model.number)),
+                raw_alignments.get(str(model.number)),
+                progress_of(model.number),
+            )
+
+        # 比較モデル（②③④）はそれぞれ別のスレッドで並べて合わせる（共有する ① の索引は先に 1 回だけ作る）。
+        try:
             try:
-                out = await asyncio.to_thread(
-                    _align_compute,
-                    state,
-                    model,
-                    method,
-                    faces,
-                    datums,
-                    dof,
-                    datum_mode,
-                    pad_radius,
-                    raw_transforms.get(str(model.number)),
-                    raw_alignments.get(str(model.number)),
-                )
-            except Exception as e:  # noqa: BLE001 - 点が足りない等は AlignError、壊れたデータでも落とさない
-                logger.info("show_cad_viewer: alignment of %s failed: %s", _MARKS[model.number], e)
-                errors.append({"model": model.number, "error": str(e)})
+                await asyncio.to_thread(_ensure_align_shared, state, method in ("faces", "datum"))
+            except Exception as e:  # noqa: BLE001 - ① に三角形が無い等（AlignError）。壊れたデータでも落とさない
+                logger.info("show_cad_viewer: could not prepare the alignment: %s", e)
+                return {"ok": False, "error": str(e)}
+            outs = await asyncio.gather(*(asyncio.to_thread(compute, m) for m in models), return_exceptions=True)
+        finally:
+            state.progress = {}
+            state.stage = ""
+        cancelled = False
+        for model, out in zip(models, outs):
+            if isinstance(out, AlignCancelled):
+                cancelled = True
+                errors.append({"model": model.number, "error": "cancelled", "cancelled": True})
+                continue
+            if isinstance(out, BaseException):
+                # 点が足りない等は AlignError、壊れたデータでも落とさない。
+                logger.info("show_cad_viewer: alignment of %s failed: %s", _MARKS[model.number], out)
+                errors.append({"model": model.number, "error": str(out)})
                 continue
             old_id, old_path = model.values_id, model.values_path
             model.values_id = uuid.uuid4().hex
@@ -1506,7 +1595,122 @@ async def align_viewer_model(payload: dict[str, Any]) -> dict[str, Any]:
                 {"model": model.number, "values_id": model.values_id, "transform": out["transform"], "alignment": out["alignment"], "stats": out["stats"]}
             )
     if not results:
+        if cancelled:
+            return {"ok": False, "cancelled": True, "error": "cancelled"}
         return {"ok": False, "error": " / ".join(f"{_MARKS[e['model']]}: {e['error']}" for e in errors)}
+    return {"ok": True, "results": results, "errors": errors}
+
+
+def align_viewer_status(payload: dict[str, Any]) -> dict[str, Any]:
+    """位置合わせの進み具合（app.py の action_callback "cad_viewer_align_status"）。payload の cancel が true なら止める。
+
+    Returns:
+        {"ok": True, "running": 計算中か, "progress": 0〜1（モデルの平均）, "stage": "prepare" | "align" | "", "models": {番号: 0〜1}}
+    """
+    state = _ALIGN_STATES.get(str(payload.get("save_id") or ""))
+    if state is None:
+        return {"ok": False, "error": "This viewer has no models to compare, or is no longer waiting for an answer."}
+    if (cl.user_session.get("thread_id") or "_no_session") != state.thread_id:
+        return {"ok": False, "error": "This viewer belongs to another conversation."}
+    running = state.lock.locked()
+    if payload.get("cancel") is True and running:
+        state.cancel.set()
+    shares = dict(state.progress)
+    return {
+        "ok": True,
+        "running": running,
+        "progress": (sum(shares.values()) / len(shares)) if shares else None,
+        "stage": state.stage,
+        "models": {str(k): round(v, 4) for k, v in shares.items()},
+    }
+
+
+def _curvature_reference_compute(state: _AlignState, model: _CompareState) -> dict[str, Any] | None:
+    """比較モデルの頂点ごとの、対応する ① の表面の主曲率（k1 の並び → k2 の並び、float32）を書き出す。
+
+    ① の曲率が無ければ None。今の変換で前に求めていれば作り直さない。
+    """
+    import numpy as np
+
+    from ..cad.align import SurfaceIndex, apply, surface_field_at
+    from ..cad.analysis import weld
+    from ..cad.reference import _decode, mesh_arrays
+
+    analysis = state.data.get("analysis") if isinstance(state.data.get("analysis"), dict) else {}
+    if not analysis.get("k1") or not analysis.get("k2"):
+        return None
+    key = np.ascontiguousarray(model.transform, dtype=np.float64).tobytes()
+    if model.curv_id and model.curv_key == key:
+        return {"values_id": model.curv_id}
+    pos, idx = mesh_arrays(state.data)
+    k1 = _decode(analysis["k1"], "f4").astype(np.float64)
+    k2 = _decode(analysis["k2"], "f4").astype(np.float64)
+    if len(k1) != len(pos) or len(k2) != len(pos):
+        return None
+    with state.build_lock:
+        if state.base_faces_index is None:
+            state.base_faces_index = SurfaceIndex(pos, idx)
+        index = state.base_faces_index
+    target = _ensure_model_target(state, model)
+    upos, inv = weld(target.positions.astype(np.float32))
+    vals = surface_field_at(index, pos, idx, np.stack([k1, k2], axis=1), apply(model.transform, upos.astype(np.float64)))[inv]
+    path = state.workdir / f"cad_curvature_ref_{time.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}.f32"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.part")
+    tmp.write_bytes(np.ascontiguousarray(np.concatenate([vals[:, 0], vals[:, 1]]), dtype="<f4").tobytes())
+    os.replace(tmp, path)
+    _drop_curvature_reference(model)
+    model.curv_key, model.curv_id, model.curv_path = key, uuid.uuid4().hex, path
+    _VIEWER_PACKAGES[model.curv_id] = ViewerPackage(path=path, thread_id=state.thread_id)
+    return {"values_id": model.curv_id}
+
+
+def _drop_curvature_reference(model: _CompareState) -> None:
+    if model.curv_id:
+        _VIEWER_PACKAGES.pop(model.curv_id, None)
+    if model.curv_path is not None:
+        try:
+            model.curv_path.unlink(missing_ok=True)
+        except OSError:
+            logger.debug("show_cad_viewer: could not remove %s", model.curv_path, exc_info=True)
+    model.curv_key, model.curv_id, model.curv_path = b"", "", None
+
+
+async def curvature_reference(payload: dict[str, Any]) -> dict[str, Any]:
+    """曲率の「① との差」（app.py の action_callback "cad_viewer_curvature_ref"）。
+
+    payload: {save_id, models: [比較モデルの位置（0 = ②）。省くとすべて]}。比較モデルの頂点ごとに、今の位置合わせで対応する
+    ① の表面の主曲率を求め、ブラウザが GET /locohane/cad/data/{values_id} で取りに来る float32 の並び（k1 の並びの後に k2 の並び）にする。
+
+    Returns:
+        {"ok": True, "results": [{"model", "values_id"}, ...], "errors": [{"model", "error"}, ...]} か {"ok": False, "error"}。
+    """
+    state = _ALIGN_STATES.get(str(payload.get("save_id") or ""))
+    if state is None:
+        return {"ok": False, "error": "This viewer has no models to compare, or is no longer waiting for an answer."}
+    if (cl.user_session.get("thread_id") or "_no_session") != state.thread_id:
+        return {"ok": False, "error": "This viewer belongs to another conversation."}
+    raw_models = payload.get("models")
+    if isinstance(raw_models, list):
+        numbers = dict.fromkeys(n for n in raw_models if isinstance(n, int) and not isinstance(n, bool))
+        models = [m for m in (state.model(n) for n in numbers) if m is not None]
+    else:
+        models = list(state.models)
+    results: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
+    # 位置合わせの途中なら、合わせ終わった位置で求める（変換が途中で変わらないよう、同じロックを持つ）。
+    async with state.lock:
+        outs = await asyncio.gather(*(asyncio.to_thread(_curvature_reference_compute, state, m) for m in models), return_exceptions=True)
+    for model, out in zip(models, outs):
+        if isinstance(out, BaseException):
+            logger.info("show_cad_viewer: curvature reference of %s failed: %s", _MARKS[model.number], out)
+            errors.append({"model": model.number, "error": str(out)})
+        elif out is None:
+            errors.append({"model": model.number, "error": "the base model ① has no curvature"})
+        else:
+            results.append({"model": model.number, **out})
+    if not results:
+        return {"ok": False, "error": " / ".join(f"{_MARKS[e['model']]}: {e['error']}" for e in errors) or "no compared models"}
     return {"ok": True, "results": results, "errors": errors}
 
 
@@ -1549,6 +1753,7 @@ def _drop_align_state(state: _AlignState | None) -> None:
     if state is None:
         return
     for model in state.models:
+        _drop_curvature_reference(model)
         if model.values_id:
             _VIEWER_PACKAGES.pop(model.values_id, None)
         if model.values_path is not None:

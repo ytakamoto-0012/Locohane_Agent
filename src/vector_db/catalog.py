@@ -11,6 +11,8 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import threading
+import time
 
 from .sqlite_batch import SqliteBatchMixin, configure_connection, connect
 
@@ -453,6 +455,58 @@ def catalog_exists(directory: Path) -> bool:
     return (directory / CATALOG_FILENAME).is_file()
 
 
+# コレクション一覧（ファイル数・チャンク数の集計つき）のキャッシュ。キー: カタログのフォルダ → (カタログの指紋, 一覧)。
+# 集計は files 表の全行を読むため、文書が多いと1回で数百ミリ秒〜数秒かかる。ナレッジ画面（admin/knowledge.py）に加え、
+# チャットの読み込み（system prompt のコレクション一覧）・検索でも、別のインスタンスの参照ごとに参照元の同じ集計を
+# 繰り返していたため、参照が 10 個（1 つ数百万件）あると参照元の 10 倍ほど読み込みが遅かった（2026-12-01 ユーザー報告）。
+# catalog.sqlite と -wal の更新日時・サイズが変わっていなければ前回の結果を使う（書き込みがあれば必ず変わる）。
+_COLLECTIONS_CACHE: dict[str, tuple[tuple, list[Collection]]] = {}
+_COLLECTIONS_CACHE_LOCK = threading.Lock()
+# 更新されたばかり（この時間以内）のカタログの一覧は覚えない。同じ時刻の刻みの中で2回書かれ、サイズも
+# 変わらないと指紋が同じになり、古い一覧を返してしまうため（Windows で再現。src/memory.py の _RACY_NS と同じ考え方）。
+_RACY_NS = 3_000_000_000
+
+
+def _catalog_is_racy(stamp: tuple) -> bool:
+    now = time.time_ns()
+    return any(part is not None and now - part[0] < _RACY_NS for part in stamp)
+
+
+def _catalog_stamp(directory: Path) -> tuple:
+    parts = []
+    for suffix in ("", "-wal"):
+        try:
+            st = (directory / (CATALOG_FILENAME + suffix)).stat()
+            parts.append((st.st_mtime_ns, st.st_size))
+        except OSError:
+            parts.append(None)
+    return tuple(parts)
+
+
+def list_collections_cached(directory: Path) -> list[Collection]:
+    """directory のカタログのコレクション一覧（カタログが無ければ空）。カタログが変わっていなければ前回の結果を返す。
+
+    読んでいる間にカタログが書き換わった（読む前と後で指紋が違う）ときは覚えない（古い集計を使い続けないため）。
+    """
+    if not catalog_exists(directory):
+        return []
+    key = str(directory.resolve())
+    before = _catalog_stamp(directory)
+    with _COLLECTIONS_CACHE_LOCK:
+        hit = _COLLECTIONS_CACHE.get(key)
+    racy = _catalog_is_racy(before)
+    if hit is not None and hit[0] == before and not racy:
+        return list(hit[1])
+    with open_catalog(directory) as catalog:
+        collections = catalog.list_collections()
+    with _COLLECTIONS_CACHE_LOCK:
+        if _catalog_stamp(directory) == before and not racy:
+            _COLLECTIONS_CACHE[key] = (before, collections)
+        else:
+            _COLLECTIONS_CACHE.pop(key, None)
+    return list(collections)
+
+
 __all__ = [
     "Catalog",
     "CatalogError",
@@ -460,6 +514,7 @@ __all__ = [
     "FileRecord",
     "Reference",
     "catalog_exists",
+    "list_collections_cached",
     "normalize_path_keywords",
     "normalize_schedule_times",
     "normalize_schedule_weekdays",

@@ -1159,11 +1159,12 @@ export class CadScene {
   }
 
   /**
-   * クリックでカラーマップ（曲率・偏差）の値の吹き出しを足すか。オンの間、色の付いた面の上のクリックは選択でなく
-   * 吹き出しになる（色の付いていない所のクリックはふつうの選択）。
+   * クリックでカラーマップ（曲率・偏差）の値の吹き出しを足すか。オンの間、色の付いた面の上のクリックは
+   * 吹き出しになり、どこをクリックしても面などは選ばない（マウスを乗せても浮かせない）。
    */
   setValuePicking(on: boolean): void {
     this.valuePicking = on;
+    if (on) this.setHover(null);
     this.applyLeftDrag();
   }
 
@@ -3794,8 +3795,12 @@ export class CadScene {
       }
       return;
     }
-    // カラーマップの上のクリックは、その点の値の吹き出しにする（色の無い所はふつうに選ぶ）。
-    if (this.valuePicking && this.addValueProbeAt(e.clientX, e.clientY)) return;
+    // 値の吹き出しのモードでは、クリックはその点の値の吹き出しにするだけで、面などを選ばない（モードの間は選択をしない。
+    // 色の無い所のクリックで選択が変わると、値を見ている途中で選択が崩れるため）。
+    if (this.valuePicking) {
+      this.addValueProbeAt(e.clientX, e.clientY);
+      return;
+    }
     const item = this.pickAny(e.clientX, e.clientY);
     if (item?.kind === 'hole' && this.callbacks.onPickGroup) {
       const k = item.model ?? 0;
@@ -3865,6 +3870,8 @@ export class CadScene {
     } else {
       item = this.pickAny(e.clientX, e.clientY);
       if (this.surfaceDisplay.mode === 'scalar') this.callbacks.onScalarHover?.(this.scalarAtLastHit());
+      // 値の吹き出しのモードでは選ばないので、要素を浮かせない。
+      if (this.valuePicking) item = null;
     }
     this.setHover(item);
   }

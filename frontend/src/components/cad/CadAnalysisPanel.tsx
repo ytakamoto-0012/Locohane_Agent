@@ -115,6 +115,11 @@ interface SettingsProps {
   lightAtDefault: boolean;
   curvatureKind: CurvatureKind;
   onCurvatureKind: (k: CurvatureKind) => void;
+  /** 曲率の「① との差」（②③④ の曲率 − 対応する ① の表面の曲率）を出すか・選べるか・① の曲率を取っている最中か。 */
+  curvDiff: boolean;
+  canCurvDiff: boolean;
+  curvDiffState: { kind: 'idle' } | { kind: 'busy' } | { kind: 'error'; message: string };
+  onCurvDiff: (on: boolean) => void;
   range: RangeState;
   onRange: (r: RangeState) => void;
   onAutoRange: () => void;
@@ -412,16 +417,44 @@ export function AnalysisSettingsRow(p: SettingsProps) {
   return (
     <div className="cad-viewer-measure-bar cad-viewer-analysis-bar" role="group" aria-label={t(`cad.analysis.${p.mode}` as MessageKey)}>
       {p.mode === 'curvature' ? (
-        <label className="cad-viewer-chip" title={t('cad.curvature.kindTitle')}>
-          {t('cad.curvature.kind')}
-          <select value={p.curvatureKind} aria-label={t('cad.curvature.kind')} onChange={(e) => p.onCurvatureKind(e.target.value as CurvatureKind)}>
-            {CURVATURE_KINDS.map((k) => (
-              <option key={k} value={k}>
-                {t(`cad.curvature.${k}` as MessageKey)}
-              </option>
+        <>
+          {p.canCurvDiff &&
+            ([false, true] as const).map((diff) => (
+              <button
+                key={String(diff)}
+                type="button"
+                role="radio"
+                aria-checked={p.curvDiff === diff}
+                title={t(diff ? 'cad.curvature.diffTitle' : 'cad.curvature.ownTitle')}
+                className={`cad-viewer-chip${p.curvDiff === diff ? ' active' : ''}`}
+                onClick={() => p.onCurvDiff(diff)}
+              >
+                {t(diff ? 'cad.curvature.diff' : 'cad.curvature.own')}
+              </button>
             ))}
-          </select>
-        </label>
+          {p.canCurvDiff && <span className="cad-viewer-sep" />}
+          <label className="cad-viewer-chip" title={t('cad.curvature.kindTitle')}>
+            {t('cad.curvature.kind')}
+            <select value={p.curvatureKind} aria-label={t('cad.curvature.kind')} onChange={(e) => p.onCurvatureKind(e.target.value as CurvatureKind)}>
+              {CURVATURE_KINDS.map((k) => (
+                <option key={k} value={k}>
+                  {t(`cad.curvature.${k}` as MessageKey)}
+                </option>
+              ))}
+            </select>
+          </label>
+          {p.curvDiff && p.curvDiffState.kind === 'busy' && (
+            <span className="cad-viewer-unit" role="status">
+              <span className="cad-viewer-spinner" aria-hidden="true" />
+              {t('cad.curvature.diffLoading')}
+            </span>
+          )}
+          {p.curvDiff && p.curvDiffState.kind === 'error' && (
+            <span className="cad-viewer-align-error" role="status">
+              {t('cad.curvature.diffFailed', { error: p.curvDiffState.message })}
+            </span>
+          )}
+        </>
       ) : isPanelMode(p.mode) ? (
         <NumberField
           label={t('cad.panel.threshold')}
@@ -771,7 +804,12 @@ export function ScalarLegend({
   );
 }
 
-export type AlignState = { kind: 'idle' } | { kind: 'busy' } | { kind: 'error'; message: string };
+/** 位置合わせの状態。busy の progress は進み具合（0〜1。まだ分からなければ null）、stage は "prepare"（索引を作っている）か "align"。 */
+export type AlignState =
+  | { kind: 'idle' }
+  | { kind: 'busy'; progress: number | null; stage: string }
+  | { kind: 'cancelled' }
+  | { kind: 'error'; message: string };
 
 /** 比較モデル 1 つの、位置合わせの結果（mark は ②③④）。 */
 export interface AlignResult {
@@ -805,6 +843,8 @@ interface AlignProps {
   onPadRadius: (v: number) => void;
   onClearDatums: () => void;
   onAlign: (method: 'bestfit' | 'faces' | 'datum' | 'reset' | 'initial') => void;
+  /** 計算中の位置合わせを止める。 */
+  onCancel: () => void;
 }
 
 /** 比較モデルの重ね表示と、① への位置合わせの行、合わせた結果（比較モデルごとの RMS・偏差の統計）。 */
@@ -952,17 +992,27 @@ export function AlignRow(p: AlignProps) {
           <button type="button" className="cad-viewer-chip" disabled={busy || !hasDatum} title={t('cad.align.datumTitle')} onClick={() => p.onAlign('datum')}>
             {t('cad.align.datum')}
           </button>
-          <button type="button" className="cad-viewer-chip" disabled={busy || !hasDatum} onClick={p.onClearDatums}>
+          <button type="button" className="cad-viewer-chip" disabled={busy || !hasDatum} title={t('cad.align.clearDatumsTitle')} onClick={p.onClearDatums}>
             {t('cad.align.clearDatums')}
           </button>
         </div>
       )}
       <div className="cad-viewer-align-result" role="status">
-        {busy ? (
+        {p.state.kind === 'busy' ? (
           <>
             <span className="cad-viewer-spinner" aria-hidden="true" />
-            {t('cad.align.running')}
+            {p.state.stage === 'prepare' || p.state.progress === null
+              ? t('cad.align.preparing')
+              : t('cad.align.runningPct', { pct: Math.round(p.state.progress * 100) })}
+            {p.state.progress !== null && (
+              <progress className="cad-viewer-align-progress" max={1} value={p.state.progress} aria-hidden="true" />
+            )}
+            <button type="button" className="cad-viewer-chip" title={t('cad.align.cancelTitle')} onClick={p.onCancel}>
+              {t('cad.panel.cancel')}
+            </button>
           </>
+        ) : p.state.kind === 'cancelled' ? (
+          <span>{t('cad.align.cancelled')}</span>
         ) : p.state.kind === 'error' ? (
           <span className="cad-viewer-align-error">{t('cad.align.failed', { error: p.state.message })}</span>
         ) : (
