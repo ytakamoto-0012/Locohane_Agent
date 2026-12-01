@@ -12,6 +12,8 @@
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-02
+
 ### 変更
 
 - 3D ビューアで CAD ファイルを開くまでの時間を短くしました（作られるビューア用データは今までと同じです）。面の多い STL
@@ -2100,7 +2102,8 @@ v0.1.1 の `config.ini`・データをそのまま使う場合は、以下を確
 
 - 最初の公開版です。
 
-[Unreleased]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.11.1...HEAD
+[0.11.1]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.9.0...v0.9.1
