@@ -12,6 +12,8 @@
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-07
+
 ### 追加
 
 - チャット開始時の定型文ボタンが `[chat_starters] max_buttons`（既定 4）を超えたら、ボタンを並べずに「定型文から選ぶ（N件）」の
@@ -2129,7 +2131,8 @@ v0.1.1 の `config.ini`・データをそのまま使う場合は、以下を確
 
 - 最初の公開版です。
 
-[Unreleased]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.11.1...HEAD
+[Unreleased]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.11.1...v0.12.0
 [0.11.1]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.9.1...v0.10.0
