@@ -110,6 +110,7 @@ def build_prompts(config: "Config", skills: list, agent_type_defs: list) -> tupl
         render_agent_type_run_script_allowlist_block,
         render_memory_visibility_block,
         render_persona_block,
+        render_persona_reminder,
         render_plan_approval_exempt_scripts_block,
     )
     from .memory import MEMORY_INDEX_MARKER
@@ -163,6 +164,9 @@ def build_prompts(config: "Config", skills: list, agent_type_defs: list) -> tupl
         if persona_block
         else system_prompt.replace("{{persona}}\n\n", "").replace("{{persona}}", "")
     )
+    # 冒頭の人物設定は長い手順の後で忘れられやすいため、末尾にも短く念押しする（応答言語の指示はこの後に付く）。
+    if persona_block:
+        system_prompt = system_prompt.rstrip("\n") + render_persona_reminder(config) + "\n"
 
     # サブエージェント共通の注意事項を各種別の末尾に連結する（agents/*.md 自体には書かない）。
     subagent_common = expand_config_vars((config.system_prompt_path.parent / "subagent_common.md").read_text(encoding="utf-8"), config)

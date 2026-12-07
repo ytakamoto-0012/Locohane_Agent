@@ -1477,6 +1477,9 @@ DESCRIPTIONS: dict[str, str] = {
     'chat_starters.prompts_en': (
         'Canned prompts used for the English display (sessions where English was chosen with [ui].default_language or the language switch on the screen). The format is the same as prompts. An empty list [] or empty value shows prompts as is.'
     ),
+    'chat_starters.max_buttons': (
+        'Upper limit of canned prompts shown as buttons. When there are more (for the display language), they are not laid out as buttons but chosen from a "Choose a canned prompt" list instead (so that buttons do not fill the space above the input box). 0 or less always shows buttons regardless of the count.'
+    ),
     'user_response_timeouts.approval_seconds': (
         "Timeout in seconds when waiting for a user response (Chainlit's cl.AskActionMessage/cl.AskUserMessage). When there is no response, it errs on the safe side (approvals time out, questions are treated as errors). Different from [scripts].timeout (the execution timeout of scripts/code themselves).\n"
         'Waiting time for approval (approve_plan) of a plan made with create_plan.\n'

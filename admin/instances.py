@@ -415,6 +415,8 @@ def create_instance(
     copy_from: str | None = None,
     kind: str = KIND_APP,
     copy_extensions: bool = False,
+    copy_knowledge_refs: bool = False,
+    reference_source_knowledge: bool = False,
 ) -> tuple[InstanceMeta, list[str]]:
     """新しいインスタンスを作成する。
 
@@ -425,6 +427,9 @@ def create_instance(
     kind は KIND_APP（Locohane 本体）か KIND_SKILL_LAB（スキル研究室）。
     copy_extensions=True なら、複製元のインスタンス専用の拡張ディレクトリ
     （[skill_lab].instance_locohane_dir の skills/・agents/・evals/・LOCOHANE.md。研究室で昇格したスキル・サブエージェント）も写す。
+    copy_knowledge_refs=True なら、複製元のナレッジの参照（他のインスタンスのコレクションの参照）を同じ名前で引き継ぐ。
+    reference_source_knowledge=True なら、複製元のインスタンス自身のコレクションも同じ名前の参照として加える
+    （取り込み直さずに複製元と同じ文書を検索できる）。どちらも本体（KIND_APP）だけ。_inherit_knowledge_references 参照。
 
     データの分離は config.ini 既定の common_data_dir = ./data/${instance} に
     任せる（上書きは書かない）。copy_from を指定した場合はそのインスタンスの
@@ -502,10 +507,68 @@ def create_instance(
         check_conflicts(instances_root, config_ini_path, name=name, app_host=app_host, app_port=app_port, kind=kind)
         if copy_from and copy_extensions:
             _copy_instance_extensions(instances_root, config_ini_path, copy_from, name)
+        if copy_from and kind == KIND_APP and (copy_knowledge_refs or reference_source_knowledge):
+            skipped.extend(
+                _inherit_knowledge_references(
+                    instances_root,
+                    config_ini_path,
+                    copy_from,
+                    name,
+                    copy_refs=copy_knowledge_refs,
+                    reference_collections=reference_source_knowledge,
+                )
+            )
     except Exception:
         shutil.rmtree(instance_dir(instances_root, name), ignore_errors=True)
         raise
     return meta, skipped
+
+
+def _inherit_knowledge_references(
+    instances_root: Path,
+    config_ini_path: Path,
+    src_name: str,
+    dst_name: str,
+    *,
+    copy_refs: bool,
+    reference_collections: bool,
+) -> list[str]:
+    """複製元のナレッジの参照設定を新しいインスタンスへ引き継ぐ（参照の定義だけ。ベクターは複製しない）。
+
+    copy_refs: 複製元の参照（catalog.sqlite の collection_refs）を同じ名前・同じ参照元で写す。
+    reference_collections: 複製元自身のコレクションを、同じ名前の参照（参照元 = 複製元）として加える。
+
+    Returns:
+        引き継がなかったものの説明（名前の重複・保存先が複製元と同じ等。作成ダイアログが管理者に見せる）。
+    """
+    from src.vector_db import catalog as vcat
+
+    src_cfg = load_config(config_path=config_ini_path, overrides_path=overrides_path(instances_root, src_name), instance_name=src_name)
+    dst_cfg = load_config(config_path=config_ini_path, overrides_path=overrides_path(instances_root, dst_name), instance_name=dst_name)
+    if not vcat.catalog_exists(src_cfg.vector_db_dir):
+        return []
+    if Path(src_cfg.vector_db_dir).resolve() == Path(dst_cfg.vector_db_dir).resolve():
+        # [vector_db] dir が ${instance} を含まない固定パスなら、カタログ自体を共有しているので写す必要が無い。
+        return [_t("ナレッジの参照（[vector_db] dir が複製元と同じ場所のため、参照も含めて共有しています）")]
+    with vcat.open_catalog(src_cfg.vector_db_dir) as src_catalog:
+        refs = src_catalog.list_references() if copy_refs else []
+        collections = [c.name for c in src_catalog.list_collections()] if reference_collections else []
+    wanted: list[tuple[str, str, str]] = [(r.name, r.source_instance, r.source_collection) for r in refs]
+    wanted += [(c, src_name, c) for c in collections]
+    if not wanted:
+        return []
+    skipped: list[str] = []
+    with vcat.open_catalog(dst_cfg.vector_db_dir) as dst_catalog:
+        taken = {(r.source_instance, r.source_collection) for r in dst_catalog.list_references()}
+        for ref_name, source_instance, source_collection in wanted:
+            if source_instance == dst_name or (source_instance, source_collection) in taken:
+                continue
+            try:
+                dst_catalog.add_reference(ref_name, source_instance, source_collection)
+                taken.add((source_instance, source_collection))
+            except vcat.CatalogError as exc:
+                skipped.append(_t("ナレッジの参照 {0}（{1}）", ref_name, exc))
+    return skipped
 
 
 def _instance_locohane_dir(instances_root: Path, config_ini_path: Path, name: str) -> Path:

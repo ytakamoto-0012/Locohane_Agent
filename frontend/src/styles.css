@@ -630,6 +630,48 @@
   color: white;
 }
 
+/* 件数が [chat_starters] max_buttons を超えたときの「定型文から選ぶ」一覧（StarterPrompts.tsx） */
+.starter-prompts-list-mode {
+  position: relative;
+}
+
+.starter-prompt-list {
+  position: absolute;
+  left: 20px;
+  right: 20px;
+  bottom: calc(100% - 10px);
+  z-index: 20;
+  list-style: none;
+  margin: 0;
+  padding: 6px;
+  max-height: min(50vh, 360px);
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+}
+
+.starter-prompt-list-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 8px 12px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 13px;
+  white-space: normal;
+}
+
+.starter-prompt-list-item:hover,
+.starter-prompt-list-item:focus-visible {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
 .ask-form-bar {
   display: flex;
   flex-direction: column;

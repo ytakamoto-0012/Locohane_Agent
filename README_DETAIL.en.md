@@ -2103,11 +2103,14 @@ and does not stop at the top or bottom; in exchange, the up direction is not kep
   (degrees; 0 = smooth, 90 = a right angle; `faceAdjacency`), for example to select only fillets and tangent surfaces. The initial value is
   `[cad_viewer] connected_face_angle_deg` (default 0 = unchecked at first, so all connected faces are selected regardless of the angle). Older viewer data
   without `faceAdjacency` does not show the field.
-- **Show PMI**: when the STEP has PMI, "Show PMI" shows dimensions, geometric tolerances and datums as 3D labels (dimensions blue, tolerances green, datums brown).
+- **Show PMI**: when the STEP has PMI, "Show PMI" (on by default; the last state is restored per model set) shows dimensions, geometric tolerances and datums as 3D labels (dimensions blue, tolerances green, datums brown).
   Each label sits on a leader line out from the average of the face centers, edge middles or part face centers it points to, away from the model center, and
   follows rotation and zoom (`CadScene.setPmiLabels`; HTML text and SVG lines on top). Labels whose elements are all hidden are not shown. Clicking a label
   selects and zooms to its elements like the PMI list in the panel. They are also in the screenshot taken when confirming with an instruction. The dimension
   lines, arrows and frames (the presentation geometry of the PMI) are not drawn.
+  PMI with no values and only graphics (notes NX writes in AP214, whose text and leaders are POLYLINE segments) is drawn as those segments. OCCT turns a
+  POLYLINE into one degree-1 B-spline edge, so it is converted to a polyline through every knot (= original vertex) (`_graphic_params` in
+  `src/cad/step_xcaf.py`). Before, it was split into 16 equal parts that missed the vertices, so the glyph corners were rounded off and the text unreadable.
 - **Coordinates (local AXIS)**: when the model has straight lines of length 100, 200 and 300 (`[cad_viewer] local_axis_lengths`, in X, Y, Z order) running at
   right angles from one point, they are found as a local coordinate system (the shared end is the origin, the directions to the far ends are X', Y', Z'), and
   "Coordinates" in the toolbar switches between it and World. Lengths and the shared end are checked within `local_axis_length_tolerance` (default 0.1), and
@@ -2324,6 +2327,12 @@ It does not change the return value to the AI (the screenshot taken when confirm
   (back side of thin sheets, walls) are not used. Points beyond the surface edge cannot be read. The display data has vertices per face (per planar
   region for STL), duplicated where faces meet, so the computation first merges vertices closer than 1e-4 of the edge length with similar normals
   (otherwise triangles across those borders cannot be reached).
+  For CAD (B-rep with face numbers: STEP, IGES, ...) it only reads faces continuing from the previous point: the difference from the predicted
+  height must be within 0.35 times the step (or half the edge length, whichever is larger) and the hit triangle's normal within 40 degrees of the
+  previous point's normal (`TRACE_JUMP` and `TRACE_NORMAL_DOT` in `panelInspection.ts`). Steps that cannot be read (gaps between unsewn faces) are
+  skipped up to 2 in a row and their heights interpolated linearly (`TRACE_MAX_MISS`). Before, on IGES files with small faces and gaps, the line left its
+  own face and hit another face across a gap, a side wall or the back face, so the color map showed height steps between faces instead of curvature
+  (meshes are continuous and were not affected). Interpolation to vertices also uses only analysis points on the same face when there are any.
 - **Shrink at edges** (on by default): outer panels are often checked near their edges, so where the rule or stone would run off the edge, the
   pitch/length is shortened symmetrically around the center to 98% of the shorter distance to the edge (each side found by bisecting 6 times between
   the last readable step and the next). Where it would be under 10% of the set length (within 5 mm of the edge for pitch 100) there is no value.
@@ -2373,15 +2382,26 @@ each other. Unlike `compare_with` (B-rep booleans with the previous version), it
     click ① (A–D pick a point, Hole 1 / Hole 2 pick a hole; Esc stops; the datums are shown as named marks). A **point** puts the surface around the clicked
     point ("Pad R"; default `[cad_viewer] datum_pad_radius`, 0 = 1/50 of the diagonal), only the part connected to the point, onto the surface of the compared
     model (a checking-fixture pad). A **datum hole** takes the center, axis and measured diameter of a clicked hole rim (a hole of an open shape), circular edge
-    or cylindrical face, and stands a round pin ("pin ⌀"; the hole diameter at first) on the axis of the same hole of the compared model (a circle fitted to
-    the wall points parallel to the axis). Within the clearance ((hole − pin) / 2) the hole can move; beyond it the rim is pushed onto the pin. A pin larger
+    or cylindrical face, and stands a round pin ("pin ⌀"; the hole diameter at first) on the axis of the same hole of the compared model. Like the hole
+    selection, the corresponding hole is found by detecting holes one by one on the compared model too (`find_hole_candidates` and
+    `fit_reference_hole` in `src/cad/align.py`): around the predicted center (within 3 hole diameters or 2% of the model size perpendicular to the
+    axis), each connected open edge (an opening without walls, as in sheet-metal surfaces and scan STLs) and each cluster of wall points parallel to the
+    axis gets an outlier-robust circle fit (geometric fit with Tukey weights, `_robust_circle`); those within 25% in diameter, with residuals within 12%
+    of the radius and covering at least 6 of 8 directions become candidates, and the one with the nearest center is used. Jagged edges of ATOS-like
+    scans and small scan gaps nearby do not shift the center. Before, all wall and edge points within 2.5 radii were fitted with one circle, so a nearby
+    opening or edge could shift the center by several mm (more than the pin clearance) and the alignment rotated or shifted badly. Within the clearance ((hole − pin) / 2) the hole can move; beyond it the rim is pushed onto the pin. A pin larger
     than the hole aligns the centers without clearance. The result shows the offset of the hole center from the pin axis, the clearance and the diameter of
     the hole of the compared model. Rectangular, rounded-rectangle and regular-polygon holes (and round holes of closed meshes) are taken with their shape
     by clicking the hole wall or rim. The first pin diameter is the thickest pin that fits (the short side of a rectangle, across flats of a polygon); within
     the hole shape shrunk by the pin radius the hole can move (the clearance differs by direction), and beyond it is pushed back. The hole center on the
-    compared model is found by fitting the same shape to the wall points. The marks draw the pin circle and the hole outline.
-  - "Priority" (default): A (pad) fixes 3, Hole 1 (round pin) 2, Hole 2 (second pin) 1, B 2 and C 1 degrees of freedom, in this order (prioritized least
-    squares: directions fixed by an earlier stage do not move later). When A and two holes fix all 6, B and C have no effect; without holes it is the 3-2-1
+    compared model is found like a round hole: the holes around are found one by one, the same shape (oriented as the target hole) is fitted robustly
+    (`_robust_profile_center`), and the nearest hole whose shape fits is used (if none is found, all nearby points are fitted together). A slot with
+    straight sides (not an ellipse) is taken as a rounded rectangle whose corner radius is half its width; a round pin as thick as the width fixes only
+    the width direction and can slide along the slot (with a round hole and a slot, the slot pin fixes only the rotation about z). The marks draw the pin
+    circle and the hole outline.
+  - "Priority" (default): Hole 1 (round pin) fixes 2, Hole 2 (second pin) 1, A (pad) 3, B 2 and C 1 degrees of freedom, in this order (like a checking
+    fixture, the pins locate the part before it rests on the pads; prioritized least squares: directions fixed by an earlier stage do not move later).
+    When two holes and A fix all 6, B and C have no effect; without holes it is the 3-2-1
     of A, B and C. D joins the last stage with a lower weight (`[cad_viewer] datum_d_weight`, default 0.3) and does not move what earlier stages fixed.
     "Average": all datums get the same weight in one 6-DOF least squares (averaging). The weight of a datum does not depend on its number of points.
   The computation is app.py's action_callback `cad_viewer_align` (`align_viewer_model`; `models` in the payload chooses the models; numpy and scipy's
@@ -2792,6 +2812,7 @@ The comments in config.ini are written in Japanese (authoritative). The settings
 | `[thread_store]` | `cleanup_interval_hours` | Interval (hours) of the automatic deletion check above | `THREAD_STORE_CLEANUP_INTERVAL_HOURS` |
 | `[chat_starters]` | `prompts` | Canned prompt buttons shown when a chat starts (clicking sends it as is; several allowed) | `CHAT_STARTER_PROMPTS` |
 | `[chat_starters]` | `prompts_en` | Canned prompt buttons used in sessions displayed in English (same format as `prompts`; if empty, `prompts` is used) | `CHAT_STARTER_PROMPTS_EN` |
+| `[chat_starters]` | `max_buttons` | Upper limit of canned prompts laid out as buttons (default 4). When the display language has more, they are chosen from a list opened with a "Choose a canned prompt (N)" button instead (`frontend/src/components/StarterPrompts.tsx`; passed as `starter_max_buttons` of `/locohane/ui-config`). 0 or less always shows buttons | `CHAT_STARTER_MAX_BUTTONS` |
 | `[checkpointer]` | `op_timeout_seconds` | Timeout in seconds per operation (aget_tuple/aput_writes, etc.) on LangGraph's conversation state SQLite (`[paths].checkpoint_db`). Falls back to rebuilding the checkpointer when exceeded | `CHECKPOINTER_OP_TIMEOUT_SECONDS` |
 | `[checkpointer]` | `close_timeout_seconds` | Timeout in seconds for closing the old DB connection when rebuilding the checkpointer | `CHECKPOINTER_CLOSE_TIMEOUT_SECONDS` |
 | `[checkpointer]` | `shutdown_drain_timeout_seconds` | Maximum seconds to wait for pending asynchronous tasks to finish at app shutdown | `CHECKPOINTER_SHUTDOWN_DRAIN_TIMEOUT_SECONDS` |
@@ -2826,7 +2847,7 @@ The comments in config.ini are written in Japanese (authoritative). The settings
 | `[ui]` | `token_usage_alert_threshold` | Same as above, bold red at this value or more (takes precedence over `token_usage_warn_threshold`; `0` or less disables it) | `UI_TOKEN_USAGE_ALERT_THRESHOLD` |
 | `[persona]` | `name` | The name of this instance's AI. Inserted into the Identity of the system prompt (`{{persona}}` in `system_prompt.md`, `render_persona_block` in `src/config.py`) and used when it introduces itself. Blank means not inserted (with all three blank, the default, it behaves as Locohane as before). Can also be changed in the instance's "Display settings" tab of the settings dashboard (section "Display settings (shared + per instance)"). Takes effect after a restart | `PERSONA_NAME` |
 | `[persona]` | `gender` | Same as above, the AI's gender (blank means not inserted) | `PERSONA_GENDER` |
-| `[persona]` | `personality` | Same as above, the AI's personality and speaking style (may span lines). Inserted with a note that it only affects tone and wording and never takes precedence over the procedures, delegation rules or approval flow | `PERSONA_PERSONALITY` |
+| `[persona]` | `personality` | Same as above, the AI's personality and speaking style (may span lines). Applied not only to tone and wording but also to attitude and reactions (unmotivated, refuses to proceed until convinced, short-tempered, etc.), with an instruction not to fall back to a polite default voice. A short reminder (`render_persona_reminder`) is also appended to the end of the system prompt. Procedures, delegation rules and the approval flow are still followed when it works | `PERSONA_PERSONALITY` |
 | `[websocket]` | `ping_interval_seconds` | Interval in seconds of liveness pings of the WebSocket (Socket.IO) between the browser and the server. A different layer from `[llm].stream_chunk_timeout_seconds` (communication with the LLM server) | `WEBSOCKET_PING_INTERVAL_SECONDS` |
 | `[websocket]` | `ping_timeout_seconds` | If no response to the latest ping is received after waiting this many seconds, the connection is considered disconnected. Too short a value tends to disconnect wrongly during periods when the event loop tends to block waiting for LLM responses (such as long `dispatch_agent` runs) | `WEBSOCKET_PING_TIMEOUT_SECONDS` |
 
@@ -3253,7 +3274,13 @@ with skill output etc. under them (existing instances created before the limit, 
 `default`, can be used as they are). When creating, you can also copy the settings of an existing instance (the setting overrides,
 `.env` and the display settings in `instances/<name>/settings/` are copied. An override of `common_data_dir` is carried
 over only when it contains `${instance}`, like `D:/data/${instance}`; a fixed path is not, since it would point to the
-source's location. Settings that were not carried over are shown by name, with the reason, after creation). Ports and
+source's location. Settings that were not carried over are shown by name, with the reason, after creation).
+When copying an app instance, its knowledge reference settings can also be inherited (checkboxes in the create dialog;
+`_inherit_knowledge_references()` in `admin/instances.py`). "Inherit the source instance's knowledge reference settings" (on by default)
+copies the source's references to other instances' knowledge (`collection_refs` of `catalog.sqlite`) with the same names and sources.
+"Reference the source instance's knowledge" (off by default) adds the source's own collections as references of the same names, so the same
+documents can be searched without ingesting them again. Both copy only the definitions, not vectors. The same source collection is not added
+twice, and nothing is done when `[vector_db] dir` is the same place as the source (a fixed path without `${instance}`; the reason is shown). Ports and
 data storage locations that overlap with other instances are refused as errors when creating and starting, and when
 saving or restoring backups on the settings screen.
 

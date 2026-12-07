@@ -112,6 +112,16 @@ const EDGE_BISECT = 6;
 const FALLBACK_LATERAL = 0.1;
 /** ① との差で、② の点と ① の対応点の法線がこれ（cos）よりそろわなければ対応しないとみなす。 */
 const CORRESPOND_DOT = 0.7;
+/**
+ * CAD（B-rep。面の番号を持つ）で断面をなぞるときの連続性の条件。IGES 等で面が縫い合わされていない（隙間がある）と、
+ * 線が自分の面を外れて隙間の向こうの別の面・横の壁・裏の面に当たり、曲率ではなく面どうしの高さの段差を読んでいた。
+ * 前の点からの高さの飛び（予想の高さとの差）が歩幅の TRACE_JUMP 倍（と辺の長さの半分の大きい方）以下で、
+ * 当たった三角形の法線と前の点の法線の内積が TRACE_NORMAL_DOT 以上の面だけを読む。
+ */
+const TRACE_JUMP = 0.35;
+const TRACE_NORMAL_DOT = 0.77;
+/** 連続した面が読めない歩（面の隙間）を飛び越す数。飛び越した歩の高さは前後の点から直線で補う。 */
+const TRACE_MAX_MISS = 2;
 
 type V3 = [number, number, number];
 
@@ -289,6 +299,32 @@ export class SurfaceSampler {
   hitU = 0;
   hitV = 0;
   hitVertex = -1;
+  /**
+   * 断面をなぞるときの連続性の条件（setTraceGuard。CAD の B-rep だけで使う）。null なら条件なし。
+   * n: 前の点の法線、maxT: 線の上の高さ |t| の上限。
+   */
+  private guard: { nx: number; ny: number; nz: number; maxT: number } | null = null;
+
+  /** 断面をなぞるときの連続性の条件を置く（null で外す）。TRACE_JUMP・TRACE_NORMAL_DOT 参照。 */
+  setTraceGuard(n: V3 | null, maxT = Infinity): void {
+    this.guard = n ? { nx: n[0], ny: n[1], nz: n[2], maxT } : null;
+  }
+
+  /** 交点（rayT）と三角形 tri が連続性の条件を満たすか。 */
+  private guardOk(tri: number, t: number): boolean {
+    const g = this.guard;
+    if (!g) return true;
+    if (!(Math.abs(t) <= g.maxT)) return false;
+    const nr = this.nrm;
+    const ia = this.idx[tri * 3] * 3;
+    const ib = this.idx[tri * 3 + 1] * 3;
+    const ic = this.idx[tri * 3 + 2] * 3;
+    const x = nr[ia] + nr[ib] + nr[ic];
+    const y = nr[ia + 1] + nr[ib + 1] + nr[ic + 1];
+    const z = nr[ia + 2] + nr[ib + 2] + nr[ic + 2];
+    const l = Math.hypot(x, y, z);
+    return l > 1e-12 && (x * g.nx + y * g.ny + z * g.nz) / l >= TRACE_NORMAL_DOT;
+  }
 
   constructor(input: PanelMeshInput) {
     this.pos = input.positions;
@@ -363,7 +399,7 @@ export class SurfaceSampler {
       if (v < 0) break;
       for (let k = this.triStart[v]; k < this.triStart[v + 1]; k++) {
         const tri = this.triItems[k];
-        if (this.rayTriangle(tri, x, y, z, nx, ny, nz) && (Number.isNaN(bestT) || Math.abs(this.rayT) < Math.abs(bestT))) {
+        if (this.rayTriangle(tri, x, y, z, nx, ny, nz) && this.guardOk(tri, this.rayT) && (Number.isNaN(bestT) || Math.abs(this.rayT) < Math.abs(bestT))) {
           bestT = this.rayT;
           this.hitTri = tri;
           this.hitU = this.rayU;
@@ -379,7 +415,7 @@ export class SurfaceSampler {
     const cy = Math.floor(y / this.cell);
     const cz = Math.floor(z / this.cell);
     const test = (tri: number) => {
-      if (this.rayTriangle(tri, x, y, z, nx, ny, nz) && (Number.isNaN(bestT) || Math.abs(this.rayT) < Math.abs(bestT))) {
+      if (this.rayTriangle(tri, x, y, z, nx, ny, nz) && this.guardOk(tri, this.rayT) && (Number.isNaN(bestT) || Math.abs(this.rayT) < Math.abs(bestT))) {
         bestT = this.rayT;
         this.hitTri = tri;
         this.hitU = this.rayU;
@@ -406,8 +442,11 @@ export class SurfaceSampler {
     const along = vnx * nx + vny * ny + vnz * nz;
     const lateral = Math.sqrt(Math.max(0, d * d - ((px - x) * nx + (py - y) * ny + (pz - z) * nz) ** 2));
     if (lateral > this.edge * FALLBACK_LATERAL || along < MIN_NORMAL_DOT) return NaN;
+    const tv = (vnx * (px - x) + vny * (py - y) + vnz * (pz - z)) / along;
+    const gd = this.guard;
+    if (gd && (!(Math.abs(tv) <= gd.maxT) || vnx * gd.nx + vny * gd.ny + vnz * gd.nz < TRACE_NORMAL_DOT)) return NaN;
     this.hitVertex = this.wRep[v];
-    return (vnx * (px - x) + vny * (py - y) + vnz * (pz - z)) / along;
+    return tv;
   }
 
   /** 直前の heightAt で読んだ点の法線（三角形の頂点の法線を重心座標で補う）。 */
@@ -449,6 +488,17 @@ export class SurfaceSampler {
   }
 
   private vertexTri: Int32Array | null = null;
+
+  /** 頂点の面の番号（面の番号が無ければ -1）。B-rep の表示用データは面ごとに頂点を持つので 1 つに決まる。 */
+  faceOfVertex(v: number): number {
+    if (!this.triFace) return -1;
+    if (!this.vertexTri) {
+      this.vertexTri = new Int32Array(this.pos.length / 3).fill(-1);
+      for (let t = 0; t < this.idx.length; t++) if (this.vertexTri[this.idx[t]] < 0) this.vertexTri[this.idx[t]] = (t / 3) | 0;
+    }
+    const t = this.vertexTri[v];
+    return t >= 0 ? this.triFace[t] : -1;
+  }
 
   /** 三角形の索引（外接箱が重なるセルに登録。初めて要るときに作る）。big はセルが多すぎて登録しなかった大きな三角形。 */
   private triGrid: { start: Int32Array; items: Int32Array; mask: number; big: Int32Array } | null = null;
@@ -975,23 +1025,56 @@ export function curvatureSpacing(radius: number, area: number, edge: number): nu
  * 読めた点の数を返す（途中で面が切れたらそこまで）。r はピンの半径（0 なら三角形の上の高さのまま）。
  */
 function traceSide(sm: SurfaceSampler, px: number, py: number, pz: number, n: V3, d: V3, sign: number, steps: number, step: number, out: Float64Array, r = 0): number {
+  // CAD（B-rep）は前の点から連続した面だけを読み、面の隙間は TRACE_MAX_MISS 歩まで飛び越す（TRACE_JUMP 参照）。
+  const brep = sm.triFace !== null;
   let prev = 0;
   let prev2 = 0;
-  for (let k = 1; k <= steps; k++) {
-    const s = sign * k * step;
-    // 前の 2 点の高さから次の高さを予想し、その近くの面を探す（曲がった面でも外れないように）。
-    const pred = k === 1 ? 0 : k === 2 ? prev * 2 : 2 * prev - prev2;
-    const x = px + d[0] * s + n[0] * pred;
-    const y = py + d[1] * s + n[1] * pred;
-    const z = pz + d[2] * s + n[2] * pred;
-    const t = sm.readHeight(x, y, z, n[0], n[1], n[2], r);
-    if (!Number.isFinite(t)) return k - 1;
-    const h = pred + t;
-    out[k - 1] = h;
-    prev2 = prev;
-    prev = h;
+  let last = 0;
+  let miss = 0;
+  let gn: V3 = n;
+  try {
+    for (let k = 1; k <= steps; k++) {
+      const s = sign * k * step;
+      // 前の 2 点の高さから次の高さを予想し、その近くの面を探す（曲がった面でも外れないように）。
+      const pred = k === 1 ? 0 : k === 2 ? prev * 2 : 2 * prev - prev2;
+      const x = px + d[0] * s + n[0] * pred;
+      const y = py + d[1] * s + n[1] * pred;
+      const z = pz + d[2] * s + n[2] * pred;
+      if (brep) sm.setTraceGuard(gn, Math.max(step * TRACE_JUMP, sm.edge * 0.5) * (1 + miss));
+      const t = sm.readHeight(x, y, z, n[0], n[1], n[2], r);
+      if (!Number.isFinite(t)) {
+        if (!brep || miss >= TRACE_MAX_MISS) break;
+        miss++;
+        out[k - 1] = NaN;
+        prev2 = prev;
+        prev = pred;
+        continue;
+      }
+      const h = pred + t;
+      out[k - 1] = h;
+      prev2 = prev;
+      prev = h;
+      last = k;
+      miss = 0;
+      if (brep) {
+        const hn = sm.normalAtHit();
+        if (hn) gn = hn;
+      }
+    }
+  } finally {
+    if (brep) sm.setTraceGuard(null);
   }
-  return steps;
+  // 飛び越した歩の高さを前後の読めた点から直線で補う（中心の点は高さ 0）。
+  for (let i = 0; i < last; i++) {
+    if (Number.isFinite(out[i])) continue;
+    let j = i;
+    while (j < last && !Number.isFinite(out[j])) j++;
+    const h0 = i > 0 ? out[i - 1] : 0;
+    const h1 = out[j];
+    for (let m = i; m < j; m++) out[m] = h0 + ((h1 - h0) * (m - i + 1)) / (j - i + 1);
+    i = j;
+  }
+  return last;
 }
 
 /** 断面（中心 z0、左右 steps 点ずつ・間隔 step。読めた数 nl・nr）の上側の凸包の中心での高さ − z0（凹みの深さ。0 以上）。 */
@@ -1448,6 +1531,9 @@ export function interpolate(sm: SurfaceSampler, picked: Int32Array, pointValue: 
     table.push(Math.floor(pos[v * 3] / spacing), Math.floor(pos[v * 3 + 1] / spacing), Math.floor(pos[v * 3 + 2] / spacing), 0, k, next);
   }
   const r2 = (spacing * 1.5) ** 2;
+  // CAD（B-rep）は同じ面の解析点があればそれだけで補う（隣の関係ない面の値がにじまないように）。
+  const brep = sm.triFace !== null;
+  const pickedFace = brep ? Int32Array.from(picked, (v) => sm.faceOfVertex(v)) : null;
   for (let i = 0; i < nVert; i++) {
     if (mask && !mask[i]) continue;
     const cx = Math.floor(pos[i * 3] / spacing);
@@ -1457,11 +1543,32 @@ export function interpolate(sm: SurfaceSampler, picked: Int32Array, pointValue: 
     let sv = 0;
     let nearD = Infinity;
     let nearOk = false;
+    let face = -1;
+    let sameFace = false;
+    if (pickedFace) {
+      face = sm.faceOfVertex(i);
+      if (face >= 0)
+        for (let dx = -1; dx <= 1 && !sameFace; dx++)
+          for (let dy = -1; dy <= 1 && !sameFace; dy++)
+            for (let dz = -1; dz <= 1 && !sameFace; dz++)
+              for (let k = table.head(cx + dx, cy + dy, cz + dz); k >= 0; k = next[k]) {
+                if (pickedFace[k] !== face || !Number.isFinite(pointValue[k])) continue;
+                const v = picked[k];
+                const ddx = pos[v * 3] - pos[i * 3];
+                const ddy = pos[v * 3 + 1] - pos[i * 3 + 1];
+                const ddz = pos[v * 3 + 2] - pos[i * 3 + 2];
+                if (ddx * ddx + ddy * ddy + ddz * ddz <= r2) {
+                  sameFace = true;
+                  break;
+                }
+              }
+    }
     for (let dx = -1; dx <= 1; dx++)
       for (let dy = -1; dy <= 1; dy++)
         for (let dz = -1; dz <= 1; dz++)
           for (let k = table.head(cx + dx, cy + dy, cz + dz); k >= 0; k = next[k]) {
             const v = picked[k];
+            if (sameFace && pickedFace![k] !== face) continue;
             if (nrm[v * 3] * nrm[i * 3] + nrm[v * 3 + 1] * nrm[i * 3 + 1] + nrm[v * 3 + 2] * nrm[i * 3 + 2] < 0.5) continue;
             const ddx = pos[v * 3] - pos[i * 3];
             const ddy = pos[v * 3 + 1] - pos[i * 3 + 1];

@@ -118,6 +118,8 @@
           <select name="copy_from"><option value="">（複製しない）</option></select>
         </label>
         <label class="checkbox app-only"><input type="checkbox" name="copy_extensions" /> 複製元のインスタンス専用のスキル・サブエージェント（スキル研究室で昇格したもの）も複製する</label>
+        <label class="checkbox app-only"><input type="checkbox" name="copy_knowledge_refs" checked /> 複製元のナレッジの参照設定（他のインスタンスのナレッジの参照）を引き継ぐ</label>
+        <label class="checkbox app-only"><input type="checkbox" name="reference_source_knowledge" /> 複製元のナレッジ（コレクション）を参照する（取り込み直さずに同じ文書を検索できる）</label>
         <div class="error" id="create-instance-error"></div>
         <div class="modal-actions">
           <button type="button" class="btn-cancel">キャンセル</button>

@@ -138,7 +138,6 @@ def _graphic(obj) -> dict[str, Any]:
     import unicodedata
 
     from OCP.BRepAdaptor import BRepAdaptor_Curve
-    from OCP.GeomAbs import GeomAbs_Line
     from OCP.TopExp import TopExp_Explorer
     from OCP.TopoDS import TopoDS
 
@@ -160,9 +159,7 @@ def _graphic(obj) -> dict[str, Any]:
     while exp.More() and n < _GRAPHIC_MAX_SEGMENTS:
         try:
             curve = BRepAdaptor_Curve(TopoDS.Edge_s(exp.Current()))
-            a, b = curve.FirstParameter(), curve.LastParameter()
-            steps = 1 if curve.GetType() == GeomAbs_Line else _GRAPHIC_CURVE_STEPS
-            pts = [curve.Value(a + (b - a) * k / steps) for k in range(steps + 1)]
+            pts = [curve.Value(t) for t in _graphic_params(curve)]
             for p, q in zip(pts, pts[1:]):
                 coords.extend(rnd(v, 4) for v in (p.X(), p.Y(), p.Z(), q.X(), q.Y(), q.Z()))
                 n += 1
@@ -172,6 +169,34 @@ def _graphic(obj) -> dict[str, Any]:
     if coords:
         out["graphic"] = coords
     return out
+
+
+def _graphic_params(curve) -> list[float]:
+    """PMI の図形の曲線を折れ線にするときのパラメーター（両端を含む昇順）。
+
+    STEP の POLYLINE は OCCT では次数 1 の B-spline の 1 本のエッジになる（文字のストロークは 1 本で十数頂点）。
+    これを等間隔に分けると実際の頂点を通らず、字形の角が丸まって潰れ、文字として読めなくなっていた。
+    B-spline は節点（次数 1 なら頂点そのもの）を必ず通し、次数 2 以上は節点の間をさらに分ける。
+    """
+    from OCP.GeomAbs import GeomAbs_BSplineCurve, GeomAbs_Line
+
+    a, b = curve.FirstParameter(), curve.LastParameter()
+    kind = curve.GetType()
+    if kind == GeomAbs_Line:
+        return [a, b]
+    if kind == GeomAbs_BSplineCurve:
+        bs = curve.BSpline()
+        knots = [bs.Knot(i) for i in range(1, bs.NbKnots() + 1)]
+        knots = sorted({a, b, *(k for k in knots if a < k < b)})
+        if bs.Degree() <= 1:
+            return knots
+        # 1 区間あたりの分け数（区間が多い曲線は細かく分けすぎない。少なくとも 2）
+        sub = max(2, -(-_GRAPHIC_CURVE_STEPS // max(len(knots) - 1, 1)))
+        params = [knots[0]]
+        for k0, k1 in zip(knots, knots[1:]):
+            params.extend(k0 + (k1 - k0) * j / sub for j in range(1, sub + 1))
+        return params
+    return [a + (b - a) * k / _GRAPHIC_CURVE_STEPS for k in range(_GRAPHIC_CURVE_STEPS + 1)]
 
 
 def _dimension(obj) -> dict[str, Any]:

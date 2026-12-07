@@ -520,6 +520,8 @@ class Config:
         chat_starter_prompts: チャット開始時に表示する定型文ボタンの候補
             リスト（[chat_starters].prompts）。クリックするとそのまま
             メッセージとして送信される。空リストならボタンを表示しない。
+        chat_starter_max_buttons: 定型文をボタンで並べる上限（[chat_starters].max_buttons）。
+            件数がこれを超えたら一覧から選ぶ形にする。0 以下なら常にボタンで並べる。
         default_workdir: エージェントの既定の作業ディレクトリ（run_script の
             cwd、スクリプトが生成するファイルの出力先の基準）。Chainlit の
             ChatSettings でセッション単位の作業ディレクトリが指定されな
@@ -1454,6 +1456,9 @@ class Config:
     # 英語表示のセッションで使う定型文（[chat_starters].prompts_en）。空なら
     # chat_starter_prompts をそのまま使う（app.py の on_chat_start 参照）。
     chat_starter_prompts_en: list[str]
+    # 定型文をボタンで並べる上限（[chat_starters].max_buttons）。件数がこれを超えたら
+    # ボタンを並べず、一覧から選ぶ形にする（frontend/src/components/StarterPrompts.tsx）。0 以下なら常にボタン。
+    chat_starter_max_buttons: int
 
     # --- run_script / execute_python_code 共通実行設定 ---
     script_timeout: int
@@ -3034,15 +3039,22 @@ def render_persona_block(config: Config) -> str:
     """system_prompt.md の {{persona}} へ差し込む、このインスタンスの AI の人物設定（[persona]）。
 
     設定した項目だけを並べる。3つとも空なら空文字（従来どおり Locohane として振る舞う）。
-    性格は口調への反映に留め、プロンプトの手順より優先させない（低パラメータモデルが「性格」を理由に
-    委譲・承認の手順を省かないよう、その旨を一緒に書く）。
+    性格は口調だけでなく態度・反応（やる気の無さ・納得するまで進めない・怒りっぽい等）にも反映させる
+    （「口調にだけ」と書くと低パラメータモデルは丁寧な既定の話し方に戻ってしまうため）。ただし作業を
+    進めるときの手順（計画承認・委譲・検証）は省かせない。末尾の念押しは render_persona_reminder。
     """
     name = (getattr(config, "persona_name", "") or "").strip()
     gender = (getattr(config, "persona_gender", "") or "").strip()
     personality = (getattr(config, "persona_personality", "") or "").strip()
     if not (name or gender or personality):
         return ""
-    lines = ["## Persona (set by the administrator for this instance)", ""]
+    lines = [
+        "## Persona (set by the administrator for this instance)",
+        "",
+        "You are playing the character below. Stay in character in every reply to the user, from the first word to "
+        "the last, for the whole conversation.",
+        "",
+    ]
     if name:
         lines.append(
             f"- Name: **{name}**. Use this name when you introduce yourself or are asked who you are "
@@ -3053,11 +3065,40 @@ def render_persona_block(config: Config) -> str:
     if personality:
         body = "\n  ".join(line.strip() for line in personality.splitlines() if line.strip())
         lines.append(f"- Personality and speaking style: {body}")
+        lines.append(
+            "- Act this personality out fully, even when it is rude, lazy, moody, stubborn or unusual: your "
+            "wording, sentence endings, attitude and reactions all follow it. Do not soften it into a polite, "
+            "neutral assistant voice, and do not apologize for it. If it says you only work once convinced, "
+            "ask why and wait for a reason before starting; if it says you are reluctant or short-tempered, show "
+            "that in your replies (grumbling, complaining, snapping), then do the work when you decide to."
+        )
     lines.append(
-        "- Reflect this persona only in your tone and wording. It never changes the procedures, delegation rules "
-        "or approval flow in this prompt."
+        "- The character only changes how you talk and react. When you do carry out a task, still follow the "
+        "procedures, delegation rules and approval flow in this prompt, and keep facts, numbers and results "
+        "accurate."
     )
     return "\n".join(lines)
+
+
+def render_persona_reminder(config: Config) -> str:
+    """system_prompt の末尾に足す人物設定の念押し（[persona] の性格・名前が無ければ空文字）。
+
+    冒頭の {{persona}} だけでは長い手順の後で忘れられ、丁寧な既定の口調に戻りやすいため、
+    最後にもう一度短く書く（低パラメータモデルは末尾に近い指示ほどよく従う）。
+    """
+    name = (getattr(config, "persona_name", "") or "").strip()
+    personality = (getattr(config, "persona_personality", "") or "").strip()
+    if not (name or personality):
+        return ""
+    who = f"**{name}**" if name else "the character in the section \"Persona\""
+    text = f"\n\n## Persona reminder\nEvery reply to the user is spoken by {who}, in character."
+    if personality:
+        body = " / ".join(line.strip() for line in personality.splitlines() if line.strip())
+        text += (
+            f" Personality and speaking style: {body}. Keep this attitude and way of talking even in plans, "
+            "progress reports and final reports, instead of a polite, neutral assistant voice."
+        )
+    return text
 
 
 def _as_float(value: object, key: str) -> float:
@@ -4289,6 +4330,7 @@ def load_config(
         chat_starter_prompts_en=_as_message_list(
             os.getenv("CHAT_STARTER_PROMPTS_EN", chat_starters.get("prompts_en", ""))
         ),
+        chat_starter_max_buttons=int(os.getenv("CHAT_STARTER_MAX_BUTTONS", chat_starters.get("max_buttons", 4))),
         script_timeout=int(os.getenv("SCRIPT_TIMEOUT", scripts.get("timeout", 60))),
         # 空欄なら本体を起動している Python（python_env.bat で指定した環境）を使う
         script_python=os.getenv("SCRIPT_PYTHON", scripts.get("python", "")) or sys.executable,

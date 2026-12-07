@@ -1829,7 +1829,12 @@ def _register_instance_settings_route() -> None:
         # ログイン画面から使うため認証なしで返す（frontend/src/i18n.tsx 参照）。
         # assistant_name: 会話欄で AI の回答の上に出す名前（[persona] name。空なら名前の行を出さず従来の見た目のまま。
         # MessageThread.tsx）。ヘッダー等と同じくログイン前に見えてよい表示用の値。
-        return {"default_language": _config.ui_default_language, "assistant_name": _config.persona_name}
+        # starter_max_buttons: 定型文をボタンで並べる上限（[chat_starters].max_buttons。超えたら一覧から選ぶ。StarterPrompts.tsx）。
+        return {
+            "default_language": _config.ui_default_language,
+            "assistant_name": _config.persona_name,
+            "starter_max_buttons": _config.chat_starter_max_buttons,
+        }
 
     @_asgi_app.get("/public/settings/{filename}")
     async def _serve_settings_file(filename: str):

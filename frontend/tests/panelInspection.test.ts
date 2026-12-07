@@ -188,3 +188,59 @@ test('smoothed curvature: sign and principal directions on a cylinder', () => {
   assert.ok(Math.abs(out[0] - 1 / 200) < 0.0002, `k1 ${out[0]}`);
   assert.ok(Math.abs(out[1]) < 0.0002, `k2 ${out[1]}`);
 });
+
+/**
+ * CAD（B-rep。面の番号を持つ）の面: 球（R 500）を 10 mm 幅の帯の面に分け、x = 23〜27 に面の隙間（縫い合わされていない
+ * IGES のパッチの間のすき間のつもり）を空け、15 mm 下に別の平らな面（大きな三角形 2 つ）を置く。
+ */
+function brepWithGap() {
+  const R = 500;
+  const f = (x: number, y: number) => -(R - Math.sqrt(R * R - x * x - y * y));
+  const faces: number[][] = [];
+  const s = 2;
+  for (let x0 = -60; x0 < 60; x0 += 10) {
+    const tris: number[] = [];
+    for (let x = x0; x < x0 + 10; x += s) {
+      if (x + s > 23 && x < 27) continue;
+      for (let y = -60; y < 60; y += s) {
+        const a = [x, y, f(x, y)];
+        const b = [x + s, y, f(x + s, y)];
+        const c = [x + s, y + s, f(x + s, y + s)];
+        const d = [x, y + s, f(x, y + s)];
+        tris.push(...a, ...b, ...c, ...a, ...c, ...d);
+      }
+    }
+    faces.push(tris);
+  }
+  faces.push([-80, -80, -15, 80, -80, -15, 80, 80, -15, -80, -80, -15, 80, 80, -15, -80, 80, -15]);
+  const all = faces.flat();
+  const P = new Float32Array(all);
+  const I = new Uint32Array(P.length / 3).map((_, k) => k);
+  const N = new Float32Array(P.length);
+  for (let i = 0; i < P.length / 3; i++) {
+    const x = P[i * 3];
+    const y = P[i * 3 + 1];
+    if (P[i * 3 + 2] === -15) N.set([0, 0, 1], i * 3);
+    else {
+      const l = R;
+      N.set([-x / l, -y / l, Math.sqrt(R * R - x * x - y * y) / l], i * 3);
+    }
+  }
+  const faceRanges: [number, number][] = [];
+  let start = 0;
+  for (const t of faces) {
+    faceRanges.push([start, t.length / 9]);
+    start += t.length / 9;
+  }
+  return { sm: new SurfaceSampler({ positions: P, indices: I, normals: N, faceRanges }), P, exact: R - Math.sqrt(R * R - 50 * 50) };
+}
+
+test('CAD faces: a read across a gap between unsewn patches does not land on another face below', () => {
+  const { sm, P, exact } = brepWithGap();
+  const ctx = gauge(sm, { direction: 'x', edgeShrink: false });
+  // x = 0 から +25 の読みが隙間に落ちる。前は 15 mm 下の面を読み、−15 前後の値になっていた。
+  for (const [x, y] of [[0, 0], [0, 20], [-2, -30]]) {
+    const v = valueAt(ctx, vertexAt(P, x, y));
+    assert.ok(Math.abs(v - exact) < 0.05, `value ${v} vs ${exact}`);
+  }
+});

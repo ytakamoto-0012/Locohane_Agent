@@ -398,3 +398,35 @@ def test_read_instance_backward_compat_missing_headless_watch_keys(root):
     reread = inst.read_instance(root, "test2")
     assert reread.headless is True
     assert reread.watch is False
+
+
+def test_create_instance_inherits_knowledge_references(root):
+    """複製元のナレッジの参照を引き継ぎ、選んだときは複製元自身のコレクションも参照として加える。"""
+    from src.config import load_config
+    from src.vector_db import catalog as vcat
+
+    inst.ensure_default_instance(root)
+    inst.create_instance(root, CONFIG_INI_PATH, name="other")
+    inst.create_instance(root, CONFIG_INI_PATH, name="source")
+
+    def cfg(name):
+        return load_config(config_path=CONFIG_INI_PATH, overrides_path=inst.overrides_path(root, name), instance_name=name)
+
+    with vcat.open_catalog(cfg("other").vector_db_dir) as c:
+        c.create("manuals", "C:/docs/manuals")
+    with vcat.open_catalog(cfg("source").vector_db_dir) as c:
+        c.create("specs", "C:/docs/specs")
+        c.add_reference("man_ref", "other", "manuals")
+
+    # 既定（どちらも False）では何も引き継がない
+    inst.create_instance(root, CONFIG_INI_PATH, name="plain", copy_from="source")
+    assert not vcat.catalog_exists(cfg("plain").vector_db_dir)
+
+    _, skipped = inst.create_instance(
+        root, CONFIG_INI_PATH, name="copy", copy_from="source", copy_knowledge_refs=True, reference_source_knowledge=True
+    )
+    assert skipped == []
+    with vcat.open_catalog(cfg("copy").vector_db_dir) as c:
+        refs = {(r.name, r.source_instance, r.source_collection) for r in c.list_references()}
+        assert c.list_collections() == []
+    assert refs == {("man_ref", "other", "manuals"), ("specs", "source", "specs")}

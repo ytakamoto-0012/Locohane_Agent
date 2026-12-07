@@ -160,6 +160,8 @@ EN: dict[str, str] = {
     "データ保存先がインスタンス {0!r} と重複しています（{1}）。[paths].common_data_dir を分けてください。": "The data location overlaps with instance {0!r} ({1}). Use separate [paths].common_data_dir values.",
     "ポート {0}:{1} は既にインスタンス {2!r} が使用しています。": "Port {0}:{1} is already used by instance {2!r}.",
     "複製元のインスタンス {0!r} が見つかりません。": "Source instance {0!r} not found.",
+    "ナレッジの参照（[vector_db] dir が複製元と同じ場所のため、参照も含めて共有しています）": "Knowledge references ([vector_db] dir is the same place as the source instance, so the references are shared as well)",
+    "ナレッジの参照 {0}（{1}）": "Knowledge reference {0} ({1})",
     "[{0}] {1}（インスタンスごとの上書きが効かない設定のため）": "[{0}] {1} (it cannot be overridden per instance)",
     "[{0}] {1}（スキル調整ワーカーでは使わない設定のため）": "[{0}] {1} (not used by a skill tuning worker)",
     "[{0}] {1}（Locohane 本体では使わない設定のため）": "[{0}] {1} (not used by a Locohane instance)",

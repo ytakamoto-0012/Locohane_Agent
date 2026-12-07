@@ -285,6 +285,10 @@ class CreateInstanceBody(BaseModel):
     kind: str = inst.KIND_APP
     # copy_from のインスタンス専用の拡張ディレクトリ（昇格済みのスキル・サブエージェント）も写すか
     copy_extensions: bool = False
+    # copy_from のナレッジの参照（他のインスタンスのコレクションの参照）を引き継ぐか
+    copy_knowledge_refs: bool = False
+    # copy_from 自身のコレクションを参照として加えるか（取り込み直さずに同じ文書を検索できる）
+    reference_source_knowledge: bool = False
 
 
 @app.post("/api/instances")
@@ -305,6 +309,8 @@ def create_instance(
             copy_from=body.copy_from,
             kind=body.kind,
             copy_extensions=body.copy_extensions,
+            copy_knowledge_refs=body.copy_knowledge_refs,
+            reference_source_knowledge=body.reference_source_knowledge,
         )
     except inst.InstanceError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -318,6 +324,8 @@ def create_instance(
             "copy_from": body.copy_from,
             "kind": body.kind,
             "copy_extensions": body.copy_extensions,
+            "copy_knowledge_refs": body.copy_knowledge_refs,
+            "reference_source_knowledge": body.reference_source_knowledge,
             "skipped_settings": skipped,
         },
     )

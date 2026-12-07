@@ -252,8 +252,8 @@ def test_two_datum_holes_with_round_pins_recover_the_position() -> None:
         A.align(target, index, "datum", start=np.eye(4), datums={**datums, "H2": _pt(T_true, [55, 80, 0])})
 
 
-def test_priority_order_puts_the_datum_holes_before_b_and_c() -> None:
-    # 当て面 A と穴 2 本で 6 自由度が決まるので、後の段の B（板の縁からずれた点）は効かない。
+def test_priority_order_puts_the_datum_holes_first() -> None:
+    # 検査具と同じく穴 1・穴 2・当て面 A の順。この 3 つで 6 自由度が決まるので、後の段の B（板の縁からずれた点）は効かない。
     pos, tris = _plate_with_holes([(30, 40), (80, 40)])
     index = A.SurfaceIndex(pos, tris)
     T_true = np.eye(4)
@@ -266,7 +266,7 @@ def test_priority_order_puts_the_datum_holes_before_b_and_c() -> None:
         "H2": _hole(T_true, (80, 40), 10.0, 10.0),
     }
     T, info = A.align(target, index, "datum", start=np.eye(4), datums=datums, pad_radius=10)
-    assert list(info["datums"]) == ["A", "H1", "H2", "B"]
+    assert list(info["datums"]) == ["H1", "H2", "A", "B"]
     assert np.allclose(T, T_true, atol=1e-3)
 
 
@@ -405,3 +405,85 @@ def test_weld_treats_negative_zero_as_the_same_vertex() -> None:
     upos, inv = weld(pos)
     assert len(upos) == 2
     assert inv[0] == inv[1] and inv[2] == inv[3]
+
+
+def _scan_sheet(holes: list[tuple[float, float, float]], jitter: float = 0.0, seed: int = 0) -> tuple[np.ndarray, np.ndarray]:
+    """z=0 のスキャンのような板（100×100、0.8 mm の格子を少し乱した点の Delaunay）に、壁の無い丸い開口がある形。
+
+    holes は (cx, cy, r)。jitter は開口の縁の点の半径方向の乱れ（ATOS 等のスキャンのガタガタな縁のつもり）。
+    """
+    from scipy.spatial import Delaunay
+
+    rng = np.random.default_rng(seed)
+    g = np.arange(0, 100.0001, 0.8)
+    xx, yy = np.meshgrid(g, g)
+    pts = np.stack([xx.ravel(), yy.ravel()], axis=1)
+    inner = (pts > 0.5).all(axis=1) & (pts < 99.5).all(axis=1)
+    pts[inner] += rng.uniform(-0.2, 0.2, size=(int(inner.sum()), 2))
+    for cx, cy, r in holes:
+        pts = pts[np.hypot(pts[:, 0] - cx, pts[:, 1] - cy) > r + 0.4]
+    for cx, cy, r in holes:
+        n = max(24, int(2 * np.pi * r / 0.5))
+        a = np.linspace(0, 2 * np.pi, n, endpoint=False)
+        rr = r + rng.uniform(-jitter, jitter, size=n)
+        pts = np.concatenate([pts, np.stack([cx + rr * np.cos(a), cy + rr * np.sin(a)], axis=1)])
+    tris = Delaunay(pts).simplices
+    cen = pts[tris].mean(axis=1)
+    keep = np.ones(len(tris), dtype=bool)
+    for cx, cy, r in holes:
+        keep &= np.hypot(cen[:, 0] - cx, cen[:, 1] - cy) > r - jitter
+    tris = tris[keep]
+    pos = np.concatenate([pts, np.zeros((len(pts), 1))], axis=1)
+    return pos, tris.astype(np.int64)
+
+
+def test_reference_hole_is_not_pulled_by_a_nearby_opening() -> None:
+    # ⌀16.1 の穴の 16 mm 先に ⌀6 の別の開口。以前は 2.5 × 半径（20 mm）以内の縁の点をまとめて円を当てはめ、
+    # 予想の中心が 2〜3 mm ずれていると、中心が 3 mm ほど別の開口の方へずれた（ピンとの隙間 0.5 mm より大きい）。
+    pos, tris = _scan_sheet([(50, 50, 8.05), (66, 50, 3.0)])
+    index = A.SurfaceIndex(pos, tris)
+    for start in ([50.8, 49.5, 0], [52.0, 48.5, 0], [53.0, 51.0, 0]):
+        got = A.fit_reference_hole(index, np.array(start), np.array([0, 0, 1.0]), 8.05)
+        assert got is not None
+        c, r = got
+        assert np.allclose(c, [50, 50, 0], atol=0.05) and r == pytest.approx(8.05, abs=0.1)
+
+
+def test_reference_hole_on_a_jagged_scan_edge_with_noise_holes() -> None:
+    # ATOS 等のスキャンの穴の縁（±0.3 mm のガタガタ）と、近くのスキャンの欠け（小さい開口）。
+    pos, tris = _scan_sheet([(40, 60, 8.05), (47, 70, 1.2), (30, 52, 0.9)], jitter=0.3, seed=3)
+    index = A.SurfaceIndex(pos, tris)
+    got = A.fit_reference_hole(index, np.array([41.5, 58.7, 0]), np.array([0, 0, 1.0]), 8.0)
+    assert got is not None
+    c, r = got
+    # 半径は縁の凹凸の内側寄り（三角形は凹んだ所までしか無い）に読むので、径は緩く比べる。中心が合っていればよい。
+    assert np.allclose(c, [40, 60, 0], atol=0.12) and r == pytest.approx(8.05, abs=0.4)
+
+
+def test_reference_hole_picks_the_nearest_similar_hole_and_skips_half_holes() -> None:
+    # 同じ径の穴が 2 つあれば、予想の中心に近い方。径の違う穴・板の縁の半円の切り欠きは対応穴にしない。
+    pos, tris = _scan_sheet([(30, 50, 5.0), (52, 50, 5.0), (40, 30, 10.0), (70, 100, 5.0)])
+    index = A.SurfaceIndex(pos, tris)
+    a = np.array([0, 0, 1.0])
+    c, _r = A.fit_reference_hole(index, np.array([38.0, 50, 0]), a, 5.0)
+    assert np.allclose(c, [30, 50, 0], atol=0.05)
+    c, _r = A.fit_reference_hole(index, np.array([44.0, 50, 0]), a, 5.0)
+    assert np.allclose(c, [52, 50, 0], atol=0.05)
+    # (40, 30) は ⌀20 の穴で ⌀10 とは違う。(70, 100) は板の縁で半分しか無い。
+    assert A.fit_reference_hole(index, np.array([40.0, 30, 0]), a, 5.0) is None
+    assert A.fit_reference_hole(index, np.array([70.0, 97, 0]), a, 5.0) is None
+
+
+def test_datum_holes_align_a_scan_with_nearby_openings() -> None:
+    # 基準穴のそばに小さい開口があるスキャンの板を、穴 2 本と当て面 A で合わせる（以前は対応穴の中心が別の開口へ
+    # 引かれて、位置合わせが回転・ずれていた）。
+    pos, tris = _scan_sheet([(30, 40, 8.05), (46, 40, 3.0), (75, 40, 8.05), (75, 56, 2.5)], jitter=0.15, seed=5)
+    index = A.SurfaceIndex(pos, tris)
+    T_true = np.eye(4)
+    T_true[:3, :3] = A.rotation(np.radians([0, 0, 1.0]))
+    T_true[:3, 3] = [2.0, -1.5, 0.2]
+    target = A.TargetMesh(_moved(T_true, pos), tris, [[0, len(tris)]])
+    datums = {"A": _pt(T_true, [55, 80, 0]), "H1": _hole(T_true, (30, 40), 16.1, 16.1), "H2": _hole(T_true, (75, 40), 16.1, 16.1)}
+    T, info = A.align(target, index, "datum", start=np.eye(4), datums=datums, pad_radius=10)
+    assert info["datums"]["H1"]["offset"] < 0.05 and info["datums"]["H2"]["offset"] < 0.05
+    assert np.allclose(T[:3, :3], T_true[:3, :3], atol=2e-3) and np.allclose(T[:3, 3], T_true[:3, 3], atol=0.1)

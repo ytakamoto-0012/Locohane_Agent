@@ -1,7 +1,8 @@
 """AI の人物設定（[persona] name / gender / personality）をシステムプロンプトの Identity に差し込むこと。
 
 - 3つとも空（既定）なら何も差し込まず、{{persona}} の行ごと消える（従来どおり Locohane として振る舞う）。
-- 設定した項目だけを差し込み、性格は手順より優先しない旨を一緒に書く。
+- 設定した項目だけを差し込み、性格は口調だけでなく態度・反応にも反映させる（丁寧な既定の話し方に戻さない）。
+  作業するときの手順（承認・委譲・検証）は省かせない旨も一緒に書く。末尾にも念押しを足す。
 - インスタンス別の config_overrides.json（設定ダッシュボードの「表示設定」タブが保存する）でも変えられる。
 """
 
@@ -61,7 +62,26 @@ def test_overrides_insert_persona_into_identity(monkeypatch, tmp_path):
     assert "- Gender: 女性" in identity
     # 自由記述のため ${...} は展開しない（展開の後に差し込む）
     assert "- Personality and speaking style: 明るく丁寧\n  結論から短く話す。${not_a_var}" in identity
-    assert "never changes the procedures" in identity
+    assert "Do not soften it into a polite" in identity
+    assert "still follow the procedures, delegation rules and approval flow" in identity
+    # 末尾（応答言語の指示より前）にも念押しがある
+    tail = prompt[prompt.index("## Persona reminder") :]
+    assert "**こはね**" in tail and "明るく丁寧 / 結論から短く話す。${not_a_var}" in tail
+
+
+def test_reminder_is_absent_without_persona(monkeypatch, tmp_path):
+    cfg = _config(monkeypatch, tmp_path)
+    assert "## Persona reminder" not in _prompt(cfg)
+
+
+def test_reminder_without_personality_names_the_character():
+    from types import SimpleNamespace
+
+    from src.config import render_persona_reminder
+
+    assert render_persona_reminder(SimpleNamespace(persona_name="", persona_personality="")) == ""
+    text = render_persona_reminder(SimpleNamespace(persona_name="こはね", persona_personality=""))
+    assert "**こはね**" in text and "Personality" not in text
 
 
 def test_only_set_items_are_rendered():

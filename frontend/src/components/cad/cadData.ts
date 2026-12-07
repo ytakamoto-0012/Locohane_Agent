@@ -468,7 +468,7 @@ export interface CadDatumReport {
 
 /**
  * データムの名前。A〜D（D は任意）は点のデータム、H1・H2 は基準穴（A〜D とは別の枠。2 本まで）。
- * 優先の順は A → H1 → H2 → B → C（D は最後の段に低い重み。src/cad/align.py の PRIORITY_ORDER）。
+ * 優先の順は H1 → H2 → A → B → C（D は最後の段に低い重み。src/cad/align.py の PRIORITY_ORDER）。
  */
 export type PointDatumName = 'A' | 'B' | 'C' | 'D';
 export type HoleDatumName = 'H1' | 'H2';

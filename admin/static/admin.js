@@ -763,6 +763,8 @@ function openCreateInstanceModal() {
       copy_from: form.get("copy_from") || null,
       kind: form.get("kind") || "app",
       copy_extensions: form.get("copy_extensions") === "on",
+      copy_knowledge_refs: form.get("copy_knowledge_refs") === "on",
+      reference_source_knowledge: form.get("reference_source_knowledge") === "on",
     };
     try {
       const created = await api("/api/instances", { method: "POST", body });

@@ -328,3 +328,137 @@ def test_rect_datum_hole_leaves_the_long_direction_free() -> None:
     assert -7 < moved[0] - 30 < 0
     assert moved[1] - 40 == pytest.approx(-2.0, abs=0.05)
     assert info["datums"]["H1"]["clearance"] == pytest.approx(2.0)
+
+
+# ---------------------------------------------------------------------------
+# 長穴（片側に直線のある、角 R が幅の半分の角 R の四角）に丸ピン
+# ---------------------------------------------------------------------------
+
+
+def _stadium(w: float, h: float, step: float = 0.5) -> tuple[np.ndarray, np.ndarray]:
+    """中心が原点、長い向きが x の長穴の輪郭の点（step 間隔）と、その外向きの法線。"""
+    r, half = h / 2, (w - h) / 2
+    per = 4 * half + 2 * math.pi * r
+    pts, nrm = [], []
+    for s in np.arange(0, per, step):
+        if s < 2 * half:
+            pts.append([-half + s, -r])
+            nrm.append([0, -1])
+            continue
+        s -= 2 * half
+        if s < math.pi * r:
+            t = -math.pi / 2 + s / r
+            pts.append([half + r * math.cos(t), r * math.sin(t)])
+            nrm.append([math.cos(t), math.sin(t)])
+            continue
+        s -= math.pi * r
+        if s < 2 * half:
+            pts.append([half - s, r])
+            nrm.append([0, 1])
+            continue
+        t = math.pi / 2 + (s - 2 * half) / r
+        pts.append([-half + r * math.cos(t), r * math.sin(t)])
+        nrm.append([math.cos(t), math.sin(t)])
+    return np.array(pts), np.array(nrm, float)
+
+
+def _slot_profile(w: float, h: float) -> dict:
+    return {"shape": "roundedRectangle", "width": w, "height": h, "cornerRadius": h / 2}
+
+
+def _scan_sheet_with_slots(
+    slots: list[tuple[float, float, float, float]], circles: list[tuple[float, float, float]], jitter: float = 0.0, seed: int = 0
+) -> tuple[np.ndarray, np.ndarray]:
+    """z=0 のスキャンのような板（100×100、0.8 mm の格子を少し乱した点の Delaunay）に、壁の無い長穴 (cx, cy, w, h)（長い向きは x）と
+    丸い開口 (cx, cy, r) がある形。jitter は縁の点の法線方向の乱れ（ATOS 等のスキャンのガタガタな縁のつもり）。"""
+    from scipy.spatial import Delaunay
+
+    rng = np.random.default_rng(seed)
+    g = np.arange(0, 100.0001, 0.8)
+    xx, yy = np.meshgrid(g, g)
+    pts = np.stack([xx.ravel(), yy.ravel()], axis=1)
+    inner = (pts > 0.5).all(axis=1) & (pts < 99.5).all(axis=1)
+    pts[inner] += rng.uniform(-0.2, 0.2, size=(int(inner.sum()), 2))
+
+    def sd(p: np.ndarray) -> np.ndarray:
+        d = np.full(len(p), np.inf)
+        for cx, cy, w, h in slots:
+            d = np.minimum(d, profile_sdf(_slot_profile(w, h), p - [cx, cy]))
+        for cx, cy, r in circles:
+            d = np.minimum(d, np.hypot(p[:, 0] - cx, p[:, 1] - cy) - r)
+        return d
+
+    pts = pts[sd(pts) > 0.4]
+    edges = []
+    for cx, cy, w, h in slots:
+        out, nrm = _stadium(w, h)
+        edges.append(out + rng.uniform(-jitter, jitter, size=(len(out), 1)) * nrm + [cx, cy])
+    for cx, cy, r in circles:
+        n = max(24, int(2 * np.pi * r / 0.5))
+        a = np.linspace(0, 2 * np.pi, n, endpoint=False)
+        rr = r + rng.uniform(-jitter, jitter, size=n)
+        edges.append(np.stack([cx + rr * np.cos(a), cy + rr * np.sin(a)], axis=1))
+    pts = np.concatenate([pts, *edges])
+    tris = Delaunay(pts).simplices
+    tris = tris[sd(pts[tris].mean(axis=1)) > -jitter - 1e-9]
+    return np.concatenate([pts, np.zeros((len(pts), 1))], axis=1), tris.astype(np.int64)
+
+
+def _round_hole(T_true: np.ndarray, c: tuple[float, float], dia: float, pin: float) -> dict:
+    center = A.apply(np.linalg.inv(T_true), np.array([[c[0], c[1], 0.0]]))[0]
+    return {"type": "hole", "center": center.tolist(), "axis": (np.linalg.inv(T_true)[:3, :3] @ [0, 0, 1]).tolist(), "diameter": dia, "pin": pin}
+
+
+def test_slot_of_a_solid_and_its_mesh_is_a_rounded_rectangle_with_half_width_corners(tmp_path) -> None:
+    cq = pytest.importorskip("cadquery")
+    from src.cad.export_mesh import Options, shape_to_viewer_data
+    from src.cad.mesh_data import stl_to_viewer_data
+
+    plate = cq.Workplane("XY").box(120, 60, 10).faces(">Z").workplane().pushPoints([(-30, 0)]).slot2D(30, 10, 0).cutThruAll()
+    path = tmp_path / "slot.stl"
+    cq.exporters.export(plate, str(path), tolerance=0.1, angularTolerance=0.5)
+    for data in (shape_to_viewer_data(plate.val(), Options(), {"kind": "code"}), stl_to_viewer_data(path, max_triangles=1_000_000)):
+        slots = [f for f in data["features"] if f.get("shape") == "roundedRectangle"]
+        assert len(slots) == 1
+        s = slots[0]
+        # 粗い STL（tolerance 0.1）は弧の弦の分だけ小さく出る。
+        assert s["width"] == pytest.approx(30, abs=0.1) and s["height"] == pytest.approx(10, abs=0.1)
+        assert s["cornerRadius"] == pytest.approx(5, abs=0.1) and s["inscribedDiameter"] == pytest.approx(10, abs=0.1)
+
+
+def test_reference_slot_is_found_on_a_jagged_scan_next_to_another_opening() -> None:
+    # 長穴 30×10 の端から 2.3 mm 先に ⌀5 の開口。以前はまわりの縁の点をまとめて当てはめ、中心が長い向きに 3 mm ほど
+    # 開口の方へずれた。スキャンの縁は ±0.4 mm 乱れ、比較モデルの長穴は少し大きい（30.4×10.2）。
+    pos, tris = _scan_sheet_with_slots([(50, 50, 30.4, 10.2)], [(50, 61, 3.0), (70, 50, 2.5)], jitter=0.4, seed=3)
+    index = A.SurfaceIndex(pos, tris)
+    prof = _slot_profile(30, 10)
+    for start in ([55, 49, 0], [45, 51.5, 0], [52, 52, 0]):
+        for deg in (0, 3):
+            t = math.radians(deg)
+            c = A.fit_reference_profile(index, np.array(start, float), np.array([0, 0, 1.0]), np.array([math.cos(t), math.sin(t), 0]), prof)
+            assert c is not None and np.allclose(c, [50, 50, 0], atol=0.06)
+
+
+def test_round_pin_in_a_slot_recovers_the_position_on_cad_and_on_a_scan() -> None:
+    # よくある検査具: 丸穴に丸ピン（穴1）、長穴に丸ピン（穴2。長い向きは穴1 の方）。長穴のピンは幅と同じ太さで、
+    # 長い向きには動ける（穴1 からの距離のばらつきを逃がす）ので、z まわりの回転だけを決める。
+    slot_out, _n = _stadium(20, 8)
+    circle = np.stack([30 + 5 * np.cos(np.linspace(0, 2 * np.pi, 72, endpoint=False)), 40 + 5 * np.sin(np.linspace(0, 2 * np.pi, 72, endpoint=False))], axis=1)
+    cad = _plate_with_profile_holes([circle, slot_out + [75, 40]])
+    scan = _scan_sheet_with_slots([(75, 40, 20, 8)], [(30, 40, 5.0), (75, 51, 2.0)], jitter=0.3, seed=1)
+    for pos, tris in (cad, scan):
+        index = A.SurfaceIndex(pos, tris)
+        T_true = np.eye(4)
+        T_true[:3, :3] = A.rotation(np.radians([0, 0, 1.5]))
+        T_true[:3, 3] = [0.9, -0.7, 0.0]
+        target = A.TargetMesh(A.apply(np.linalg.inv(T_true), pos), tris, [[0, len(tris)]])
+        datums = {
+            "H1": _round_hole(T_true, (30, 40), 10.0, 10.0),
+            "H2": _profile_hole(T_true, (75, 40), [1, 0, 0], _slot_profile(20, 8), 8.0),
+            "A": _point(T_true, [55, 80, 0]),
+        }
+        T, info = A.align(target, index, "datum", start=np.eye(4), datums=datums, pad_radius=10)
+        assert info["datums"]["H2"]["shape"] == "roundedRectangle"
+        assert info["datums"]["H2"]["dof"] == 1
+        got = A.apply(T, A.apply(np.linalg.inv(T_true), np.array([[30.0, 40, 0], [75.0, 40, 0]])))
+        assert np.allclose(got, [[30, 40, 0], [75, 40, 0]], atol=0.08)

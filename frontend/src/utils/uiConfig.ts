@@ -6,6 +6,8 @@ export interface UiConfig {
   default_language?: string;
   /** 会話欄で AI の回答の上に出す名前（config.ini [persona] name。未設定なら空で、名前の行を出さない）。 */
   assistant_name?: string;
+  /** 定型文をボタンで並べる上限（config.ini [chat_starters] max_buttons）。超えたら一覧から選ぶ。0 以下なら常にボタン。 */
+  starter_max_buttons?: number;
 }
 
 /** 起動中は変わらない値のため、1回だけ取りに行き、使う所で同じ結果を共有する。 */
@@ -38,4 +40,23 @@ export function useAssistantName(): string {
     };
   }, []);
   return name;
+}
+
+/** 定型文をボタンで並べる上限（取れるまでは既定の 4。取れなければ既定のまま）。 */
+export const DEFAULT_STARTER_MAX_BUTTONS = 4;
+
+export function useStarterMaxButtons(): number {
+  const [max, setMax] = useState(DEFAULT_STARTER_MAX_BUTTONS);
+  useEffect(() => {
+    let alive = true;
+    fetchUiConfig()
+      .then((config) => {
+        if (alive && typeof config.starter_max_buttons === 'number') setMax(config.starter_max_buttons);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+  return max;
 }

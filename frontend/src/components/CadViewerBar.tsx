@@ -755,9 +755,9 @@ function CadViewerPanel({
   const sewnRef = useRef(false);
   // 縫合で data の穴・外周を書き換えたら増やす（穴・外周の一覧を使う表示を描き直すため）。
   const [topologyVersion, setTopologyVersion] = useState(0);
-  // PMI の 3D ラベルを出すか。
+  // PMI の 3D ラベルを出すか（既定でオン。PMI の無いモデルでは何も出ない。モデルの組ごとに前回の状態を戻す）。
   const pmiItems = useMemo(() => [...pmiById(data).values()], [data]);
-  const [pmiLabels, setPmiLabels] = useState(false);
+  const [pmiLabels, setPmiLabels] = useState(true);
   // 3D ビューア専用のタイムアウト（[cad_viewer] timeout_seconds）の残り秒数。
   const deadline = useRef(deadlineAt);
   const [remaining, setRemaining] = useState<number | null>(null);

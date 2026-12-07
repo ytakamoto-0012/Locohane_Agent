@@ -49,6 +49,8 @@ const I18N_EN = {
   "（複製しない）": "(do not copy)",
   "インスタンス {0} を作成しました。複製元の次の設定は引き継いでいません:\n\n{1}": "Created instance {0}. The following settings of the source were not carried over:\n\n{1}",
   "複製元のインスタンス専用のスキル・サブエージェント（スキル研究室で昇格したもの）も複製する": "Also copy the skills and sub-agents dedicated to the source instance (those promoted in Skill Lab)",
+  "複製元のナレッジの参照設定（他のインスタンスのナレッジの参照）を引き継ぐ": "Inherit the source instance's knowledge reference settings (references to other instances' knowledge)",
+  "複製元のナレッジ（コレクション）を参照する（取り込み直さずに同じ文書を検索できる）": "Reference the source instance's knowledge (collections), so the same documents can be searched without ingesting them again",
   "キャンセル": "Cancel",
   "作成": "Create",
   "インスタンス設定を編集": "Edit instance settings",

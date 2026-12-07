@@ -17,7 +17,7 @@ p について、T·p から基準モデルの表面までの符号付き距離�
     四角・角 R の四角・正多角形の穴（``profile``。src/cad/profile_holes.py）は、穴の形をピンの半径だけ内側へ縮めた形の中で
     ピンが動けるとし（隙間は向きごとに違う）、基準モデルの穴の中心はその形を壁の点に当てはめて求める。
 
-  ``datum_mode="priority"``（既定）は A → H1 → H2 → B → C の順に、各段で決める自由度の数を A=3・H1=2・H2=1・B=2・C=1
+  ``datum_mode="priority"``（既定）は H1 → H2 → A → B → C の順に、各段で決める自由度の数を H1=2・H2=1・A=3・B=2・C=1
   に限って合わせ（穴が無ければ 3-2-1 の位置決め）、先の段が決めた向きは後の段で動かさない（優先度付きの最小二乗）。
   D は最後の段に低い重み（``d_weight``）で加わり、先の段を優先したまま残りの向きにだけ効く。``"average"`` は全データムを同じ重みで
   1 段（6 自由度）の最小二乗にする（平均化）。
@@ -59,10 +59,12 @@ ICP_ITERATIONS = 60
 POINT_DATUMS = ("A", "B", "C", "D")
 HOLE_DATUMS = ("H1", "H2")
 DATUM_NAMES = POINT_DATUMS + HOLE_DATUMS
-# 優先のときの段の順と、各段で決める自由度の既定。当て面 A（3）→ 丸ピン H1（2）→ 2 本目のピン H2（1）→ B（2）→ C（1）。
-# 先の段で 6 自由度が決まれば後の段は効かない（A と穴 2 本で決まれば B・C は使わない。穴が無ければ A・B・C の 3-2-1）。
+# 優先のときの段の順と、各段で決める自由度の既定。丸ピン H1（2）→ 2 本目のピン H2（1）→ 当て面 A（3）→ B（2）→ C（1）。
+# 実際の検査具と同じく、まず穴をピンに通して面内の位置と向きを決め、それから当て面に載せる（穴を後にすると、当て面で
+# 決めた向きのまま穴を合わせることになり、現実の治具ではありえない合わせ方になる）。
+# 先の段で 6 自由度が決まれば後の段は効かない（穴 2 本と A で決まれば B・C は使わない。穴が無ければ A・B・C の 3-2-1）。
 # D は最後の段に低い重みで加わり、平均のときは全データムで 6。
-PRIORITY_ORDER = ("A", "H1", "H2", "B", "C")
+PRIORITY_ORDER = ("H1", "H2", "A", "B", "C")
 DATUM_DOF = {"A": 3, "H1": 2, "H2": 1, "B": 2, "C": 1}
 DATUM_MODES = ("priority", "average")
 # 優先のときの D の重み（A・B・C を 1 として）。
@@ -204,7 +206,8 @@ class SurfaceIndex:
         self.corner_normals = vn[corner]  # (t,3,3)
         # 境界（開いた縁）の点は基準穴を探すときにだけ要るので、初めて使うときに作る（boundary_near）。
         self._weld = (upos, corner)
-        self._boundary: tuple[np.ndarray, Any] | None = None
+        self._boundary: tuple[np.ndarray, np.ndarray, Any] | None = None
+        self._boundary_groups: tuple[np.ndarray, np.ndarray] = (np.zeros(0, dtype=np.int64), np.zeros(1, dtype=np.int64))
         lo, hi = pos.min(axis=0), pos.max(axis=0)
         self.diag = float(np.linalg.norm(hi - lo)) or 1.0
         self.bbox = (lo, hi)
@@ -341,15 +344,38 @@ class SurfaceIndex:
 
         板金のサーフェース・スキャンの STL では、穴に壁が無く開口（境界）だけがあるため、基準穴はこの点からも探す。
         """
-        if self._boundary is None:
-            self._boundary = self._boundary_points()
-        pts, tree = self._boundary
+        pts, _labels, tree = self._boundary_get()
         if tree is None:
             return np.zeros((0, 3))
         ids = np.asarray(tree.query_ball_point(center, r=radius), dtype=np.int64)
         return pts[ids]
 
-    def _boundary_points(self) -> tuple[np.ndarray, Any]:
+    def boundary_loops_near(self, center: np.ndarray, radius: float) -> list[np.ndarray]:
+        """center から radius 以内に点がある境界のまとまり（つながった開いた縁＝穴の口・外周）ごとの点 (k,3) の並び。
+
+        まとまりの点は radius の外の分も含めて返す（穴の口の全周で円を当てはめるため）。
+        """
+        pts, labels, tree = self._boundary_get()
+        if tree is None:
+            return []
+        ids = np.asarray(tree.query_ball_point(center, r=radius), dtype=np.int64)
+        if not len(ids):
+            return []
+        order, starts = self._boundary_groups
+        out = []
+        for lab in np.unique(labels[ids]):
+            out.append(pts[order[starts[lab] : starts[lab + 1]]])
+        return out
+
+    def _boundary_get(self) -> tuple[np.ndarray, np.ndarray, Any]:
+        if self._boundary is None:
+            self._boundary = self._boundary_points()
+        return self._boundary
+
+    def _boundary_points(self) -> tuple[np.ndarray, np.ndarray, Any]:
+        """境界の辺の上の見本の点、点ごとのまとまり（つながった境界の辺）の番号、点の KD 木。"""
+        from scipy.sparse import coo_matrix
+        from scipy.sparse.csgraph import connected_components
         from scipy.spatial import cKDTree
 
         upos, corner = self._weld
@@ -360,9 +386,16 @@ class SurfaceIndex:
         keys, counts = np.unique(e[:, 0] * m + e[:, 1], return_counts=True)
         edge = keys[counts == 1]
         if not len(edge):
-            return np.zeros((0, 3)), None
-        p0 = upos[edge // m].astype(np.float64)
-        p1 = upos[edge % m].astype(np.float64)
+            self._boundary_groups = (np.zeros(0, dtype=np.int64), np.zeros(1, dtype=np.int64))
+            return np.zeros((0, 3)), np.zeros(0, dtype=np.int64), None
+        v0, v1 = edge // m, edge % m
+        p0 = upos[v0].astype(np.float64)
+        p1 = upos[v1].astype(np.float64)
+        # 頂点を共有する境界の辺を 1 つのまとまり（穴の口・外周のループ）にする。
+        nv = int(len(upos))
+        graph = coo_matrix((np.ones(len(edge)), (v0, v1)), shape=(nv, nv))
+        _n, vlab = connected_components(graph, directed=False)
+        edge_label = vlab[v0]
         length = np.linalg.norm(p1 - p0, axis=1)
         spacing = self.diag * SAMPLE_SPACING_RATIO
         for _ in range(8):
@@ -374,7 +407,12 @@ class SurfaceIndex:
         start = np.concatenate([[0], np.cumsum(k + 1)[:-1]])
         t = (np.arange(len(seg)) - start[seg]) / k[seg]
         pts = p0[seg] + t[:, None] * (p1[seg] - p0[seg])
-        return pts, cKDTree(pts)
+        _u, labels = np.unique(edge_label[seg], return_inverse=True)
+        labels = labels.reshape(-1).astype(np.int64)
+        order = np.argsort(labels, kind="stable")
+        starts = np.searchsorted(labels[order], np.arange(int(labels.max()) + 2))
+        self._boundary_groups = (order, starts)
+        return pts, labels, cKDTree(pts)
 
     def sample_points(self, n: int, rng: np.random.Generator) -> np.ndarray:
         """表面から面積に比例してランダムに取った点（主軸を求めるため）。"""
@@ -685,43 +723,185 @@ def _hole_points(index: SurfaceIndex, center: np.ndarray, axis: np.ndarray, radi
     return np.concatenate([wall, index.boundary_near(center, radius)])
 
 
-def fit_reference_hole(index: SurfaceIndex, center: np.ndarray, axis: np.ndarray, radius: float) -> tuple[np.ndarray, float] | None:
-    """基準モデルの、center（基準の座標に移した対象の穴の中心）の近くにある穴の中心（center を通り軸に直交する平面の上）と半径。
+# 対応穴の候補の条件: 径の違い（呼び径に対する割合）の上限、円の当てはめの残差（半径に対する割合）の上限、
+# 円を囲む向き（8 つに分けた向きのうち、点のある数）の下限、外れ値を除いた後の点の割合の下限。
+HOLE_SIZE_TOLERANCE = 0.25
+HOLE_FIT_RESIDUAL = 0.12
+HOLE_MIN_SECTORS = 6
+HOLE_MIN_INLIERS = 0.6
+# 対応穴を探す範囲（予想の中心からの、軸に直交する向きの距離）: 呼び径の HOLE_SEARCH_RADII 倍と、モデルの大きさの
+# HOLE_SEARCH_DIAG 倍の大きい方。
+HOLE_SEARCH_RADII = 3.0
+HOLE_SEARCH_DIAG = 0.02
+# 円の当てはめの外れ値の尺度の下限（半径に対する割合）。
+HOLE_SCALE_FLOOR = 0.01
 
-    軸に平行な向きの壁（法線が軸にほぼ直交する表面）の見本の点と、表面の開いた縁（壁の無い開口）の点を、
-    軸に直交する平面へ写して円を当てはめる（Kåsa 法）。
-    穴の周りの点が半周に満たない・点が足りないときは None。
+
+def _robust_circle(xy: np.ndarray) -> tuple[np.ndarray, float, np.ndarray] | None:
+    """平面の点 (k,2) に、外れ値に強い円を当てはめる（中心 (2,), 半径, 外れ値でない点の印 (k,)）。
+
+    Kåsa 法で始め、円までの距離（幾何の残差）に Tukey の重みを付けたガウス・ニュートン法で詰める。尺度は残差の
+    MAD から求めるので、スキャン（ATOS 等）のガタガタな縁や、穴の縁につながった別の縁・壁の点が混ざっても円に引っ張られない。
+    """
+    if len(xy) < 6:
+        return None
+    x, y = xy[:, 0], xy[:, 1]
+    M = np.stack([x, y, np.ones_like(x)], axis=1)
+    sol, *_ = np.linalg.lstsq(M, -(x**2 + y**2), rcond=None)
+    c = np.array([-sol[0] / 2, -sol[1] / 2])
+    r2 = float(c @ c - sol[2])
+    if not np.isfinite(r2) or r2 <= 0:
+        return None
+    r = math.sqrt(r2)
+    w = np.ones(len(xy))
+    scale = r
+    for _it in range(30):
+        d = xy - c
+        dist = np.linalg.norm(d, axis=1)
+        dist = np.where(dist > 1e-12, dist, 1e-12)
+        res = dist - r
+        med = float(np.median(res))
+        mad = 1.4826 * float(np.median(np.abs(res - med)))
+        # 尺度は大きい方から縮めるだけにする（初めの当てはめが外れ値に引かれていても、正しい円の点を捨てないように）。
+        # 下限は半径の 1%（多角形で近似した穴の弦のたわみ・境界の辺の上の見本の点のずれを外れ値にしない）。
+        scale = max(min(scale, 4.685 * mad), r * HOLE_SCALE_FLOOR)
+        u = res / scale
+        w = np.where(np.abs(u) < 1, (1 - u**2) ** 2, 0.0)
+        if w.sum() < 6:
+            return None
+        J = np.stack([-d[:, 0] / dist, -d[:, 1] / dist, -np.ones(len(xy))], axis=1)
+        sw = np.sqrt(w)
+        step, *_ = np.linalg.lstsq(J * sw[:, None], -res * sw, rcond=None)
+        c = c + step[:2]
+        r = r + float(step[2])
+        if not (np.all(np.isfinite(c)) and math.isfinite(r) and r > 0):
+            return None
+        if float(np.abs(step).max()) < r * 1e-7 and scale <= max(4.685 * mad, r * HOLE_SCALE_FLOOR) * 1.0001:
+            break
+    res = np.linalg.norm(xy - c, axis=1) - r
+    return c, r, np.abs(res) < scale
+
+
+def _hole_candidate(xy: np.ndarray, r_nom: float) -> tuple[np.ndarray, float] | None:
+    """平面へ写した 1 つの穴の候補の点 (k,2) から、穴として使える円（中心, 半径）。径・当てはめ・囲み方の条件を満たさなければ None。"""
+    fit = _robust_circle(xy)
+    if fit is None:
+        return None
+    c, r, inl = fit
+    if abs(r - r_nom) > HOLE_SIZE_TOLERANCE * r_nom:
+        return None
+    if inl.sum() < max(12, HOLE_MIN_INLIERS * len(xy)):
+        return None
+    rel = xy[inl] - c
+    res = np.linalg.norm(rel, axis=1) - r
+    if float(np.sqrt(np.mean(res**2))) > HOLE_FIT_RESIDUAL * r:
+        return None
+    sectors = np.unique(((np.arctan2(rel[:, 1], rel[:, 0]) + math.pi) / (2 * math.pi) * 8).astype(int) % 8)
+    if len(sectors) < HOLE_MIN_SECTORS:
+        return None
+    return c, r
+
+
+def _hole_point_groups(index: SurfaceIndex, center: np.ndarray, axis: np.ndarray, size: float, reach: float) -> list[np.ndarray]:
+    """center の周り（軸に直交する向きに reach 以内）の、穴 1 つずつの手がかりの点のまとまり（3 次元の点 (k,3) の一覧）。
+
+    - 開いた縁（板金のサーフェース・スキャンの STL の、壁の無い穴の口）: つながった境界の辺のまとまりごと。
+    - 壁（ソリッド・壁まで測ったスキャン）: 軸に平行な向きの表面（法線が軸にほぼ直交する）の見本の点を、
+      近い点どうしでつないだまとまりごと。
+    size は穴の大きさの目安（内接円の半径）で、点をつなぐ距離と軸の向きに見る深さを決める。
+    """
+    from scipy.sparse.csgraph import connected_components
+    from scipy.spatial import cKDTree
+
+    a = axis / np.linalg.norm(axis)
+    c = center.astype(np.float64)
+    depth = max(reach, 3 * size)
+    groups: list[np.ndarray] = []
+    for loop in index.boundary_loops_near(c, reach):
+        rel = loop - c
+        # 軸の向きに大きく広がるまとまり（外周・大きな開口）は、穴の口ではない。
+        if float(np.ptp(rel @ a)) > max(2 * size, index.diag * 1e-3) and len(loop) > 2000:
+            continue
+        inplane = rel - np.outer(rel @ a, a)
+        near = np.linalg.norm(inplane, axis=1) <= reach + 2 * size
+        if near.sum() >= 12:
+            groups.append(loop[near])
+    ids = np.asarray(index.tree.query_ball_point(c, r=math.hypot(reach, depth)), dtype=np.int64)
+    if len(ids):
+        pts = index.samples[ids]
+        rel = pts - c
+        wall = (np.abs(index.normals[index.owner[ids]] @ a) < 0.5) & (np.abs(rel @ a) <= depth)
+        pts = pts[wall]
+        if len(pts) >= 12:
+            # 近い点どうしをつなぐ（穴の壁の 1 周は 1 つ、隣の穴・別の壁とは分ける）。点は多いので、link の半分の格子で
+            # 間引いた代表の点どうしをつなぎ、格子ごとにまとまりの番号を戻す。
+            link = max(0.4 * size, index.diag * SAMPLE_SPACING_RATIO * 1.5)
+            keys = np.floor(pts / (link / 2)).astype(np.int64)
+            _uk, first, inv = np.unique(keys, axis=0, return_index=True, return_inverse=True)
+            inv = inv.reshape(-1)
+            reps = pts[first]
+            pairs = cKDTree(reps).query_pairs(link, output_type="ndarray") if len(reps) > 1 else np.zeros((0, 2), dtype=np.int64)
+            if len(pairs):
+                from scipy.sparse import coo_matrix
+
+                g = coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(len(reps), len(reps)))
+                _n, rep_label = connected_components(g, directed=False)
+            else:
+                rep_label = np.arange(len(reps))
+            labels = rep_label[inv]
+            order = np.argsort(labels, kind="stable")
+            bounds = np.searchsorted(labels[order], np.arange(int(labels.max()) + 2))
+            for lab in range(len(bounds) - 1):
+                sel = order[bounds[lab] : bounds[lab + 1]]
+                if len(sel) >= 12:
+                    groups.append(pts[sel])
+    return groups
+
+
+def find_hole_candidates(index: SurfaceIndex, center: np.ndarray, axis: np.ndarray, radius: float, search: float) -> list[tuple[np.ndarray, float]]:
+    """基準モデル（index）の center の周り（軸に直交する向きに search 以内）にある、呼び半径 radius に近い穴の一覧
+    （中心は center を通り軸に直交する平面の上、半径）。
+
+    穴の選択（ビューアの穴の一覧）と同じく、穴を 1 つずつ見つけてから（_hole_point_groups）比べる。
+    それぞれ軸に直交する平面へ写して外れ値に強い円を当てはめ（_robust_circle）、径が近く、円に乗り、半周より広く
+    囲むものだけを候補にする。
     """
     a = axis / np.linalg.norm(axis)
     u, v = _plane_basis(a)
     c = center.astype(np.float64)
-    r_guess = max(radius, index.diag * 1e-4)
-    for _pass in range(3):
-        pts = _hole_points(index, c, a, 2.5 * r_guess)
-        if len(pts) < 12:
-            return None
-        rel = pts - c
-        axial = rel @ a
-        x, y = rel @ u, rel @ v
-        rd = np.hypot(x, y)
-        keep = np.abs(axial) <= 2.5 * r_guess
-        keep &= (rd > 0.3 * r_guess) & (rd < 2.0 * r_guess) if _pass == 0 else (np.abs(rd - r_guess) < 0.3 * r_guess)
-        if keep.sum() < 12:
-            return None
-        x, y = x[keep], y[keep]
-        M = np.stack([x, y, np.ones_like(x)], axis=1)
-        sol, *_ = np.linalg.lstsq(M, -(x**2 + y**2), rcond=None)
-        cx, cy = -sol[0] / 2, -sol[1] / 2
-        r2 = cx**2 + cy**2 - sol[2]
-        if not np.isfinite(r2) or r2 <= 0:
-            return None
-        # 半周以上を囲む点があるか（8 つに分けた向きのうち 5 つ以上に点がある）。
-        sectors = np.unique(((np.arctan2(y - cy, x - cx) + math.pi) / (2 * math.pi) * 8).astype(int) % 8)
-        if len(sectors) < 5:
-            return None
-        c = c + cx * u + cy * v
-        r_guess = float(math.sqrt(r2))
-    return c, r_guess
+    r_nom = max(radius, index.diag * 1e-4)
+    groups = [np.stack([(g - c) @ u, (g - c) @ v], axis=1) for g in _hole_point_groups(index, c, a, r_nom, search + 1.5 * r_nom)]
+    out: list[tuple[np.ndarray, float]] = []
+    for xy in groups:
+        got = _hole_candidate(xy, r_nom)
+        if got is None:
+            continue
+        cxy, r = got
+        if float(np.linalg.norm(cxy)) > search:
+            continue
+        out.append((c + cxy[0] * u + cxy[1] * v, r))
+    return out
+
+
+def fit_reference_hole(index: SurfaceIndex, center: np.ndarray, axis: np.ndarray, radius: float) -> tuple[np.ndarray, float] | None:
+    """基準モデルの、center（基準の座標に移した対象の穴の中心）に対応する穴の中心（center を通り軸に直交する平面の上）と半径。
+
+    周りの穴を 1 つずつ見つけ（find_hole_candidates）、径が近いもののうち中心がいちばん近い穴を対応穴にする。
+    以前は center から 2.5 × 半径以内の壁・縁の点をまとめて 1 つの円を当てはめていたため、近くの別の穴・開口・板の縁の点が
+    混ざって中心が数 mm ずれ（ピンとの隙間より大きい）、位置合わせが大きく外れることがあった。見つからなければ None。
+    """
+    a = axis / np.linalg.norm(axis)
+    r_nom = max(radius, index.diag * 1e-4)
+    search = max(HOLE_SEARCH_RADII * r_nom, index.diag * HOLE_SEARCH_DIAG)
+    cands = find_hole_candidates(index, center, a, r_nom, search)
+    if not cands:
+        return None
+
+    def off(c: np.ndarray) -> float:
+        e = c - center
+        return float(np.linalg.norm(e - (e @ a) * a))
+
+    return min(cands, key=lambda cr: (off(cr[0]), abs(cr[1] - r_nom)))
 
 
 def _sdf_grad(profile: dict[str, Any], xy: np.ndarray, h: float) -> tuple[np.ndarray, np.ndarray]:
@@ -732,12 +912,107 @@ def _sdf_grad(profile: dict[str, Any], xy: np.ndarray, h: float) -> tuple[np.nda
     return d, np.stack([gx, gy], axis=1)
 
 
+def _robust_profile_center(xy: np.ndarray, profile: dict[str, Any], t0: np.ndarray) -> tuple[np.ndarray, np.ndarray, float] | None:
+    """平面の点 (k,2)（形の x の向きを x 軸にした座標）に、形 profile（大きさ・向きは固定）の中心だけを外れ値に強く当てはめる
+    （中心 (2,), 外れ値でない点の印 (k,), 尺度）。_robust_circle と同じく、Tukey の重みのガウス・ニュートン法で、尺度は残差の MAD。"""
+    inr = profile_inradius(profile)
+    if len(xy) < 12 or inr <= 0:
+        return None
+    h = inr * 1e-4
+    t = t0.astype(np.float64)
+    scale = inr
+    for _it in range(40):
+        res, g = _sdf_grad(profile, xy - t, h)
+        med = float(np.median(res))
+        mad = 1.4826 * float(np.median(np.abs(res - med)))
+        scale = max(min(scale, 4.685 * mad), inr * HOLE_SCALE_FLOOR)
+        u = res / scale
+        w = np.where(np.abs(u) < 1, (1 - u**2) ** 2, 0.0)
+        if w.sum() < 6:
+            return None
+        sw = np.sqrt(w)
+        # 残差 sdf(xy − t) の t についての勾配は −g。
+        step, *_ = np.linalg.lstsq(-g * sw[:, None], -res * sw, rcond=None)
+        t = t + step
+        if not np.all(np.isfinite(t)):
+            return None
+        if float(np.abs(step).max()) < inr * 1e-7 and scale <= max(4.685 * mad, inr * HOLE_SCALE_FLOOR) * 1.0001:
+            break
+    # 仕上げ: 外れ値でない点を同じ重みにした最小二乗。長穴の長い向きの位置は両端の弧の点だけで決まり、スキャンの縁の
+    # 乱れ（内側へ寄る片寄り）に Tukey の重みが片側だけ効くと 0.1〜0.3 mm ずれるので、残った点で平均する。
+    for _it in range(10):
+        res, g = _sdf_grad(profile, xy - t, h)
+        keep = np.abs(res - float(np.median(res))) < scale
+        if keep.sum() < 6:
+            return None
+        step, *_ = np.linalg.lstsq(-g[keep], -res[keep], rcond=None)
+        t = t + step
+        if not np.all(np.isfinite(t)):
+            return None
+        if float(np.abs(step).max()) < inr * 1e-7:
+            break
+    res = profile_sdf(profile, xy - t)
+    return t, np.abs(res - float(np.median(res))) < scale, scale
+
+
+def _profile_candidate(xy: np.ndarray, profile: dict[str, Any]) -> np.ndarray | None:
+    """平面へ写した 1 つの穴の候補の点 (k,2) が、形 profile の穴（大きさが近く、輪郭に乗り、周りを囲む）なら、その中心 (2,)。"""
+    inr = profile_inradius(profile)
+    t0 = (xy.min(axis=0) + xy.max(axis=0)) / 2
+    fit = _robust_profile_center(xy, profile, t0)
+    if fit is None:
+        return None
+    t, inl, _scale = fit
+    if inl.sum() < max(12, HOLE_MIN_INLIERS * len(xy)):
+        return None
+    rel = xy[inl] - t
+    res = profile_sdf(profile, rel)
+    if float(np.sqrt(np.mean(res**2))) > HOLE_FIT_RESIDUAL * inr:
+        return None
+    sectors = np.unique(((np.arctan2(rel[:, 1], rel[:, 0]) + math.pi) / (2 * math.pi) * 8).astype(int) % 8)
+    if len(sectors) < HOLE_MIN_SECTORS:
+        return None
+    return t
+
+
 def fit_reference_profile(
     index: SurfaceIndex, center: np.ndarray, axis: np.ndarray, xdir: np.ndarray, profile: dict[str, Any]
 ) -> np.ndarray | None:
-    """基準モデルの、center の近くにある丸以外の穴（profile の形・大きさ・向き）の中心（center を通り軸に直交する平面の上）。
+    """基準モデルの、center の近くにある丸以外の穴（profile の形・大きさ・向き。長穴は角 R が幅の半分の角 R の四角）の中心
+    （center を通り軸に直交する平面の上）。
 
-    fit_reference_hole と同じく軸に平行な壁の見本の点を平面へ写し、形の輪郭までの距離が最小になるよう中心だけを動かす
+    fit_reference_hole と同じく、周りの穴を 1 つずつ見つけ（_hole_point_groups）、形の輪郭までの距離に外れ値に強い
+    当てはめをして（_robust_profile_center。形の向きは対象の穴の向き）、形が合うもののうち中心がいちばん近い穴にする。
+    近くの別の開口の点が混ざって中心が引っ張られず、スキャン（ATOS 等）のガタガタな縁でも中心が決まる。
+    1 つも見つからなければ、まわりの点をまとめた当てはめ（_fit_profile_pooled）に戻る。
+    """
+    a = axis / np.linalg.norm(axis)
+    x = xdir - (xdir @ a) * a
+    x = x / np.linalg.norm(x)
+    y = np.cross(a, x)
+    c = center.astype(np.float64)
+    inr = max(profile_inradius(profile), index.diag * 1e-4)
+    reach = max(profile_circumradius(profile), inr)
+    search = max(HOLE_SEARCH_RADII * inr, reach, index.diag * HOLE_SEARCH_DIAG)
+    best: tuple[float, np.ndarray] | None = None
+    for g in _hole_point_groups(index, c, a, inr, search + 1.5 * reach):
+        rel = g - c
+        xy = np.stack([rel @ x, rel @ y], axis=1)
+        t = _profile_candidate(xy, profile)
+        if t is None:
+            continue
+        off = float(np.linalg.norm(t))
+        if off <= search and (best is None or off < best[0]):
+            best = (off, t)
+    if best is not None:
+        return c + best[1][0] * x + best[1][1] * y
+    return _fit_profile_pooled(index, center, axis, xdir, profile)
+
+
+def _fit_profile_pooled(
+    index: SurfaceIndex, center: np.ndarray, axis: np.ndarray, xdir: np.ndarray, profile: dict[str, Any]
+) -> np.ndarray | None:
+    """fit_reference_profile で穴が 1 つずつ見つからなかったときの代わり: center の周りの壁・縁の点をまとめて平面へ写し、形の輪郭までの距離が最小になるよう中心だけを動かす
     （ガウス・ニュートン法。形の向きは対象の穴の向き）。点が半周に満たない・足りないときは None。
     """
     a = axis / np.linalg.norm(axis)
