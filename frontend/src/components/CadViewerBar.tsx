@@ -579,13 +579,16 @@ function withoutLoops(s: EditSnapshot): EditSnapshot {
 
 type SaveState ={ kind: 'idle' } | { kind: 'saving' } | { kind: 'saved'; path: string; notes: string[] } | { kind: 'error'; message: string };
 
+/** CAD（B-rep）の形式（面が CAD の面。STL 等のメッシュの面は平らな領域のまとまり）。 */
+const BREP_FORMATS = ['STEP', 'IGES', 'BREP', 'BIN', 'CADQUERY'];
+
 /** 書き出せる形式（src/cad/export_model.py の export_formats と同じ。先頭が既定）。 */
 type ExportFormat = 'step' | 'iges' | 'stl' | 'dxf';
 function exportFormatsOf(d: { source?: { format?: string }; mesh?: { indices?: CadBuffer } } | null): ExportFormat[] {
   if (!d) return [];
   const fmt = d.source?.format ?? '';
   const mesh = !!d.mesh?.indices;
-  if (['STEP', 'IGES', 'BREP', 'BIN', 'CADQUERY'].includes(fmt)) return mesh ? ['step', 'iges', 'stl'] : ['step', 'iges'];
+  if (BREP_FORMATS.includes(fmt)) return mesh ? ['step', 'iges', 'stl'] : ['step', 'iges'];
   if (fmt === 'DXF') return mesh ? ['dxf', 'stl'] : ['dxf'];
   return mesh || fmt === 'STL' ? ['stl'] : [];
 }
@@ -609,11 +612,15 @@ const IDENTITY4 = [
   [0, 0, 0, 1]
 ];
 
-/** 3 点ゲージ・砥石・曲率の平滑化に渡す形（三角形・法線・形の識別）。faces なら面ごとの範囲も付ける。 */
+/**
+ * 3 点ゲージ・砥石・曲率の平滑化に渡す形（三角形・法線・形の識別）。faces なら面ごとの範囲も付ける。
+ * format はビューア用データの source.format（B-rep の形式なら面を CAD の面として扱う。PanelMeshInput.brep）。
+ */
 function readPanelMesh(
   mesh: { positions: CadBuffer; indices: CadBuffer; faceRanges?: [number, number][] } | undefined,
   normals: CadBuffer | undefined,
-  faces: boolean
+  faces: boolean,
+  format?: string
 ): PanelModelMesh | null {
   if (!mesh?.positions || !mesh.indices) return null;
   const positions = decodeFloat32(mesh.positions);
@@ -623,6 +630,7 @@ function readPanelMesh(
     indices,
     normals: normalsFromInt16(decodeInt16(normals), positions.length / 3),
     faceRanges: faces ? (mesh.faceRanges ?? null) : null,
+    brep: faces && BREP_FORMATS.includes(format ?? ''),
     key: meshFingerprint(positions, indices)
   };
 }
@@ -1135,7 +1143,7 @@ function CadViewerPanel({
   // 三角形・法線・形の識別は開いたときに 1 回だけ作る。
   const panelMeshes = useMemo<(PanelModelMesh | null)[] | null>(() => {
     if (!panelOpen) return null;
-    return [readPanelMesh(data.mesh, data.analysis?.normals, true), ...comparisons.map((c, i) => (usable[i] ? readPanelMesh(c.mesh, c.analysis?.normals, false) : null))];
+    return [readPanelMesh(data.mesh, data.analysis?.normals, true, data.source?.format), ...comparisons.map((c, i) => (usable[i] ? readPanelMesh(c.mesh, c.analysis?.normals, false) : null))];
   }, [panelOpen, data, comparisons, usable]);
   // 今の設定で求めるもの（モデルごとの仕事とキャッシュのキー）。求められないときはその理由。
   const panelRequest = useMemo(() => {

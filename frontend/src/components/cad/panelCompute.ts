@@ -108,7 +108,8 @@ export class PanelComputePool {
         positions: mesh.positions,
         indices: mesh.indices,
         normals: mesh.normals,
-        faceRanges: mesh.faceRanges ?? null
+        faceRanges: mesh.faceRanges ?? null,
+        brep: !!mesh.brep
       });
     } catch (e) {
       slot.loaded.delete(mesh.key);

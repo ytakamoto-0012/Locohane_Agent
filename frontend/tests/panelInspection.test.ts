@@ -232,7 +232,7 @@ function brepWithGap() {
     faceRanges.push([start, t.length / 9]);
     start += t.length / 9;
   }
-  return { sm: new SurfaceSampler({ positions: P, indices: I, normals: N, faceRanges }), P, exact: R - Math.sqrt(R * R - 50 * 50) };
+  return { sm: new SurfaceSampler({ positions: P, indices: I, normals: N, faceRanges, brep: true }), P, exact: R - Math.sqrt(R * R - 50 * 50) };
 }
 
 test('CAD faces: a read across a gap between unsewn patches does not land on another face below', () => {
@@ -243,4 +243,12 @@ test('CAD faces: a read across a gap between unsewn patches does not land on ano
     const v = valueAt(ctx, vertexAt(P, x, y));
     assert.ok(Math.abs(v - exact) < 0.05, `value ${v} vs ${exact}`);
   }
+});
+
+test('mesh faces (STL planar regions) are not treated as CAD faces', () => {
+  const { P } = brepWithGap();
+  const I = new Uint32Array(P.length / 3).map((_, k) => k);
+  const sm = new SurfaceSampler({ positions: P, indices: I, normals: null, faceRanges: [[0, I.length / 3]] });
+  assert.equal(sm.brep, false);
+  assert.ok(sm.triFace !== null);
 });

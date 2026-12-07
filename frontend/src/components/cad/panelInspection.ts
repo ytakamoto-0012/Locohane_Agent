@@ -132,6 +132,11 @@ export interface PanelMeshInput {
   normals: Float32Array | null;
   /** 面ごとの三角形の範囲 [先頭, 数]（範囲を選んだ面に絞るとき、① で使う）。 */
   faceRanges?: [number, number][] | null;
+  /**
+   * faceRanges が CAD（B-rep。STEP・IGES 等）の面か。STL 等のメッシュの faceRanges は平らな領域のまとまりで、面の選択にだけ使う
+   * （断面をなぞるときの連続性の条件・同じ面での補い（TRACE_JUMP・interpolate）は B-rep だけ）。
+   */
+  brep?: boolean;
 }
 
 /** int16 の正規化された法線（ビューア用データの analysis.normals）を単位ベクトルの float に直す。 */
@@ -280,6 +285,8 @@ export class SurfaceSampler {
   readonly area: number;
   /** 三角形ごとの面の番号（faceRanges があるときだけ）。 */
   readonly triFace: Int32Array | null;
+  /** triFace が CAD（B-rep）の面か（PanelMeshInput.brep）。 */
+  readonly brep: boolean;
   private readonly maxRing: number;
   private readonly mask: number;
   private readonly cellStart: Int32Array;
@@ -344,6 +351,7 @@ export class SurfaceSampler {
       });
       this.triFace = tf;
     } else this.triFace = null;
+    this.brep = !!input.brep && this.triFace !== null;
     // 溶接: 辺の長さの 1e-4 倍より近い頂点を 1 つにする（法線は平均）。
     const weld = weldVertices(this.pos, this.nrm, median * 1e-4);
     const m = weld.rep.length;
@@ -1026,7 +1034,7 @@ export function curvatureSpacing(radius: number, area: number, edge: number): nu
  */
 function traceSide(sm: SurfaceSampler, px: number, py: number, pz: number, n: V3, d: V3, sign: number, steps: number, step: number, out: Float64Array, r = 0): number {
   // CAD（B-rep）は前の点から連続した面だけを読み、面の隙間は TRACE_MAX_MISS 歩まで飛び越す（TRACE_JUMP 参照）。
-  const brep = sm.triFace !== null;
+  const brep = sm.brep;
   let prev = 0;
   let prev2 = 0;
   let last = 0;
@@ -1532,7 +1540,7 @@ export function interpolate(sm: SurfaceSampler, picked: Int32Array, pointValue: 
   }
   const r2 = (spacing * 1.5) ** 2;
   // CAD（B-rep）は同じ面の解析点があればそれだけで補う（隣の関係ない面の値がにじまないように）。
-  const brep = sm.triFace !== null;
+  const brep = sm.brep;
   const pickedFace = brep ? Int32Array.from(picked, (v) => sm.faceOfVertex(v)) : null;
   for (let i = 0; i < nVert; i++) {
     if (mask && !mask[i]) continue;

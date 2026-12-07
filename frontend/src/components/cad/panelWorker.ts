@@ -47,7 +47,7 @@ const jobs = new Map<number, Job>();
 const curvJobs = new Map<number, CurvJob>();
 
 type Msg =
-  | { id: number; op: 'load'; key: string; positions: Float32Array; indices: Uint32Array; normals: Float32Array | null; faceRanges: [number, number][] | null }
+  | { id: number; op: 'load'; key: string; positions: Float32Array; indices: Uint32Array; normals: Float32Array | null; faceRanges: [number, number][] | null; brep: boolean }
   | {
       id: number;
       op: 'prepare';
@@ -70,7 +70,7 @@ type Msg =
 function handle(m: Msg): { result: unknown; transfer?: Transferable[] } {
   switch (m.op) {
     case 'load': {
-      if (!samplers.has(m.key)) samplers.set(m.key, new SurfaceSampler({ positions: m.positions, indices: m.indices, normals: m.normals, faceRanges: m.faceRanges }));
+      if (!samplers.has(m.key)) samplers.set(m.key, new SurfaceSampler({ positions: m.positions, indices: m.indices, normals: m.normals, faceRanges: m.faceRanges, brep: m.brep }));
       return { result: true };
     }
     case 'prepare': {
