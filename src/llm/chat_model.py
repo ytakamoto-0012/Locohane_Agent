@@ -18,6 +18,7 @@ import httpx
 from langchain_openai import ChatOpenAI
 
 from ..config import Config
+from ..http_tls import shared_ssl_context
 from .dialect import _warn_once, build_extra_body, extract_reasoning, history_reasoning_keys, last_user_turn_index
 from .diagnostics import (
     _DebugResponseLogger,
@@ -542,7 +543,9 @@ async def build_model(
     # llama-server自体が未起動等の接続失敗は素早く検知する（ローカル
     # サーバー相手のため通常は一瞬で確立できるはず）。
     llm_timeout = httpx.Timeout(config.request_timeout_seconds, connect=10.0)
-    async_client = httpx.AsyncClient(limits=no_keepalive_limits, timeout=llm_timeout)
+    # verify: SSL コンテキストはプロセスで1つを使い回す（作るたびに証明書ストアを読み直し、チャットを開くのが遅かった。
+    # src/http_tls.py 参照）。
+    async_client = httpx.AsyncClient(limits=no_keepalive_limits, timeout=llm_timeout, verify=shared_ssl_context())
     session_id = _CURRENT_SESSION_ID.get()
     _active_async_clients.setdefault(session_id, weakref.WeakSet()).add(async_client)
 
@@ -568,7 +571,7 @@ async def build_model(
         frequency_penalty=config.frequency_penalty,
         presence_penalty=config.presence_penalty,
         extra_body=extra_body or None,
-        http_client=httpx.Client(limits=no_keepalive_limits, timeout=llm_timeout),
+        http_client=httpx.Client(limits=no_keepalive_limits, timeout=llm_timeout, verify=shared_ssl_context()),
         http_async_client=async_client,
         request_timeout=llm_timeout,
         # openai SDKは既定でmax_retries=2の自動リトライを持つが、これは

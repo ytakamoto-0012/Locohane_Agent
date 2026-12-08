@@ -2743,7 +2743,72 @@ async def _setup() -> None:
     init_llm_concurrency(_config.llm_max_concurrent_requests)
 
 
+# チャットを開いた（on_chat_start/on_chat_resume）ときに裏で始めたグラフ構築のタスク（cl.user_session のキー）。
+# グラフ構築（モデル・LLM クライアントの作成、GET /slots の空き確認、システムプロンプトの組み立て）を待ってから
+# 画面を返すと、再開時は履歴の表示（on_chat_resume の完了後に送られる resume_thread）までそれを待つことになり、
+# LLM・埋め込みのサーバーが別PCにある環境ではチャットを開くのが遅かった。そこで構築は裏で行い、最初の送信
+# （on_message）と、グラフを作り直す処理（_rebuild_graph）がその完了を待つ。
+_GRAPH_BUILD_TASK_KEY = "graph_build_task"
+
+
+def _start_background_graph_build(thread_id: str) -> None:
+    """このセッションのグラフ構築を裏で始める（on_chat_start/on_chat_resume 用。完了は _await_pending_graph_build で待つ）。
+
+    wait_when_busy=False: チャットを開くだけで直後に生成するとは限らないため、他タブが唯一の接続先を
+    使用中でも待たない（_build_session_graph docstring参照）。
+    """
+    # 会話のユーザー（ドラフト・メモリーの持ち主の判定に使う）は軽いので先に入れておく（構築の完了前に
+    # 送信以外の操作から参照されても、ユーザー無しとして扱われないように）。構築でも同じ値を入れ直す。
+    user = cl.user_session.get("user")
+    cl.user_session.set(skill_drafts.SESSION_USER_KEY, skill_drafts.draft_owner_name(user.identifier if user else None))
+    task = asyncio.create_task(_build_session_graph(thread_id, wait_when_busy=False))
+
+    def _log_failure(t: asyncio.Task) -> None:
+        # 待つ側（_await_pending_graph_build）が作り直すが、待つ前にセッションが終わった場合も原因を残す。
+        if not t.cancelled() and t.exception() is not None:
+            logging.getLogger(__name__).warning(
+                "Background graph build failed thread_id=%s", thread_id, exc_info=t.exception()
+            )
+
+    task.add_done_callback(_log_failure)
+    cl.user_session.set(_GRAPH_BUILD_TASK_KEY, task)
+
+
+async def _await_pending_graph_build(thread_id: str) -> None:
+    """裏で始めたグラフ構築があれば完了を待つ。失敗していれば、ここで作り直す（失敗すれば例外を送出する）。
+
+    待っている側が止められても（停止ボタン等）構築自体は止めない（asyncio.shield。次に待つ側が使う）。
+    """
+    task = cl.user_session.get(_GRAPH_BUILD_TASK_KEY)
+    if task is None:
+        return
+    try:
+        await asyncio.shield(task)
+    except asyncio.CancelledError:
+        current = asyncio.current_task()
+        if current is not None and current.cancelling():
+            raise
+        # 構築のタスクだけが取り消された（シャットダウン等）。下で作り直す。
+    except Exception:  # noqa: BLE001 - 失敗の内容は _start_background_graph_build のコールバックがログに残す
+        pass
+    if cl.user_session.get(_GRAPH_BUILD_TASK_KEY) is task:
+        cl.user_session.set(_GRAPH_BUILD_TASK_KEY, None)
+    if task.cancelled() or task.exception() is not None:
+        logging.getLogger(__name__).warning("Rebuilding the session graph because the background build failed thread_id=%s", thread_id)
+        await _build_session_graph(thread_id, wait_when_busy=False)
+
+
 async def _rebuild_graph(thread_id: str, *, wait_when_busy: bool = True):
+    """裏で始めたグラフ構築（_start_background_graph_build）があればその完了を待ってから、グラフを作り直す。
+
+    裏の構築が後から終わって、ここで作り直したグラフ（停止後の新しい LLM クライアント等）を古いもので
+    上書きしないようにするため、作り直す処理はすべてこれを通す。引数・戻り値は _build_session_graph と同じ。
+    """
+    await _await_pending_graph_build(thread_id)
+    return await _build_session_graph(thread_id, wait_when_busy=wait_when_busy)
+
+
+async def _build_session_graph(thread_id: str, *, wait_when_busy: bool = True):
     """既存の system_prompt・checkpointer を使い回し、指定セッションのグラフだけを
     （再）構築して cl.user_session へ保存する。
 
@@ -2998,9 +3063,8 @@ async def on_chat_start() -> None:
         username = resolve_log_username(user.identifier if user else None)
         cl.user_session.set("chat_log_path", build_log_path(_config.chat_log_dir, username, thread_id))
     # このセッション専用のグラフを構築する（他タブとはLLMクライアントを共有しない）。
-    # wait_when_busy=False: 新規セッション開始は直後に生成するとは限らないため、
-    # 他タブが唯一の接続先を使用中でも待たない（_rebuild_graph docstring参照）。
-    await _rebuild_graph(thread_id, wait_when_busy=False)
+    # 画面の表示を待たせないよう裏で行い、最初の送信（on_message）が完了を待つ（_GRAPH_BUILD_TASK_KEY 参照）。
+    _start_background_graph_build(thread_id)
     cl.user_session.set("work_dir", None)
     cl.user_session.set("work_dir_access", None)
     # 次の on_message でLLMへ実際の作業ディレクトリ絶対パスを知らせるためのフラグ
@@ -3102,10 +3166,10 @@ if _config.thread_store_enabled:
             if existing_log_path is not None:
                 append_resume_marker(log_path)
 
-        # wait_when_busy=False: スレッド再開は直後に生成するとは限らないため、
-        # 他タブが唯一の接続先を使用中でも待たない（_rebuild_graph docstring参照。
-        # 2026-08-26 ユーザー報告: 生成中の別タブがある間スレッド切替が固まる不具合）。
-        await _rebuild_graph(thread_id, wait_when_busy=False)
+        # グラフは裏で構築し、最初の送信（on_message）が完了を待つ。ここで待つと、履歴の表示
+        # （この関数の完了後に送られる resume_thread）がグラフの構築まで遅れる（_GRAPH_BUILD_TASK_KEY 参照）。
+        # 構築は wait_when_busy=False（2026-08-26 ユーザー報告: 生成中の別タブがある間スレッド切替が固まる不具合）。
+        _start_background_graph_build(thread_id)
 
         meta = thread.get("metadata") or {}
         if isinstance(meta, str):
@@ -5112,6 +5176,8 @@ async def _on_message_impl(message: cl.Message) -> None:
     # tab_id=cl.context.session.id: 同じ thread_id を複数タブで同時に開いた
     # 場合の _LAST_SELECTED_INDEX 混線防止（_rebuild_graph 内の同種コメント参照）。
     set_current_session(thread_id, tab_id=cl.context.session.id)
+    # チャットを開いたときに裏で始めたグラフ構築の完了を待つ（下の比較に使う値もそこで入る）。
+    await _await_pending_graph_build(thread_id)
     # ドラフトが作成・削除・description 変更された後は、スキル一覧と read_skill /
     # run_script の選択肢を更新するためグラフを組み直す（本文の変更は読み込み時に
     # 反映されるため不要）。skill-creator の実行時にフラグを立てる方式だと、

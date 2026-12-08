@@ -17,6 +17,8 @@ ClaudeCode 相当の「スレッド／セッションをまたいで共有され
 4. システムプロンプトの {{memory}} には、設定ダッシュボードで「システムプロンプトに表示」を選んだメモリー
    （frontmatter の in_system_prompt）の本文だけを、会話のユーザーごとに組み立てて差し込む
    （render_system_prompt_memories）。メモリーが増えてもプロンプトが膨らまないよう、索引そのものは載せない。
+   どれに印があるかは、索引と同じ場所の SYSTEM_PROMPT_PINS.json（印のあるファイルの一覧）で引き、
+   チャットを開くたびに全メモリーを読まない（数万件あると読み込みが遅くなるため）。
    それ以外のメモリーは、ターンの始めにハーネスが依頼文で探して見せる（relevant_memories、src/memory_recall.py）。
 5. ファイルから読んだ内容を記録するメモリーには、元ファイルの sha256 を
    frontmatter の sources に残し、読むときに今の sha256 と照合する
@@ -33,9 +35,12 @@ from __future__ import annotations
 
 import contextvars
 import hashlib
+import json
 import logging
 import math
+import os
 import re
+import tempfile
 import threading
 import time
 import unicodedata
@@ -842,6 +847,108 @@ def _rebuild_scope_index(memory_root: Path, owner: str | None) -> None:
             lines.append(entry[:_INDEX_ENTRY_MAX_CHARS])
     root.mkdir(parents=True, exist_ok=True)
     (root / _INDEX_FILENAME).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    _write_pins(root, [m.path for m in memories if m.in_system_prompt])
+
+
+# 「システムプロンプトに表示」の印（frontmatter の in_system_prompt）があるメモリーのファイルの一覧。索引 MEMORY.md と
+# 同じ場所（共通は memory_dir 直下、ユーザーの分は users/<ユーザー>/ 直下）に置く。印は各ファイルの frontmatter にしか
+# 無いため、一覧が無いとチャットを開くたびに全メモリー（数万件になりうる）を確かめることになる。
+# 索引を作り直すとき（保存・更新・削除・種類の変更・コピー）と印の付け外しで書き直す。ファイルを手で書き換えて
+# 印を付けた場合は、次にそのフォルダの索引を作り直すまで（または rebuild_all_indexes で）載らない。
+_PINS_FILENAME = "SYSTEM_PROMPT_PINS.json"
+_PINS_LOCK = threading.Lock()
+
+
+def _pin_entry(root: Path, path: Path) -> str | None:
+    """一覧に書く形（"<type>/<name>.md"）。root/<type>/ の直下でなければ None。"""
+    try:
+        rel = path.relative_to(root)
+    except ValueError:
+        return None
+    parts = rel.parts
+    if len(parts) != 2 or parts[0] not in MEMORY_TYPES or not parts[1].endswith(".md"):
+        return None
+    return f"{parts[0]}/{parts[1]}"
+
+
+def _write_pins(root: Path, paths: list[Path]) -> None:
+    """root（共通または1ユーザーのフォルダ）の印の一覧を paths で置き換える（中身が同じなら書かない）。"""
+    entries = sorted({e for e in (_pin_entry(root, p) for p in paths) if e is not None})
+    text = json.dumps({"version": 1, "paths": entries}, ensure_ascii=False, indent=1) + "\n"
+    target = root / _PINS_FILENAME
+    with _PINS_LOCK:
+        try:
+            if target.read_text(encoding="utf-8") == text:
+                return
+        except (OSError, UnicodeDecodeError):
+            pass
+        root.mkdir(parents=True, exist_ok=True)
+        # 読む側（別のプロセスのチャット）が書きかけを読まないよう、同じフォルダに書いてから置き換える。
+        fd, tmp = tempfile.mkstemp(dir=root, prefix=".pins-", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(text)
+            os.replace(tmp, target)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+
+
+def _read_pins(root: Path) -> list[Path] | None:
+    """root の印の一覧（ファイルのパス）。一覧が無い・壊れているなら None。"""
+    try:
+        data = json.loads((root / _PINS_FILENAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    raw = data.get("paths") if isinstance(data, dict) else None
+    if not isinstance(raw, list):
+        return None
+    paths: list[Path] = []
+    for item in raw:
+        if not isinstance(item, str):
+            continue
+        parts = item.split("/")
+        # 一覧を手で書き換えられても、root/<type>/<name>.md 以外は読まない。
+        if len(parts) != 2 or parts[0] not in MEMORY_TYPES or not parts[1].endswith(".md") or "\\" in parts[1]:
+            continue
+        paths.append(root / parts[0] / parts[1])
+    return paths
+
+
+def _scope_pins(memory_root: Path, owner: str | None) -> list[Path]:
+    """共通（owner=None）または1ユーザーの、印のあるファイルのパス。一覧が無ければそのフォルダを1回だけ走査して作る。"""
+    root = scope_root(memory_root, owner)
+    paths = _read_pins(root)
+    if paths is None:
+        if not root.is_dir():
+            return []
+        found = [m.path for m in _iter_memories(memory_root, owner=owner) if m.in_system_prompt]
+        _write_pins(root, found)
+        logger.info("Rebuilt %s for %s (%d pinned)", _PINS_FILENAME, root, len(found))
+        return found
+    return paths
+
+
+def pinned_memories(memory_root: Path) -> list[Memory]:
+    """「システムプロンプトに表示」の印のあるメモリー（共通と全ユーザー。公開範囲は見ない）。
+
+    印の一覧（SYSTEM_PROMPT_PINS.json）にあるファイルだけを読む。一覧にあっても消えた・印が外れたものは除く。
+    """
+    if not memory_root.is_dir():
+        return []
+    result: list[Memory] = []
+    for owner in (None, *list_owners(memory_root)):
+        for path in _scope_pins(memory_root, owner):
+            try:
+                mem = _load(path, owner)
+            except OSError:
+                continue
+            if mem is not None and mem.in_system_prompt:
+                result.append(mem)
+    return result
 
 
 def rebuild_index(memory_root: Path, owner: str | None = None) -> None:
@@ -1219,10 +1326,11 @@ def set_in_system_prompt(memory_root: Path, mems: list[Memory], value: bool) -> 
     """メモリーの「システムプロンプトに表示」（frontmatter の in_system_prompt）をまとめて付け外しする。
 
     設定ダッシュボード用。説明・本文・公開範囲・更新日時は変えない（frontmatter のこのキーだけを書き換える）。
-    索引 MEMORY.md には載せない情報のため、索引は作り直さない。
+    索引 MEMORY.md には載せない情報のため、索引は作り直さず、印の一覧（SYSTEM_PROMPT_PINS.json）だけを直す。
     """
     done: list[Memory] = []
     failed: list[tuple[str | None, str, str]] = []
+    changed: dict[str | None, list[Path]] = {}
     for mem in mems:
         try:
             text = mem.path.read_text(encoding="utf-8")
@@ -1242,6 +1350,16 @@ def set_in_system_prompt(memory_root: Path, mems: list[Memory], value: bool) -> 
             failed.append((mem.owner, mem.name, str(e)))
             continue
         done.append(mem)
+        changed.setdefault(mem.owner, []).append(mem.path)
+    # 印の一覧（SYSTEM_PROMPT_PINS.json）も合わせる（チャットを開くときはこの一覧だけを見る）。
+    for owner, paths in changed.items():
+        root = scope_root(memory_root, owner)
+        current = _scope_pins(memory_root, owner)
+        if value:
+            _write_pins(root, [*current, *paths])
+        else:
+            removed = set(paths)
+            _write_pins(root, [p for p in current if p not in removed])
     logger.info("set_in_system_prompt: value=%s changed=%d failed=%d", value, len(done), len(failed))
     return BulkResult(tuple(done), tuple(failed))
 
@@ -1611,13 +1729,16 @@ def render_system_prompt_memories(
     （in_system_prompt）だけを載せる。並びは list_memories と同じ（ランク → 自分 → 共通 → 他のユーザー）。
     本文の合計が max_chars を超えたら、超えた分は名前だけを挙げて read_memory で読むよう添える。
 
+    チャットを開くたびに呼ばれるため、全メモリーは読まない: 印の一覧（pinned_memories）にあるものだけを読み、
+    それだけに公開範囲の判定（個人情報・機密の目印の照合を含む）と並べ替えをかける。
+
     Returns:
         差し込み用テキスト。載せるものが無ければ「(none)」。
     """
-    mems = [m for m in list_memories(memory_root, viewer=viewer) if m.in_system_prompt] if memory_root.is_dir() else []
+    policy = policy_for(memory_root)
+    mems = _sorted_for([m for m in pinned_memories(memory_root) if is_visible_to(m, viewer, policy)], viewer, policy)
     if not mems:
         return "(none)"
-    policy = policy_for(memory_root)
     parts: list[str] = []
     omitted: list[str] = []
     used = 0

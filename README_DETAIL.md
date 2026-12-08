@@ -601,7 +601,7 @@ Locohane/
 | `data/checkpoints.sqlite` | LangGraph の会話状態（全スレッドの履歴） | 過去の会話履歴が不要になったとき | ファイルを削除（アプリ停止中に） |
 | `data/chat_threads.sqlite` | 会話スレッド一覧（画面左サイドバー）・再開用のメタデータ（スレッド名・所有者・Chainlitの Step 履歴）と、月別・ユーザー別のトークン使用量の台帳（生成の `token_usage_monthly`・埋め込みの `embedding_usage_monthly`。設定ダッシュボードの「利用量・料金」用）。`checkpoints.sqlite` とは別ファイル（`[thread_store]`参照） | 一覧・再開機能が不要になったとき | ファイルを削除（アプリ停止中に。`checkpoints.sqlite` 自体は消えないため会話状態は失われない） |
 | `data/logs/app.log` | アプリの動作ログ | いつでも | ファイルを削除 |
-| `data/memory/` | 永続メモリー（共通の `user`/`feedback`/`project`/`reference` サブフォルダ＋`MEMORY.md`索引、ユーザー別の `users/<ユーザー>/`） | 蓄積した記憶が不要になったとき | フォルダ内を削除（`MEMORY.md`は次回保存時に再生成される）。特定のユーザーの分だけなら `users/<ユーザー>/` を削除 |
+| `data/memory/` | 永続メモリー（共通の `user`/`feedback`/`project`/`reference` サブフォルダ＋`MEMORY.md`索引・`SYSTEM_PROMPT_PINS.json`（システムプロンプトに表示するものの一覧）、ユーザー別の `users/<ユーザー>/`） | 蓄積した記憶が不要になったとき | フォルダ内を削除（`MEMORY.md`は次回保存時、`SYSTEM_PROMPT_PINS.json`は次にチャットを開いたときに再生成される）。特定のユーザーの分だけなら `users/<ユーザー>/` を削除 |
 | `data/vector_db/` | ベクターDB の `catalog.sqlite`（コレクション定義・取り込み済みファイルの記録）と、`backend = sqlite_vec` 時のベクター `vectors.sqlite`、本文のキーワード索引 `keywords/<コレクション名>.sqlite`（コレクションごとに1ファイル）、強制終了で書きかけになったファイルを記録する取り込みジャーナル `ingest_journal.sqlite`（`[vector_db] dir`）。`catalog.sqlite` には別のインスタンスのコレクションの参照（`collection_refs` 表）も入る。取り込み元の文書そのものは複製しない | コレクションが不要になったとき | 設定ダッシュボードのナレッジ画面でコレクションを削除する（フォルダごと消す場合はアプリと管理ツールの取り込みを止めてから。`backend = qdrant` のベクターは Qdrant 側に残る） |
 | `data/plans/` | `create_plan` が `detail_markdown` 引数を渡した場合の詳細計画Markdown（`[paths] plans_dir`） | 古い計画が不要になったとき | フォルダ内を削除 |
 | `data/skill_drafts/<ユーザー名>/` | skill-creator が作ったユーザー別ドラフトスキル（`<スキル名>/`）と、その評価結果（`_workspace/`）。`[skill_creator] draft_dir`。不採用のドラフトも記録として残る（一覧には出ない） | 不要なドラフトがあるとき | ドラフトのフォルダを削除（作成者は skill-creator の `delete_draft.py` でも消せる）。自動削除はされない |
@@ -1270,6 +1270,11 @@ YAML frontmatter 付き Markdown ファイルとして保存する。ロジッ�
   だけは、本文がシステムプロンプトの `{{memory}}` に毎回載り、AI が常に従う（`src/memory.py` の `render_system_prompt_memories`。
   見えるユーザーの会話だけ。合計 `[memory] system_prompt_max_chars`（既定6000文字）を超えた分は名前だけ挙げて `read_memory` させる）。
   AI の更新・種類の変更・コピーでも印は残る。会話の開始（グラフの組み立て）ごとに組み立てるため、変更は次の会話から。
+  どれに印があるかは、索引と同じ場所の `SYSTEM_PROMPT_PINS.json`（印のあるファイルの一覧。共通の分は `data/memory/`、ユーザーの分は
+  `data/memory/users/<ユーザー>/`）で引き、チャットを開くたびに全メモリーを読まない（3万件で約12秒 → 数ミリ秒）。一覧は索引の作り直し
+  （保存・更新・削除・種類の変更・コピー）と印の付け外しで書き直され、無ければ次にチャットを開いたときにそのフォルダを1回だけ走査して作る。
+  メモリーのファイルを手で書き換えて `in_system_prompt: true` を足した場合は、そのフォルダの索引が次に作り直されるまで載らない
+  （すぐ載せたいときは `SYSTEM_PROMPT_PINS.json` を消す）。
 - メモリーの読み込みは、ファイルの更新日時・サイズが変わっていなければ前回読んだ結果を使う（`src/memory.py` の `_load`。毎ターンの
   自動検索で全件を読み直さないため）。
 - **元ファイル付きのメモリー（`source_files`）**: ファイルから読んだ値・表の行・ページ付きの要点を

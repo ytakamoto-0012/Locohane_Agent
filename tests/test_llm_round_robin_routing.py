@@ -356,9 +356,9 @@ async def test_round_robin_treats_unknown_probe_result_as_available(monkeypatch:
             busy_poll_interval_seconds=0.01,
         )
         assert picked.base_url in {e.base_url for e in endpoints}
-        # 最初に確認した1件がNoneのため即選択され、2件目以降は確認され
-        # ない（=待機の1周目すら発生しない）はず。
-        assert calls == 1
+        # 確認は候補をまとめて同時に1回ずつ行い、先頭がNoneのため即選択される
+        # （=待機の2周目が発生しない）はず。
+        assert calls == len(endpoints)
     finally:
         llm.forget_session(session_id)
 
@@ -497,3 +497,43 @@ def test_sticky_is_no_longer_a_valid_routing_strategy() -> None:
 
     assert "sticky" not in LLM_ROUTING_STRATEGIES
     assert LLM_ROUTING_STRATEGIES == {"round_robin", "random", "priority_failover"}
+
+
+@pytest.mark.asyncio
+async def test_slot_probes_run_concurrently(monkeypatch: pytest.MonkeyPatch) -> None:
+    """GET /slots の確認は候補ごとに順に待たず同時に行い、選び方は並び順のまま（先頭がビジーなら次点）であること。
+
+    接続先が別PCで複数あると、順に待つとその往復の合計だけチャットを開くのが遅くなるため。
+    """
+    import asyncio
+
+    in_flight = 0
+    max_in_flight = 0
+
+    async def _fake(base_url: str, timeout_seconds: float) -> SlotCounts | None:
+        nonlocal in_flight, max_in_flight
+        in_flight += 1
+        max_in_flight = max(max_in_flight, in_flight)
+        await asyncio.sleep(0.05)
+        in_flight -= 1
+        busy = base_url == endpoints[0].base_url
+        return SlotCounts(free=0 if busy else 1, total=1)
+
+    monkeypatch.setattr(llm.routing, "_probe_llama_cpp_slots_available", _fake)
+
+    endpoints = _llama_cpp_endpoints(4)
+    session_id = _unique_session_id("concurrent-probe")
+    try:
+        llm.set_current_session(session_id)
+        picked = await llm._select_endpoint(
+            "main",
+            endpoints,
+            "priority_failover",
+            probe_timeout_seconds=1.0,
+            busy_poll_interval_seconds=5.0,
+            wait_when_busy=False,
+        )
+        assert picked.base_url == endpoints[1].base_url
+        assert max_in_flight == len(endpoints)
+    finally:
+        llm.forget_session(session_id)

@@ -21,6 +21,7 @@ import httpx
 from langchain_openai import ChatOpenAI
 
 from ..config import LLMEndpoint
+from ..http_tls import shared_ssl_context
 
 logger = logging.getLogger(__name__)
 
@@ -385,7 +386,7 @@ async def _probe_llama_cpp_slots_available(base_url: str, timeout_seconds: float
     slots_url = f"{key}/slots"
     timeout = httpx.Timeout(timeout_seconds, connect=min(2.0, timeout_seconds))
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with httpx.AsyncClient(timeout=timeout, verify=shared_ssl_context()) as client:
             response = await client.get(slots_url)
             response.raise_for_status()
             slots = response.json()
@@ -589,6 +590,19 @@ async def _select_endpoint_with_slots_probe(
         else:
             counter_key = role if position is None else f"{role}|{','.join(map(str, model_candidates[position]))}"
             order = _round_robin_order(role, eligible_indices, counter_key)
+        # 空き確認（GET /slots）は候補ごとに順に待つと、接続先が別PCで複数あるとその往復の合計だけ待たされる
+        # （チャットを開く・切り替えるたびのグラフ構築で効く）ため、確認が要る候補を先にまとめて同時に問い合わせ、
+        # 選び方（並び順の先頭から、確認できなければその候補・空きがあればその候補）は従来どおり順に判定する。
+        # 確認の要らない候補（llama_cpp 以外）より後ろは選ばれることが無いため問い合わせない。
+        probe_targets: list[int] = []
+        for index in order:
+            if endpoints[index].provider != "llama_cpp":
+                break
+            probe_targets.append(index)
+        probe_results = await asyncio.gather(
+            *(_probe_llama_cpp_slots_available(endpoints[index].base_url, probe_timeout_seconds) for index in probe_targets)
+        )
+        probed = dict(zip(probe_targets, probe_results))
         for index in order:
             endpoint = endpoints[index]
             if endpoint.provider != "llama_cpp":
@@ -601,7 +615,7 @@ async def _select_endpoint_with_slots_probe(
                     endpoint.provider,
                 )
                 return index
-            counts = await _probe_llama_cpp_slots_available(endpoint.base_url, probe_timeout_seconds)
+            counts = probed[index]
             if counts is None:
                 logger.info(
                     "Endpoint selection [%s]: role=%s order=%s -> index=%d base_url=%s (reason: chosen as a fail-safe because GET /slots could not be checked)",
