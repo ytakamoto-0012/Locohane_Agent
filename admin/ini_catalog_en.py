@@ -1514,7 +1514,13 @@ DESCRIPTIONS: dict[str, str] = {
         'Tolerance when splitting curved surfaces into triangles, as a ratio of the diagonal length of the shape. Smaller is smoother and makes more triangles.'
     ),
     'cad_viewer.angular_deflection_deg': (
-        'Angular tolerance (degrees) when splitting curved surfaces into triangles. Smaller is smoother and makes more triangles.'
+        'Angular tolerance (degrees) when splitting curved surfaces into triangles. Smaller is smoother and makes more triangles.\n'
+        'It applies regardless of the size of a face (small holes and fillets are also split into 360° / this value per turn), so use it together with min_mesh_size.'
+    ),
+    'cad_viewer.min_mesh_size': (
+        'Minimum edge length of the triangles (model units, mm) when splitting a CAD file (STEP, IGES, ...) into triangles. No edge shorter than this is made.\n'
+        'It keeps a fine angular tolerance from multiplying the triangles of small holes and fillets, while large curved surfaces are still split at that angle.\n'
+        'Larger makes fewer triangles and is faster; holes and fillets about this size become angular. 0 or less does not use it (left to OCCT).'
     ),
     'cad_viewer.stl_region_angle_deg': (
         'Upper limit of the angle (degrees) between normals when grouping the triangles of an STL file into one "face" (planar region).\n'
@@ -1589,8 +1595,8 @@ DESCRIPTIONS: dict[str, str] = {
     ),
     'cad_viewer.analysis_angular_deflection_deg': (
         'With surface_analysis = true, the angular tolerance (degrees) for splitting the curved surfaces of a CAD file (STEP, IGES, ...) into triangles. '
-        'Zebra stripes interpolate the normal inside each triangle, so with angular_deflection_deg (default 20) the stripes bend at triangle edges and look jagged.\n'
-        'Smaller makes smoother stripes; a shape with many curved surfaces gets several to about 10 times more triangles '
+        'Zebra stripes interpolate the normal inside each triangle, so with a coarse angular_deflection_deg the stripes bend at triangle edges and look jagged.\n'
+        'Use it to keep the display angular_deflection_deg coarse and tessellate finer only when zebra and curvature are shown '
         '(if that exceeds max_triangles, the shape is tessellated again with angular_deflection_deg). No effect when it is angular_deflection_deg or larger.'
     ),
     'cad_viewer.reference_deflection_ratio': (

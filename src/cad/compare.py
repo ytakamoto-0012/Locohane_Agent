@@ -75,6 +75,7 @@ def compare(old: cq.Shape, new: cq.Shape, new_data: dict[str, Any], options: Any
     opts = Options(
         linear_deflection_ratio=options.linear_deflection_ratio,
         angular_deflection_deg=options.angular_deflection_deg,
+        min_mesh_size=options.min_mesh_size,
         max_triangles=options.max_triangles,
         selector_hints=False,
         surface_analysis=False,

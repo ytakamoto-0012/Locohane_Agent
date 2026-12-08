@@ -142,6 +142,8 @@ def _tessellate_cad(path: Path, fmt: str, ratio: float, angular_deg: float, max_
     return np.concatenate(pos_list), np.concatenate(idx_list), lin
 
 
+# ① を偏差のために細かく分け直すときの角度の許容差（度）。
+REFERENCE_ANGULAR_DEG = 10.0
 # 一度に比べられるモデルの数（② ③ ④）。
 MAX_COMPARISONS = 3
 # 細かく三角形に分け直せる ① の形式。
@@ -169,7 +171,9 @@ def base_surface_params(raw: dict[str, Any]) -> dict[str, Any]:
     """① を細かく分け直す設定（load_reference の引数。app 側のキャッシュのキーにも使う）。"""
     return {
         "deflection_ratio": float(raw.get("reference_deflection_ratio") or 0.0002),
-        "angular_deg": min(float(raw.get("angular_deflection_deg") or 20.0), 10.0),
+        # 偏差の誤差は弦の許容差（deflection_ratio）で決まるので、角度は表示用（angular_deflection_deg）によらず粗めにする
+        # （表示用の細かい角度と細かい弦が重なると、小さいフィレット・穴の三角形が爆発的に増える）。
+        "angular_deg": REFERENCE_ANGULAR_DEG,
         "max_triangles": int(raw.get("max_triangles", 1_000_000)),
     }
 

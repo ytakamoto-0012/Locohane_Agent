@@ -2599,7 +2599,7 @@ ASCII 以外の文字は `\X2\` で書き、本文を ASCII だけにする。�
 PMI は AP242 でだけ書け、AP203・AP214 で書くときや、OCCT が PMI を書けなかったとき（NIST の CTC-01 等、実際の CAD が書いた PMI の一部）は、
 PMI を除いて書きその旨を `notes` で伝える（元のファイルの PMI はそのまま）。STEP 以外（IGES・BREP・CadQuery コード）の保存も同じスキーマの設定に従う。
 
-**設定**: `[cad_viewer]`（`enabled`・`timeout_seconds`・`max_triangles`・`linear_deflection_ratio`・`angular_deflection_deg`・`analysis_angular_deflection_deg`・`stl_region_angle_deg`・`screenshot_enabled`・`screenshot_long_side_pixels`・`step_write_schema`・`cache_dir`・`cache_max_mb`・`hole_topology_tolerance`・`sew_tolerance`・`sew_on_open`・`hole_normal_angle_deg`・`hole_size_tolerance`・`local_axis_lengths`・`local_axis_length_tolerance`・`local_axis_angle_tolerance_deg`・`surface_analysis`・`reference_deflection_ratio`・`deviation_tolerance`・`datum_pad_radius`・`datum_d_weight`・`align_prewarm`・`package_compression`・`parallel_loads`）。
+**設定**: `[cad_viewer]`（`enabled`・`timeout_seconds`・`max_triangles`・`linear_deflection_ratio`・`angular_deflection_deg`・`min_mesh_size`・`analysis_angular_deflection_deg`・`stl_region_angle_deg`・`screenshot_enabled`・`screenshot_long_side_pixels`・`step_write_schema`・`cache_dir`・`cache_max_mb`・`hole_topology_tolerance`・`sew_tolerance`・`sew_on_open`・`hole_normal_angle_deg`・`hole_size_tolerance`・`local_axis_lengths`・`local_axis_length_tolerance`・`local_axis_angle_tolerance_deg`・`surface_analysis`・`reference_deflection_ratio`・`deviation_tolerance`・`datum_pad_radius`・`datum_d_weight`・`align_prewarm`・`package_compression`・`parallel_loads`）。
 メインエージェントから直接呼べるよう `[main_agent_tool_guard] allow_entries` に登録済み。
 
 **タイムアウト**: 3D ビューア専用の `[cad_viewer] timeout_seconds`（既定 43200 秒 = 12 時間）だけ「確定」「閉じる」を待ち、過ぎるとビューアを閉じて AI へ時間切れを返す
@@ -2756,8 +2756,9 @@ Claude Code から `/tune-prompt system_prompt` のように実行する。
 | `[cad_viewer]` | `timeout_seconds` | 3D ビューア専用のタイムアウト。ビューアの「確定」「閉じる」を待つ秒数（既定 43200 = 12 時間）。過ぎるとビューアを閉じる。ブラウザを閉じたまま待ち続けないよう、0 以下（無期限）は勧めない | `CAD_VIEWER_TIMEOUT_SECONDS` |
 | `[cad_viewer]` | `max_triangles` | ビューアへ送る三角形の上限（既定 1000000）。B-rep は超えたら粗く作り直し、それでも超えれば（STL は超えた時点で）エラー。0 以下で無制限。曲面の多い STL は三角形 100 万個でデータ約 500MB・変換に約 40 秒・メモリ 3〜4GB を使う。増やす場合は `[scripts] timeout` も合わせて延ばし、メモリの余裕を確かめる | `CAD_VIEWER_MAX_TRIANGLES` |
 | `[cad_viewer]` | `linear_deflection_ratio` | 曲面を三角形に分けるときの許容差（形の対角線の長さに対する割合、既定 0.001） | `CAD_VIEWER_LINEAR_DEFLECTION_RATIO` |
-| `[cad_viewer]` | `angular_deflection_deg` | 曲面を三角形に分けるときの角度の許容差（度、既定 20） | `CAD_VIEWER_ANGULAR_DEFLECTION_DEG` |
-| `[cad_viewer]` | `analysis_angular_deflection_deg` | `surface_analysis = true` のとき、CAD の曲面を三角形に分ける角度の許容差（度、既定 5）。ゼブラの縞が三角形の辺で折れないよう細かく分ける。`max_triangles` を超えるときは `angular_deflection_deg` に戻す | `CAD_VIEWER_ANALYSIS_ANGULAR_DEFLECTION_DEG` |
+| `[cad_viewer]` | `angular_deflection_deg` | 曲面を三角形に分けるときの角度の許容差（度、既定 1）。面の大きさによらず効くので `min_mesh_size` と組で使う | `CAD_VIEWER_ANGULAR_DEFLECTION_DEG` |
+| `[cad_viewer]` | `min_mesh_size` | CAD を三角形に分けるときの三角形の辺の最小の長さ（モデルの単位、既定 1）。細かい角度で小さい穴・フィレットの三角形が爆発的に増えるのを防ぐ。0 以下で使わない | `CAD_VIEWER_MIN_MESH_SIZE` |
+| `[cad_viewer]` | `analysis_angular_deflection_deg` | `surface_analysis = true` のとき、CAD の曲面を三角形に分ける角度の許容差（度、既定 1）。表示用の `angular_deflection_deg` を粗くしたまま、ゼブラの縞が三角形の辺で折れないよう細かく分ける。`angular_deflection_deg` 以上なら効かない。`max_triangles` を超えるときは `angular_deflection_deg` に戻す | `CAD_VIEWER_ANALYSIS_ANGULAR_DEFLECTION_DEG` |
 | `[cad_viewer]` | `stl_region_angle_deg` | STL の三角形を 1 つの面（平面領域）にまとめる法線の角度差の上限（度、既定 1） | `CAD_VIEWER_STL_REGION_ANGLE_DEG` |
 | `[cad_viewer]` | `screenshot_enabled` | 指示付きで確定したときにビューアの画面を撮って LLM へ見せるか（既定 `true`。画像を読めないモデル・数値だけで足りるときは `false`） | `CAD_VIEWER_SCREENSHOT_ENABLED` |
 | `[cad_viewer]` | `screenshot_long_side_pixels` | 指示付きで確定したときに撮って LLM へ見せるビューアの画面の長辺（ピクセル、既定 512。0 以下で撮らない） | `CAD_VIEWER_SCREENSHOT_LONG_SIDE_PIXELS` |

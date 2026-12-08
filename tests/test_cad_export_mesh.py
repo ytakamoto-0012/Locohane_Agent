@@ -261,7 +261,8 @@ def test_step_assembly_keeps_parts_names_and_colors(cq, tmp_path) -> None:
     assy.add(cq.Workplane().sphere(0.5), name="Ball", loc=cq.Location((3, 0, 0)), color=cq.Color(0, 0, 1))
     path = tmp_path / "assy.step"
     assy.export(str(path))
-    data = cad_file_to_viewer_data(path, "STEP", Options())
+    # 直径 1 の球は min_mesh_size（既定 1）では粗く分かれ、外接箱が 0.03 ほど縮むので、ここでは使わない。
+    data = cad_file_to_viewer_data(path, "STEP", Options(min_mesh_size=0))
     parts = {p["name"]: p for p in data["parts"]}
     assert set(parts) == {"Cube", "Ball"}
     assert parts["Cube"]["path"] == "Assy/Cube" and parts["Cube"]["color"] == "#ff0000"
@@ -358,7 +359,7 @@ def test_surface_analysis_tessellates_curved_faces_finer_and_falls_back_under_ma
 
     def triangles(**kw) -> int:
         shape = cq.Workplane("XY").cylinder(10, 50).val().wrapped
-        opts = Options(selector_hints=False, **kw)
+        opts = Options(selector_hints=False, angular_deflection_deg=20.0, analysis_angular_deflection_deg=5.0, **kw)
         return shapes_to_viewer_data([Part("m", "m", shape)], source={"kind": "code"}, units="mm", options=opts)["stats"]["triangles"]
 
     coarse = triangles(surface_analysis=False)
@@ -366,3 +367,37 @@ def test_surface_analysis_tessellates_curved_faces_finer_and_falls_back_under_ma
     assert fine > coarse * 2
     # 細かくすると上限を超えるときは、angular_deflection_deg の細かさで作り直す（粗くしすぎない）。
     assert triangles(surface_analysis=True, max_triangles=fine - 1) == coarse
+
+
+def test_min_mesh_size_keeps_small_holes_from_multiplying_triangles() -> None:
+    """角度を細かくしても、min_mesh_size より短い辺は作らない（小さい穴の三角形が爆発的に増えない）。大きな曲面は細かく分ける。"""
+    cq = pytest.importorskip("cadquery")
+    from src.cad.export_mesh import Options, Part, shapes_to_viewer_data
+
+    def mesh(min_size: float) -> dict:
+        # 大きな円筒（半径 50）に、小さい穴（直径 1）をたくさん開けた形（分け済みの三角形を使い回さないよう毎回作る）。
+        shape = cq.Workplane("XY").cylinder(20, 50).faces(">Z").workplane().rarray(4, 4, 10, 10).hole(1).val().wrapped
+        opts = Options(selector_hints=False, surface_analysis=False, angular_deflection_deg=1.0, min_mesh_size=min_size)
+        return shapes_to_viewer_data([Part("m", "m", shape)], source={"kind": "code"}, units="mm", options=opts)
+
+    free, limited = mesh(0.0), mesh(1.0)
+    assert limited["stats"]["triangles"] < free["stats"]["triangles"] / 3
+    # 小さい穴の面と、穴の縁を持つ平面の境目に隙間が無い（平面の縁の頂点が穴の面の頂点と一致する）。
+    pos = np.frombuffer(base64.b64decode(limited["mesh"]["positions"]), dtype=np.float32).reshape(-1, 3)
+    idx = np.frombuffer(base64.b64decode(limited["mesh"]["indices"]), dtype=np.uint32).reshape(-1, 3)
+    by_type: dict[str, list[np.ndarray]] = {"small": [], "plane": []}
+    for fi, face in enumerate(limited["faces"]):
+        start, count = limited["mesh"]["faceRanges"][fi]
+        pts = pos[np.unique(idx[start : start + count])]
+        if face.get("geomType") == "CYLINDER" and face.get("radius") == 0.5:
+            by_type["small"].append(pts)
+        elif face.get("geomType") == "PLANE":
+            by_type["plane"].append(pts)
+    small, plane = np.concatenate(by_type["small"]), np.concatenate(by_type["plane"])
+    gap = np.linalg.norm(plane[:, None, :] - small[None, :, :], axis=2).min(axis=1)
+    on_rim = gap < 0.3
+    assert on_rim.sum() > 0 and gap[on_rim].max() < 1e-4
+    # 大きな円筒の側面は 1° のまま（1 周 360 分割ほど）細かく分かれている。
+    side = max(range(len(limited["faces"])), key=lambda i: limited["faces"][i].get("radius", 0) if limited["faces"][i].get("geomType") == "CYLINDER" else 0)
+    assert limited["faces"][side]["radius"] == 50
+    assert limited["mesh"]["faceRanges"][side][1] >= 360

@@ -72,15 +72,18 @@ class Part:
 @dataclass
 class Options:
     linear_deflection_ratio: float = 0.001
-    angular_deflection_deg: float = 20.0
+    angular_deflection_deg: float = 1.0
+    # 三角形の辺の最小の長さ（モデルの単位）。角度の許容差は面の大きさによらず効くので、細かくすると小さいフィレット・穴まで
+    # 1 周 360°÷角度 に分けて三角形が爆発的に増える。これより短い辺は作らない。0 以下なら OCCT 任せ（linear の 1/10 程度）。
+    min_mesh_size: float = 1.0
     max_triangles: int = 1_000_000
     # CadQuery のセレクタの候補を求めるか（比べる前の形のように、選ばせない形では求めない）。
     selector_hints: bool = True
     # ゼブラ・曲率の表示に使う頂点ごとの法線と主曲率を求めるか（src/cad/analysis.py。比べる前の形・基準モデルでは求めない）。
     surface_analysis: bool = True
     # surface_analysis のときの角度の許容差（度）。ゼブラの縞は三角形の中で法線を線形に補間して描くので、
-    # 表示用の 20° のままでは曲面の縞が三角形の辺で折れてガタガタになる。0 以下なら angular_deflection_deg のまま。
-    analysis_angular_deflection_deg: float = 5.0
+    # 表示用の角度が粗いと曲面の縞が三角形の辺で折れてガタガタになる。angular_deflection_deg 以上か 0 以下なら効かない。
+    analysis_angular_deflection_deg: float = 1.0
 
 
 class CadLoadError(ValueError):
@@ -519,6 +522,86 @@ def _edge_info(edge_id: int, e: TopoDS_Shape) -> dict[str, Any]:
     return info
 
 
+# min_mesh_size で粗く分ける小さい円筒・球・トーラス・円錐の面の、角度の許容差の上限（度。以前の表示の既定と同じ）。
+SMALL_FACE_MAX_ANGLE_DEG = 20.0
+
+
+def _mesh_params(lin: float, ang: float, min_size: float):
+    from OCP.IMeshTools import IMeshTools_Parameters
+
+    params = IMeshTools_Parameters()
+    params.Deflection = lin
+    params.Angle = ang
+    params.Relative = False
+    params.InParallel = True
+    if min_size > 0:
+        params.MinSize = min_size
+    return params
+
+
+def _face_radius(face: TopoDS_Shape) -> float | None:
+    """円筒・球・トーラス（細い方）・円錐（基準の半径）の面の半径。ほかの面は None。"""
+    try:
+        adaptor = BRepAdaptor_Surface(TopoDS.Face_s(face))
+        stype = adaptor.GetType()
+        if stype == GeomAbs_SurfaceType.GeomAbs_Cylinder:
+            return adaptor.Cylinder().Radius()
+        if stype == GeomAbs_SurfaceType.GeomAbs_Sphere:
+            return adaptor.Sphere().Radius()
+        if stype == GeomAbs_SurfaceType.GeomAbs_Torus:
+            return adaptor.Torus().MinorRadius()
+        if stype == GeomAbs_SurfaceType.GeomAbs_Cone:
+            return adaptor.Cone().RefRadius()
+    except Exception:  # noqa: BLE001 - 半径が求まらない面は細かい角度のまま
+        return None
+    return None
+
+
+def mesh_shape(shape: TopoDS_Shape, lin: float, ang: float, min_size: float = 0.0) -> None:
+    """形を三角形に分ける（並列）。lin は弦の許容差（モデルの単位）、ang は角度の許容差（ラジアン）、
+    min_size は三角形の辺の最小の長さ（モデルの単位。0 以下なら OCCT 任せ）。
+
+    OCCT の MinSize は B スプラインなどの自由曲面には効くが、円・円筒などの解析的な曲線・曲面の分割には効かない
+    （小さい丸穴・フィレットも 1 周 360°÷角度 に分かれる）。そこで、半径 r の円筒・球・トーラス・円錐の面のうち
+    辺が min_size より短くなる面（r × ang < min_size）を、先に角度 min_size / r（上限 SMALL_FACE_MAX_ANGLE_DEG）で分けておく。
+    続けて形全体を分けると、分け済みの面はそのまま、その縁のエッジの分け方も隣の面で使われる（境目に隙間はできない）。
+    """
+    if min_size > 0 and ang > 0:
+        from OCP.BRep import BRep_Builder
+        from OCP.TopoDS import TopoDS_Compound
+
+        cap = math.radians(SMALL_FACE_MAX_ANGLE_DEG)
+        groups: dict[int, list[TopoDS_Shape]] = {}
+        face_map = _index_map(shape, TopAbs_FACE)
+        for i in range(1, face_map.Extent() + 1):
+            face = face_map.FindKey(i)
+            r = _face_radius(face)
+            if r is not None and r > 0 and r * ang < min_size:
+                # 角度は 1° 刻みでまとめ、まとめごとに 1 回（並列）で分ける。
+                deg = max(1, round(math.degrees(min(min_size / r, cap))))
+                groups.setdefault(deg, []).append(face)
+        builder = BRep_Builder()
+        for deg, faces in groups.items():
+            if deg <= math.degrees(ang):
+                continue
+            compound = TopoDS_Compound()
+            builder.MakeCompound(compound)
+            for face in faces:
+                builder.Add(compound, face)
+            BRepMesh_IncrementalMesh(compound, _mesh_params(lin, math.radians(deg), min_size))
+    BRepMesh_IncrementalMesh(shape, _mesh_params(lin, ang, min_size))
+
+
+def _count_triangles(face_map: TopTools_IndexedMapOfShape, n_faces: int) -> int:
+    """メッシュ済みの面の三角形の数の合計（頂点を取り出さないので速い）。"""
+    total = 0
+    for i in range(1, n_faces + 1):
+        tri = BRep_Tool.Triangulation_s(TopoDS.Face_s(face_map.FindKey(i)), TopLoc_Location())
+        if tri is not None:
+            total += tri.NbTriangles()
+    return total
+
+
 def _triangulate_face(f: TopoDS_Shape) -> tuple[np.ndarray, np.ndarray]:
     """メッシュ済みの面の (頂点 (k,3), 三角形 (t,3)) を返す（三角形が無ければ空）。"""
     loc = TopLoc_Location()
@@ -645,11 +728,11 @@ def shapes_to_viewer_data(parts: list[Part], *, source: dict[str, Any], units: s
     ang = math.radians(fine) if options.surface_analysis and 0 < fine < options.angular_deflection_deg else base_ang
 
     # 三角形が上限を超えたら、まずゼブラ用の細かさをやめ、それでも超えれば粗くして作り直す（3 回まで）。
+    # 頂点の取り出し（_triangulate_face）は 1 頂点ずつの Python 呼び出しで遅いので、数が収まってから取り出す。
     attempt = 0
     while True:
-        BRepMesh_IncrementalMesh(root, lin, False, ang, True)
-        face_meshes = [_triangulate_face(face_map.FindKey(i)) for i in range(1, n_faces + 1)]
-        total = sum(len(t) for _, t in face_meshes)
+        mesh_shape(root, lin, ang, options.min_mesh_size)
+        total = _count_triangles(face_map, n_faces)
         if options.max_triangles <= 0 or total <= options.max_triangles:
             break
         if ang < base_ang:
@@ -665,6 +748,7 @@ def shapes_to_viewer_data(parts: list[Part], *, source: dict[str, Any], units: s
         from OCP.BRepTools import BRepTools
 
         BRepTools.Clean_s(root)
+    face_meshes = [_triangulate_face(face_map.FindKey(i)) for i in range(1, n_faces + 1)]
 
     # 部品と色（面ごと）。DXF はレイヤーが 1 つでも部品として残す（サイドバーにレイヤーの設定を出すため）。
     with_parts = len(parts) > 1 or any(p.layer is not None for p in parts)

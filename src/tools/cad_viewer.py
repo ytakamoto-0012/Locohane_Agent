@@ -128,8 +128,9 @@ def _setting(name: str, default: Any) -> Any:
 def _options(compare_with: str = "") -> dict[str, Any]:
     out: dict[str, Any] = {
         "linear_deflection_ratio": _setting("cad_viewer_linear_deflection_ratio", 0.001),
-        "angular_deflection_deg": _setting("cad_viewer_angular_deflection_deg", 20.0),
-        "analysis_angular_deflection_deg": _setting("cad_viewer_analysis_angular_deflection_deg", 5.0),
+        "angular_deflection_deg": _setting("cad_viewer_angular_deflection_deg", 1.0),
+        "analysis_angular_deflection_deg": _setting("cad_viewer_analysis_angular_deflection_deg", 1.0),
+        "min_mesh_size": _setting("cad_viewer_min_mesh_size", 1.0),
         "max_triangles": _setting("cad_viewer_max_triangles", 1_000_000),
         "stl_region_angle_deg": _setting("cad_viewer_stl_region_angle_deg", 1.0),
         # 開いた形の穴とローカル AXIS（src/cad/topology.py）。キャッシュのキーにも入る。
