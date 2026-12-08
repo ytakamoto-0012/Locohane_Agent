@@ -66,6 +66,8 @@ export interface CadVisibility {
   model?: boolean;
   /** false なら比較モデル（② ③ ④）のエッジを描かない（① のエッジだけにする）。省くと「エッジ」の表示に従う。 */
   compareEdges?: boolean;
+  /** true なら画面分割で ② ③ ④ の画面に ① のエッジを重ねる（① のエッジが見えているとき）。省くと重ねない。 */
+  baseEdges?: boolean;
 }
 
 /**

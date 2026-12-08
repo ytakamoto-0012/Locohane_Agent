@@ -889,6 +889,12 @@ function CadViewerPanel({
   const [compareOpacity, setCompareOpacity] = useState(0.35);
   // false なら ② ③ ④ のエッジを描かず、① のエッジだけにする。
   const [compareEdges, setCompareEdges] = useState(true);
+  // 画面分割で ② ③ ④ の画面に ① のエッジを重ねるか。オンにするときは ② ③ ④ のエッジを非表示にする。
+  const [compareBaseEdges, setCompareBaseEdges] = useState(false);
+  const changeCompareBaseEdges = useCallback((on: boolean) => {
+    setCompareBaseEdges(on);
+    if (on) setCompareEdges(false);
+  }, []);
   const [compareColors, setCompareColors] = useState<string[]>(() => COMPARE_COLORS.slice(1));
   const [modelVisible, setModelVisible] = useState(true);
   const [modelColor, setModelColor] = useState(COMPARE_COLORS[0]);
@@ -1656,8 +1662,8 @@ function CadViewerPanel({
     sceneRef.current?.setLocalAxis(localAxis);
   }, [localAxis, status]);
   useEffect(() => {
-    sceneRef.current?.setVisibility({ ...kindVisible, hiddenParts, hiddenItems, swapped: hiddenSpace, model: modelVisible, compareEdges });
-  }, [kindVisible, hiddenParts, hiddenItems, hiddenSpace, modelVisible, compareEdges, status]);
+    sceneRef.current?.setVisibility({ ...kindVisible, hiddenParts, hiddenItems, swapped: hiddenSpace, model: modelVisible, compareEdges, baseEdges: compareBaseEdges });
+  }, [kindVisible, hiddenParts, hiddenItems, hiddenSpace, modelVisible, compareEdges, compareBaseEdges, status]);
   useEffect(() => {
     sceneRef.current?.setColorOverrides(colors);
   }, [colors, status]);
@@ -2411,6 +2417,7 @@ function CadViewerPanel({
     compareVisible,
     compareOpacity,
     compareEdges,
+    compareBaseEdges,
     compareColors,
     modelVisible,
     modelColor,
@@ -2501,6 +2508,7 @@ function CadViewerPanel({
       setCompareVisible((ui.compareVisible as unknown[]).map((v, i) => usable[i] && v === true));
     setCompareOpacity((x) => sameKind(ui.compareOpacity, x));
     setCompareEdges((x) => sameKind(ui.compareEdges, x));
+    setCompareBaseEdges((x) => sameKind(ui.compareBaseEdges, x));
     // 数が違う・色でない値は使わない（足りない色は描くときに undefined になる）。
     if (
       Array.isArray(ui.compareColors) &&
@@ -2629,6 +2637,7 @@ function CadViewerPanel({
     compareVisible,
     compareOpacity,
     compareEdges,
+    compareBaseEdges,
     compareColors,
     modelVisible,
     modelColor,
@@ -3286,6 +3295,11 @@ function CadViewerPanel({
               setCompareVisible((cur) => cur.map((x, k) => (usable[k] ? (vis[k] ?? x) : x)));
               parts.push(`visible ${JSON.stringify(vis)}`);
             }
+            // base_edges をオンにすると ② ③ ④ のエッジは非表示になる（edges も渡されていれば、そちらを後で当てる）。
+            if (typeof a.base_edges === 'boolean') {
+              changeCompareBaseEdges(a.base_edges);
+              parts.push(`① edges on ②③④ panes ${a.base_edges}`);
+            }
             if (typeof a.edges === 'boolean') {
               setCompareEdges(a.edges);
               parts.push(`edges ${a.edges}`);
@@ -3624,6 +3638,7 @@ function CadViewerPanel({
         opacity: L.compareOpacity,
         visible: L.compareVisible,
         edges: L.compareEdges,
+        base_edges: L.compareBaseEdges,
         model_visible: L.modelVisible,
         model_color: L.modelColor,
         colors: L.compareColors,
@@ -4213,6 +4228,8 @@ function CadViewerPanel({
                     onOpacity: setCompareOpacity,
                     edges: compareEdges,
                     onEdges: setCompareEdges,
+                    baseEdges: compareBaseEdges,
+                    onBaseEdges: split !== 'single' ? changeCompareBaseEdges : undefined,
                     // 入れ替えは backend で作り直すので、位置合わせを受け付けるビューア（① からの偏差がある）だけ。
                     onSwap: canAlign && saveId && !closing ? swap : undefined
                   }

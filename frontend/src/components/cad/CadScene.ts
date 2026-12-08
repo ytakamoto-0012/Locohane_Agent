@@ -472,6 +472,9 @@ export class CadScene {
   private zebraFrozenQ: THREE.Quaternion | null = null;
   // 画面分割で ② ③ ④ の画面に重ねる ① の縞の境界線（使うときに作る）。
   private baseLines: ZebraBaseLines | null = null;
+  // 画面分割で ② ③ ④ の画面に ① のエッジを重ねるか（setVisibility の baseEdges）と、そのときに ① の面の奥行きだけを書く物（使うときに作る）。
+  private baseEdgesOnPanes = false;
+  private baseEdgeDepth: { scene: THREE.Scene; mesh: THREE.Mesh } | null = null;
   // 画面分割（single は分けない）と、画面ごとに映すモデル（0 = ①、1〜3 = ② ③ ④）。
   private split: SplitLayout = 'single';
   private paneModels: number[] = [0];
@@ -2543,6 +2546,7 @@ export class CadScene {
    * 非表示領域（swapped）では隠したものだけを映し、背景の色も変えて今どちらを見ているか分かるようにする。
    */
   setVisibility(visibility: CadVisibility): void {
+    this.baseEdgesOnPanes = visibility.baseEdges === true;
     this.withModel(0, () => this.applyVisibility(visibility));
     // 比較モデルには、種類ごとの表示（面・エッジ・頂点）だけを当てる（隠す部品・要素は ① だけ）。
     // compareEdges が false なら、比較モデルのエッジは描かない（① のエッジだけ）。
@@ -3104,6 +3108,7 @@ export class CadScene {
     this.standardMaterial?.dispose();
     this.surfaceMaterial?.dispose();
     this.baseLines?.dispose();
+    (this.baseEdgeDepth?.mesh.material as THREE.Material | undefined)?.dispose();
     for (const st of this.models.slice(1)) {
       (st?.standardMaterial as THREE.Material | null | undefined)?.dispose();
       (st?.surfaceMaterial as THREE.Material | null | undefined)?.dispose();
@@ -4103,6 +4108,50 @@ export class CadScene {
     return { lines: this.baseLines, mesh, color: display.zebra.baseLineColor };
   }
 
+  /**
+   * 今の画面（ビューポート）に ① のエッジを重ねる（画面分割の ② ③ ④ の画面用）。奥行きを消して ① の面で奥行きだけを書き、
+   * ① の画面と同じように ① の面の裏に回ったエッジは隠す（① の面を映していなければすべて描く）。
+   */
+  private renderBaseEdges(): void {
+    const st = this.stateOfModel(0);
+    const lines = st?.lines as THREE.LineSegments | null | undefined;
+    const mesh = st?.mesh as THREE.Mesh | null | undefined;
+    if (!lines?.visible) return;
+    const autoClear = this.renderer.autoClear;
+    const layers = this.camera.layers.mask;
+    this.renderer.autoClear = false;
+    this.camera.layers.enableAll();
+    try {
+      this.renderer.clearDepth();
+      if (mesh?.visible) {
+        if (!this.baseEdgeDepth) {
+          // ① の面と同じ polygonOffset にして、エッジが面に埋もれないようにする。
+          const material = new THREE.MeshBasicMaterial({
+            colorWrite: false,
+            side: THREE.DoubleSide,
+            polygonOffset: true,
+            polygonOffsetFactor: 1,
+            polygonOffsetUnits: 1
+          });
+          const depth = new THREE.Mesh(mesh.geometry, material);
+          depth.matrixAutoUpdate = false;
+          this.baseEdgeDepth = { scene: new THREE.Scene(), mesh: depth };
+          this.baseEdgeDepth.scene.add(depth);
+        }
+        const depth = this.baseEdgeDepth.mesh;
+        depth.geometry = mesh.geometry;
+        depth.matrix.copy(mesh.matrixWorld);
+        depth.matrixWorld.copy(mesh.matrixWorld);
+        this.renderer.render(this.baseEdgeDepth.scene, this.camera);
+      }
+      // ① の線をそのまま描く（線だけを根にして描くので、ほかの物は描かれない）。
+      this.renderer.render(lines, this.camera);
+    } finally {
+      this.renderer.autoClear = autoClear;
+      this.camera.layers.mask = layers;
+    }
+  }
+
   private render(): void {
     this.syncPatchHighlight();
     if (this.surfaceMaterial && this.mesh?.material === this.surfaceMaterial) {
@@ -4161,6 +4210,8 @@ export class CadScene {
           this.applyComparisonLook(model - 1);
           // ② ③ ④ の画面に ① の縞の白と黒の境界線を重ねる。
           if (baseLines) baseLines.lines.render(this.renderer, this.camera, baseLines.mesh, baseLines.color);
+          // ② ③ ④ の画面に ① のエッジを重ねる。
+          if (this.baseEdgesOnPanes) this.renderBaseEdges();
         }
       });
       this.renderer.setScissorTest(false);

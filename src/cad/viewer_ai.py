@@ -80,6 +80,7 @@ _OPS: dict[str, dict[str, str]] = {
         "split": "split",
         "visible": "bools",
         "edges": "bool",
+        "base_edges": "bool",
         "model_visible": "bool",
         "model_color": "str",
         "colors": "strs",
@@ -377,7 +378,7 @@ Operations (fields other than 'op' are optional unless marked required):
 - undo {steps}, redo {steps}
 - sew {tolerance} (open surfaces / meshes), align {method: bestfit|faces|reset, target: 0|1|2 (②|③|④) or null (all),
     datum_mode: priority|average, pad_radius} (compared models ②③④; faces = best fit on the selected faces of ①)
-- compare {opacity 0..1, split: single|lr2|tb2|..., visible: [true, false, ...] (②③④), edges (draw edges of ②③④),
+- compare {opacity 0..1, split: single|lr2|tb2|..., visible: [true, false, ...] (②③④), edges (draw edges of ②③④), base_edges (split view: overlay the edges of ① on the ②③④ panes; true also hides the edges of ②③④),
     model_visible (①), model_color "#rrggbb" (①), colors: ["#rrggbb", ...] (②③④), panes: [model per pane, 0 = ①, 1..3 = ②③④]}
 - save: export the model with the current colors and hidden parts (a download button appears in the chat)
 

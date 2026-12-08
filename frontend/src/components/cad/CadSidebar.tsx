@@ -70,6 +70,9 @@ export interface CompareModels {
   /** 比較モデル（② ③ ④）のエッジも描くか（false で ① のエッジだけ）。 */
   edges: boolean;
   onEdges: (v: boolean) => void;
+  /** 画面分割で ② ③ ④ の画面に ① のエッジを重ねるか。画面を分けていないときは onBaseEdges を省く。 */
+  baseEdges: boolean;
+  onBaseEdges?: (v: boolean) => void;
   /** i 番目（0 = ②）を ① にして開き直す。できないとき（偏差の無いビューア・閉じている途中）は省く。 */
   onSwap?: (i: number) => void;
 }
@@ -423,6 +426,12 @@ function CompareSection({ c }: { c: CompareModels }) {
           {/* 「非表示」のチェック（初めは外れていて、② ③ ④ のエッジも描く）。 */}
           <input type="checkbox" checked={!c.edges} onChange={(e) => c.onEdges(!e.target.checked)} />
           {t('cad.side.compareEdges')}
+        </label>
+      )}
+      {c.onBaseEdges && usable.some(Boolean) && (
+        <label className="cad-sidebar-row" title={t('cad.side.baseEdgesTitle')}>
+          <input type="checkbox" checked={c.baseEdges} onChange={(e) => c.onBaseEdges?.(e.target.checked)} />
+          {t('cad.side.baseEdges')}
         </label>
       )}
     </section>
