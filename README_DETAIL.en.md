@@ -2298,6 +2298,12 @@ It does not change the return value to the AI (the screenshot taken when confirm
 - **Selected faces only**: when on, values are computed only on the selected faces of ①, and on ② ③ ④ only where the matching point of ① (found as in
   "Diff to ①" below) lies on those faces (faster than the whole surface). Without selected faces it asks to select faces of ① first. Turning it on with faces
   selected remembers those faces, clears the selection and returns the selection mode to Normal (so the selection color does not hide the color map).
+- **CAD faces (STEP, IGES, ...)**: flat and gently curved CAD faces are shown as large triangles with vertices only at their corners. Heights inside
+  them are found through a triangle index (large triangles go to a 16× coarser grid), and a hit on a far part of a large slanted triangle is
+  searched again near the point. When ① is measured alone ("Shape"), the triangles of the measured faces longer than 1/8 of the pitch are split into
+  an n × n patch (`buildPatch`, up to about 60,000 vertices) whose vertices get values too; the viewer draws it over the faces of ① (value callouts and
+  the range maximum read the patch). Before, values and colors were per vertex, so the middle of a flat face had no value and the large value read
+  at its corners (next to a bend) colored the whole face.
 
 - **3-point gauge**: a rule with the given pitch (distance between the two end pins) rests on the surface; value = center height − mean height of the
   ends (along the outward normal). Convex = positive, concave (low) = negative. For a sphere of radius R it is pitch² / 8R.

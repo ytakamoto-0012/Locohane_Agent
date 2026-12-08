@@ -7,21 +7,26 @@
  * - prepare: 1 つのモデルを測る条件を job の番号で覚え、解析点を選ぶ。解析点の数と間隔を返す。
  * - curvPrepare: 曲率をならして求める仕事（半径 radius の 2 次曲面の当てはめ）を job の番号で覚え、解析点を選ぶ。
  * - run: 解析点の [start, end) の値を返す（曲率は点ごとに k1・k2 の 2 つ）。
- * - finish: 全解析点の値からすべての頂点の値を補って返し、条件を忘れる（曲率は k1 の後に k2 を続けた配列）。
+ * - finish: 全解析点の値からすべての頂点の値を補って {values, patch} で返し、条件を忘れる（曲率は k1 の後に k2 を続けた配列）。
+ *   CAD（B-rep）の ① は、大きな三角形を割った上掛け（buildPatch）の頂点も解析点の後ろに続けて求め、patch に値を入れて返す。
  * - drop: 条件を忘れる（キャンセル）。forget: keep に無い形を忘れる。
  */
 
 import {
   SurfaceSampler,
   autoSpacing,
+  buildPatch,
   curvatureSpacing,
+  patchSize,
   faceMask,
   interpolate,
   makeContext,
   modelAxes,
   pickPoints,
   valueAt,
+  valueAtPoint,
   type Matrix4Rows,
+  type PanelPatch,
   type PanelCheckSettings,
   type PanelContext
 } from './panelInspection';
@@ -32,6 +37,8 @@ interface Job {
   spacing: number;
   mask: Uint8Array | null;
   crisp: boolean;
+  /** 値を映す上掛け（解析点の後ろに、その頂点を続けて求める）。 */
+  patch: PanelPatch | null;
 }
 
 /** 曲率をならして求める仕事。 */
@@ -95,8 +102,10 @@ function handle(m: Msg): { result: unknown; transfer?: Transferable[] } {
       const spacing = autoSpacing(m.settings.length, area, sm.edge);
       const ctx = makeContext(sm, m.settings, axes, m.isBase ? null : base, m.isBase ? null : m.toBase, m.field, m.isBase ? null : faces);
       const picked = pickPoints(sm, spacing, mask);
-      jobs.set(m.job, { ctx, picked, spacing, mask, crisp: !!faces });
-      return { result: { count: picked.length, spacing } };
+      // ① との差では ① に値を出さないので、上掛けは「単体」の ① だけ。
+      const patch = m.isBase && m.settings.reference !== 'deviation' ? buildPatch(sm, faces, patchSize(m.settings.length, spacing)) : null;
+      jobs.set(m.job, { ctx, picked, spacing, mask, crisp: !!faces, patch });
+      return { result: { count: picked.length + (patch ? patch.values.length : 0), spacing } };
     }
     case 'curvPrepare': {
       const sm = samplers.get(m.model);
@@ -122,7 +131,17 @@ function handle(m: Msg): { result: unknown; transfer?: Transferable[] } {
       const job = jobs.get(m.job);
       if (!job) throw new Error(`job ${m.job} is not prepared`);
       const out = new Float64Array(Math.max(0, m.end - m.start));
-      for (let k = m.start; k < m.end; k++) out[k - m.start] = valueAt(job.ctx, job.picked[k]);
+      const np = job.picked.length;
+      const pp = job.patch;
+      for (let k = m.start; k < m.end; k++) {
+        if (k < np) out[k - m.start] = valueAt(job.ctx, job.picked[k]);
+        else if (pp) {
+          const v = (k - np) * 3;
+          const P = pp.positions;
+          const N = pp.normals;
+          out[k - m.start] = valueAtPoint(job.ctx, [P[v], P[v + 1], P[v + 2]], [N[v], N[v + 1], N[v + 2]]);
+        }
+      }
       return { result: out, transfer: [out.buffer] };
     }
     case 'finish': {
@@ -141,13 +160,20 @@ function handle(m: Msg): { result: unknown; transfer?: Transferable[] } {
         const values = new Float32Array(a.length * 2);
         values.set(a, 0);
         values.set(b, a.length);
-        return { result: values, transfer: [values.buffer] };
+        return { result: { values, patch: null }, transfer: [values.buffer] };
       }
       const job = jobs.get(m.job);
       if (!job) throw new Error(`job ${m.job} is not prepared`);
       jobs.delete(m.job);
-      const values = interpolate(job.ctx.sm, job.picked, m.pointValues, job.spacing, job.mask, job.crisp);
-      return { result: values, transfer: [values.buffer] };
+      const np = job.picked.length;
+      const values = interpolate(job.ctx.sm, job.picked, m.pointValues.subarray(0, np), job.spacing, job.mask, job.crisp);
+      const patch = job.patch;
+      const transfer: Transferable[] = [values.buffer];
+      if (patch) {
+        for (let i = 0; i < patch.values.length; i++) patch.values[i] = m.pointValues[np + i];
+        for (const a of [patch.positions, patch.normals, patch.indices, patch.values, patch.tris, patch.divs, patch.starts, patch.faces]) transfer.push(a.buffer);
+      }
+      return { result: { values, patch }, transfer };
     }
     case 'drop':
       jobs.delete(m.job);

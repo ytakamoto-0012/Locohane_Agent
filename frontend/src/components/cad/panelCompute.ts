@@ -9,14 +9,14 @@
  *   IndexedDB に置くので、ビューアを閉じて開き直しても同じモデル・同じ設定なら読み直すだけで出る。
  */
 
-import type { Matrix4Rows, PanelCheckSettings, PanelMeshInput } from './panelInspection';
+import type { Matrix4Rows, PanelCheckSettings, PanelMeshInput, PanelPatch } from './panelInspection';
 
 /** Worker の数の上限（1 つの Worker が形の索引を持つので、多すぎるとメモリーを使いすぎる）。 */
 const MAX_WORKERS = 6;
 /** 1 回に Worker へ配る解析点の数（小さいほどキャンセル・進み具合が細かくなる）。 */
 const CHUNK = 1500;
 /** 計算の中身を変えたら上げる（古いキャッシュを使わないように）。 */
-const ALGO_VERSION = 3;
+const ALGO_VERSION = 4;
 
 export interface PanelModelMesh extends PanelMeshInput {
   /** 形の識別（中身から作る。同じ形なら同じ値）。 */
@@ -38,6 +38,27 @@ export interface PanelResult {
   values: Float32Array;
   points: number;
   spacing: number;
+  /** CAD（B-rep）の ① で、大きな三角形を割って値を映す上掛け（panelInspection.ts の buildPatch）。無ければ null。 */
+  patch?: PanelPatch | null;
+}
+
+/** 結果の大きさ（バイト。キャッシュの上限に使う）。 */
+function resultBytes(r: PanelResult): number {
+  const p = r.patch;
+  return r.values.byteLength + (p ? p.positions.byteLength + p.normals.byteLength + p.indices.byteLength + p.values.byteLength + p.tris.byteLength * 4 : 0);
+}
+
+/** IndexedDB に置く上掛け（配列はそのまま入る）。 */
+type StoredPatch = { [K in keyof PanelPatch]: ArrayBuffer };
+
+const PATCH_ARRAYS = { positions: Float32Array, normals: Float32Array, indices: Uint32Array, values: Float32Array, tris: Int32Array, divs: Int32Array, starts: Int32Array, faces: Int32Array } as const;
+
+function storePatch(p: PanelPatch): StoredPatch {
+  return Object.fromEntries(Object.keys(PATCH_ARRAYS).map((k) => [k, (p[k as keyof PanelPatch] as ArrayLike<number> & { slice(): { buffer: ArrayBuffer } }).slice().buffer])) as StoredPatch;
+}
+
+function loadPatch(p: StoredPatch): PanelPatch {
+  return Object.fromEntries(Object.entries(PATCH_ARRAYS).map(([k, T]) => [k, new T(p[k as keyof PanelPatch])])) as unknown as PanelPatch;
 }
 
 interface Slot {
@@ -234,10 +255,10 @@ export class PanelComputePool {
             })
           );
           if (signal?.aborted) throw abortError();
-          const values = await this.call<Float32Array>(group[0], { op: 'finish', job: jobId, pointValues }, [pointValues.buffer]);
+          const fin = await this.call<{ values: Float32Array; patch: PanelPatch | null }>(group[0], { op: 'finish', job: jobId, pointValues }, [pointValues.buffer]);
           finished = true;
           opts.onProgress?.(job.model, 1);
-          out.set(job.model, { values, points: count, spacing: prep[0].spacing });
+          out.set(job.model, { values: fin.values, points: count, spacing: prep[0].spacing, patch: fin.patch });
         } finally {
           // 計算の条件を Worker に残さない（finish した Worker は自分で忘れている）。
           for (const s of finished ? group.slice(1) : group) void this.call(s, { op: 'drop', job: jobId }).catch(() => {});
@@ -314,6 +335,7 @@ interface StoredResult {
   values: ArrayBuffer;
   points: number;
   spacing: number;
+  patch?: StoredPatch | null;
 }
 
 interface StoredMeta {
@@ -371,10 +393,10 @@ export class PanelResultCache {
       }
     });
     if (!rec) return null;
-    const result = { values: new Float32Array(rec.values), points: rec.points, spacing: rec.spacing };
+    const result: PanelResult = { values: new Float32Array(rec.values), points: rec.points, spacing: rec.spacing, patch: rec.patch ? loadPatch(rec.patch) : null };
     this.remember(key, result);
     // 使った時刻を更新する（古いものから消すため）。
-    void this.touch(d, key, rec.values.byteLength);
+    void this.touch(d, key, resultBytes(result));
     return result;
   }
 
@@ -390,14 +412,14 @@ export class PanelResultCache {
 
   private remember(key: string, result: PanelResult): void {
     const old = this.mem.get(key);
-    if (old) this.memBytes -= old.values.byteLength;
+    if (old) this.memBytes -= resultBytes(old);
     this.mem.delete(key);
     this.mem.set(key, result);
-    this.memBytes += result.values.byteLength;
+    this.memBytes += resultBytes(result);
     for (const [k, v] of this.mem) {
       if (this.memBytes <= MEM_MAX_BYTES || k === key) break;
       this.mem.delete(k);
-      this.memBytes -= v.values.byteLength;
+      this.memBytes -= resultBytes(v);
     }
   }
 
@@ -405,12 +427,12 @@ export class PanelResultCache {
     const d = await db();
     if (!d) return;
     const values = result.values.slice().buffer;
-    const rec: StoredResult = { key, values, points: result.points, spacing: result.spacing };
+    const rec: StoredResult = { key, values, points: result.points, spacing: result.spacing, patch: result.patch ? storePatch(result.patch) : null };
     await new Promise<void>((resolve) => {
       try {
         const tx = d.transaction([STORE, META], 'readwrite');
         tx.objectStore(STORE).put(rec);
-        tx.objectStore(META).put({ key, at: Date.now(), bytes: values.byteLength } satisfies StoredMeta);
+        tx.objectStore(META).put({ key, at: Date.now(), bytes: resultBytes(result) } satisfies StoredMeta);
         tx.oncomplete = () => resolve();
         tx.onerror = () => resolve();
         tx.onabort = () => resolve();

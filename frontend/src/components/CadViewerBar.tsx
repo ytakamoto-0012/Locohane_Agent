@@ -105,7 +105,7 @@ import {
   type PanelCheckState,
   type RangeState
 } from './cad/CadAnalysisPanel';
-import { normalsFromInt16, type PanelCheckKind, type PanelCheckSettings } from './cad/panelInspection';
+import { normalsFromInt16, type PanelCheckKind, type PanelCheckSettings, type PanelPatch } from './cad/panelInspection';
 import { loadViewerMemory, sameKind, saveViewerMemory, shapeSignature, viewerMemoryKey, type ViewerMemory } from './cad/viewerMemory';
 import { PanelComputePool, meshFingerprint, panelResultCache, settingsKey, transformKey, type PanelJobSpec, type PanelModelMesh, type PanelResult } from './cad/panelCompute';
 import { autoRange, clampLineWidth, CURVATURE_KINDS, defaultZebra, defaultZebraLightPlacement, defaultZebraLightSize, curvatureValues, DEFAULT_OUT_OF_RANGE, MAX_DOME_PITCH_DEG, migrateZebra, MIN_DOME_PITCH_DEG, ZEBRA_OVERLAY_KINDS, type CurvatureKind, type SurfaceDisplay, type ZebraOverlay, type ZebraOverlayKind, type ZebraSettings } from './cad/surfaceShading';
@@ -1117,6 +1117,8 @@ function CadViewerPanel({
   const [panelThreshold, setPanelThreshold] = useState(PANEL_THRESHOLD_DEFAULT);
   const [panelRange, setPanelRange] = useState<RangeState | null>(null);
   const [panelValues, setPanelValues] = useState<(Float32Array | null)[]>([]);
+  /** ① の値を映す上掛け（CAD の大きな三角形を割ったもの。PanelResult.patch）。 */
+  const [panelPatch, setPanelPatch] = useState<PanelPatch | null>(null);
   const [panelState, setPanelState] = useState<PanelCheckState>({ kind: 'idle' });
   // 計算中のモデルごとの進み具合（0〜1。null = 計算しない・済んだ）。3D 表示の左上（画面分割では各画面のファイル名の下）にバーで出す。
   const [panelProgress, setPanelProgress] = useState<(number | null)[]>([]);
@@ -1176,6 +1178,7 @@ function CadViewerPanel({
     const vals: (Float32Array | null)[] = [null, null, null, null];
     req.jobs.forEach((j, i) => (vals[j.model] = results[i].values));
     setPanelValues(vals);
+    setPanelPatch(results[req.jobs.findIndex((j) => j.model === 0)]?.patch ?? null);
     setPanelShownKey(req.key);
     setPanelState({
       kind: 'done',
@@ -1187,6 +1190,7 @@ function CadViewerPanel({
   // 種類（3 点ゲージ・砥石）を切り替えたら前の値は消す（同じ設定の結果がキャッシュにあれば下で出す）。
   useEffect(() => {
     setPanelValues([]);
+    setPanelPatch(null);
     setPanelShownKey('');
     setPanelRange(null);
     setPanelState({ kind: 'idle' });
@@ -1302,7 +1306,8 @@ function CadViewerPanel({
   );
   const panelNeedsApply = !!panelRequest && !('error' in panelRequest) && panelRequest.key !== panelShownKey;
   const panelBusy = panelState.kind === 'busy' && panelProgress.some((x) => x !== null);
-  const allPanel = useMemo(() => joinValues(panelValues), [panelValues]);
+  // 色の範囲は上掛けの値も含めて決める（CAD の面の中ほどの値は上掛けにしか無い）。
+  const allPanel = useMemo(() => joinValues([...panelValues, panelPatch?.values ?? null]), [panelValues, panelPatch]);
   const effPanelRange = useMemo<RangeState>(() => {
     if (panelRange && !panelRange.auto) return panelRange;
     if (!allPanel) return { min: -panelThreshold * 5, max: panelThreshold * 5, auto: true };
@@ -1321,6 +1326,7 @@ function CadViewerPanel({
         mode: 'scalar',
         scalar: {
           values: panelValues[0] ?? new Float32Array(0),
+          patch: panelPatch,
           min: effPanelRange.min,
           max: effPanelRange.max,
           tolerance: panelThreshold,
@@ -1345,7 +1351,7 @@ function CadViewerPanel({
       };
     // 偏差は ① でなく比較モデルの上に描く（setDeviationDisplay）。① はふつうの表示。
     return { mode: 'normal' };
-  }, [analysisMode, zebra, curvValues, compareCurvValues, effCurvRange, panelMode, panelValues, effPanelRange, panelThreshold, outOfRange, zebraOverlay]);
+  }, [analysisMode, zebra, curvValues, compareCurvValues, effCurvRange, panelMode, panelValues, panelPatch, effPanelRange, panelThreshold, outOfRange, zebraOverlay]);
   const deviationOn = analysisMode === 'deviation' && hasReference;
   const [kindVisible, setKindVisible] = useState({ face: true, edge: true, vertex: true, ...data.viewState?.visible });
   const [hiddenParts, setHiddenParts] = useState<Set<number>>(() => initialHiddenParts(data));

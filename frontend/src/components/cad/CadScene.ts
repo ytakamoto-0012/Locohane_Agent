@@ -55,6 +55,7 @@ import {
   type ZebraHandle,
   type ZebraSettings
 } from './surfaceShading';
+import { patchEntry, patchValueAt, type PanelPatch } from './panelInspection';
 import { GIZMO_PIXELS, ZebraGizmo } from './zebraGizmo';
 
 /** 比較モデル（② ③ ④）を重ねて描くときの、色を決めてもらう前の色。 */
@@ -170,6 +171,8 @@ interface ProbePoint {
   b: number;
   c: number;
   w: THREE.Vector3;
+  /** 三角形の番号（① の上掛けの値を読むとき）。 */
+  tri?: number;
 }
 
 /** 吹き出し 1 つの HTML（画面ごと、または 1 画面に重ねたときの 1 つ）。 */
@@ -448,6 +451,12 @@ export class CadScene {
   private hlAttr: THREE.BufferAttribute | null = null;
   private scalarAttr: THREE.BufferAttribute | null = null;
   private scalarValues: Float32Array | null = null;
+  // 3 点ゲージ・砥石の値を映す上掛け（CAD の大きな三角形を割ったもの。① の mesh の子として重ねて描く。① だけなので
+  // MODEL_FIELDS には入れず、使う所では active === 0 を確かめる）。上掛けの頂点は、値の吹き出しの範囲では
+  // ① の頂点の数 + 上掛けの頂点の番号で表す。
+  private patch: PanelPatch | null = null;
+  private patchMesh: THREE.Mesh | null = null;
+  private patchHlVersion = -1;
   // 比較モデル ② ③ ④（data.comparisons の i 番目。読めなかったものは null）。座標はそのモデルのまま、そのモデル → ① の
   // 変換で動かして重ねる（① の座標は動かさない）。レイヤー i + 1 に置き、画面分割ではそのモデルを映す画面だけに描く。
   private comparisons: (ComparisonLayer | null)[] = [];
@@ -875,7 +884,7 @@ export class CadScene {
         }
       };
     else if (base.mode === 'zebra') display = base;
-    else if (base.mode === 'scalar' && l.curv) display = { mode: 'scalar', scalar: { ...base.scalar, values: l.curv } };
+    else if (base.mode === 'scalar' && l.curv) display = { mode: 'scalar', scalar: { ...base.scalar, values: l.curv, patch: null } };
     this.withModel(i + 1, () => {
       const cur = this.surfaceDisplay;
       const same =
@@ -1099,6 +1108,7 @@ export class CadScene {
   private applySurface(display: SurfaceDisplay): void {
     this.surfaceDisplay = display;
     if (!this.mesh) return;
+    if (this.active === 0 && !(display.mode === 'scalar' && display.scalar.patch)) this.applyPatch(null);
     if (this.lightGuide && this.active === 0) this.lightGuide.group.visible = display.mode === 'zebra' && display.zebra.showLights;
     if (display.mode === 'normal') {
       if (this.standardMaterial) this.mesh.material = this.standardMaterial;
@@ -1123,6 +1133,7 @@ export class CadScene {
       }
     }
     applySurfaceDisplay(this.surfaceMaterial, display);
+    if (this.active === 0 && display.mode === 'scalar') this.applyPatch(display.scalar.patch ?? null);
     if (this.active === 0 && display.mode === 'zebra' && display.zebra.showLights && !this.lightGuide) {
       this.lightGuide = new ZebraLightGuide(this.surfaceMaterial);
       this.lightGuide.group.visible = true;
@@ -1136,6 +1147,102 @@ export class CadScene {
     if (!this.surfaceMaterial) return;
     (this.surfaceMaterial.uniforms.uHover.value as THREE.Color).set(this.colors.hover);
     (this.surfaceMaterial.uniforms.uSelected.value as THREE.Color).set(this.colors.selected);
+  }
+
+  /** 今のモデルが ① なら、その上掛け（無ければ null）。 */
+  private activePatch(): PanelPatch | null {
+    return this.active === 0 && this.patchMesh ? this.patch : null;
+  }
+
+  /** 三角形 tri（頂点 a・b・c、重心座標 w）の上の点の値。① の上掛けで割った三角形なら上掛けの値で読む。 */
+  private valueOnTri(values: Float32Array, a: number, b: number, c: number, w: THREE.Vector3, tri: number | undefined): number {
+    const patch = this.activePatch();
+    if (patch && tri !== undefined) {
+      const e = patchEntry(patch, tri);
+      if (e >= 0) return patchValueAt(patch, e, w.y, w.z);
+    }
+    return w.x * values[a] + w.y * values[b] + w.z * values[c];
+  }
+
+  /** 頂点 v の値（① の頂点の数以上なら上掛けの頂点）。 */
+  private valueOfVertex(values: Float32Array, v: number): number {
+    if (v < values.length) return values[v];
+    const patch = this.activePatch();
+    return patch ? (patch.values[v - values.length] ?? NaN) : NaN;
+  }
+
+  /** ① の上掛けを付け替える（同じものなら何もしない）。上掛けは ① の mesh の子として、面より少し手前に描く。 */
+  private applyPatch(patch: PanelPatch | null): void {
+    if (patch === this.patch && (!patch || this.patchMesh)) return;
+    if (this.patchMesh) {
+      this.patchMesh.removeFromParent();
+      this.patchMesh.geometry.dispose();
+      (this.patchMesh.material as THREE.Material).dispose();
+      this.patchMesh = null;
+    }
+    this.patch = patch;
+    if (!patch || !this.mesh || !this.surfaceMaterial) return;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(patch.positions, 3));
+    g.setAttribute('aNormal', new THREE.BufferAttribute(patch.normals, 3));
+    g.setAttribute('aScalar', new THREE.BufferAttribute(patch.values, 1));
+    g.setAttribute('hl', new THREE.BufferAttribute(new Float32Array(patch.values.length), 1));
+    g.setIndex(new THREE.BufferAttribute(patch.indices.slice(), 1));
+    g.computeBoundingSphere();
+    const base = this.surfaceMaterial;
+    // 同じ uniforms を使う（色の範囲・照明は ① の面と同じ）。面（polygonOffsetUnits 1）より 1 つ手前、エッジ（0）と同じ深さ。
+    const material = new THREE.ShaderMaterial({
+      vertexShader: base.vertexShader,
+      fragmentShader: base.fragmentShader,
+      uniforms: base.uniforms,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: 1,
+      polygonOffsetUnits: 0
+    });
+    this.patchMesh = new THREE.Mesh(g, material);
+    // 当たり判定は下の ① の面で行う（値は valueOnTri で上掛けから読む）。
+    this.patchMesh.raycast = () => {};
+    this.mesh.add(this.patchMesh);
+    this.patchHlVersion = -1;
+    this.patchIndex();
+    this.syncPatchHighlight();
+  }
+
+  /** 上掛けの、映さない面の三角形を潰す（① の面と同じ。applyVisibility）。 */
+  private patchIndex(): void {
+    const pm = this.patchMesh;
+    const patch = this.patch;
+    if (!pm || !patch) return;
+    const index = pm.geometry.getIndex();
+    if (!index) return;
+    const arr = index.array as Uint32Array;
+    arr.set(patch.indices);
+    let t = 0;
+    patch.tris.forEach((_, e) => {
+      const nt = patch.divs[e] * patch.divs[e];
+      if (!this.shown('face', patch.faces[e])) arr.fill(arr[t * 3], t * 3, (t + nt) * 3);
+      t += nt;
+    });
+    index.needsUpdate = true;
+  }
+
+  /** 上掛けの選択・ホバーの強調を ① の面に合わせる（① の強調が変わったときだけ）。 */
+  private syncPatchHighlight(): void {
+    const pm = this.patchMesh;
+    const patch = this.patch;
+    const src = this.active === 0 ? this.hlAttr : null;
+    const idx = this.active === 0 ? this.baseIndices : null;
+    if (!pm || !patch || !src || !idx || src.version === this.patchHlVersion) return;
+    this.patchHlVersion = src.version;
+    const attr = pm.geometry.getAttribute('hl') as THREE.BufferAttribute;
+    const dst = attr.array as Float32Array;
+    const hl = src.array as Float32Array;
+    patch.tris.forEach((tri, e) => {
+      const n = patch.divs[e];
+      dst.fill(hl[idx[tri * 3]], patch.starts[e], patch.starts[e] + ((n + 1) * (n + 2)) / 2);
+    });
+    attr.needsUpdate = true;
   }
 
   /** マウスの下（最後に当たった三角形の上の点）のスカラーの値。曲率・偏差を表示していなければ null。 */
@@ -1153,8 +1260,8 @@ export class CadScene {
       new THREE.Vector3().fromArray(p, c * 3)
     );
     const w = new THREE.Vector3();
-    if (!tri.getBarycoord(h.point, w)) return values[a];
-    const v = w.x * values[a] + w.y * values[b] + w.z * values[c];
+    if (!tri.getBarycoord(h.point, w)) w.set(1, 0, 0);
+    const v = this.valueOnTri(values, a, b, c, w, h.faceIndex ?? undefined);
     return Number.isFinite(v) ? v : null;
   }
 
@@ -1248,11 +1355,12 @@ export class CadScene {
       new THREE.Vector3().fromArray(p, c * 3)
     );
     if (!tri.getBarycoord(h.point, w)) w.set(1, 0, 0);
-    if (!needValue) return { a, b, c, w };
+    const t = h.faceIndex ?? undefined;
+    if (!needValue) return { a, b, c, w, tri: t };
     const values = this.surfaceDisplay.mode === 'scalar' ? this.scalarValues : null;
     if (!values || values.length * 3 !== p.length) return null;
-    const v = w.x * values[a] + w.y * values[b] + w.z * values[c];
-    return Number.isFinite(v) ? { a, b, c, w } : null;
+    const v = this.valueOnTri(values, a, b, c, w, t);
+    return Number.isFinite(v) ? { a, b, c, w, tri: t } : null;
   }
 
   /**
@@ -1352,11 +1460,27 @@ export class CadScene {
         if (x >= r.x0 && x <= r.x1 && y >= r.y0 && y <= r.y1) out.push(v);
       }
     });
+    // ① の上掛けの頂点（① の頂点の数 + 上掛けの番号）
+    const patch = this.activePatch();
+    if (patch) {
+      const nBase = pos.length / 3;
+      const pp = this.project(patch.positions);
+      patch.tris.forEach((_, e) => {
+        if (!this.visible('face', patch.faces[e])) return;
+        const n = patch.divs[e];
+        const s = patch.starts[e];
+        for (let v = s; v < s + ((n + 1) * (n + 2)) / 2; v++) {
+          const x = pp[v * 2];
+          const y = pp[v * 2 + 1];
+          if (x >= r.x0 && x <= r.x1 && y >= r.y0 && y <= r.y1) out.push(nBase + v);
+        }
+      });
+    }
     const verts = Uint32Array.from(out);
     if (!needValue) return verts.length ? verts : null;
     const values = this.surfaceDisplay.mode === 'scalar' ? this.scalarValues : null;
     if (!values || values.length * 3 !== pos.length) return null;
-    return verts.some((v) => Number.isFinite(values[v])) ? verts : null;
+    return verts.some((v) => Number.isFinite(this.valueOfVertex(values, v))) ? verts : null;
   }
 
   /**
@@ -1393,7 +1517,7 @@ export class CadScene {
       if (!values || !pos || values.length * 3 !== pos.length) return null;
       const out: RegionExtremes = { pos: null, neg: null };
       for (const vert of g.verts) {
-        const v = values[vert];
+        const v = this.valueOfVertex(values, vert);
         if (!Number.isFinite(v)) continue;
         if (v >= 0) {
           if (!out.pos || v > out.pos.v) out.pos = { v, vert };
@@ -1409,7 +1533,11 @@ export class CadScene {
   private vertexAt(m: number, vert: number): THREE.Vector3 | null {
     const at = this.withModel(m, () => {
       const pos = this.meshPositions;
-      return pos && vert * 3 + 2 < pos.length ? new THREE.Vector3().fromArray(pos, vert * 3) : null;
+      if (!pos) return null;
+      if (vert * 3 + 2 < pos.length) return new THREE.Vector3().fromArray(pos, vert * 3);
+      const patch = this.activePatch();
+      const pv = vert - pos.length / 3;
+      return patch && pv * 3 + 2 < patch.positions.length ? new THREE.Vector3().fromArray(patch.positions, pv * 3) : null;
     });
     return at ? this.toBase(m, at) : null;
   }
@@ -1457,7 +1585,7 @@ export class CadScene {
       const values = this.surfaceDisplay.mode === 'scalar' ? this.scalarValues : null;
       const pos = this.meshPositions;
       if (!values || !pos || values.length * 3 !== pos.length) return null;
-      const v = p.w.x * values[p.a] + p.w.y * values[p.b] + p.w.z * values[p.c];
+      const v = this.valueOnTri(values, p.a, p.b, p.c, p.w, p.tri);
       return Number.isFinite(v) ? v : null;
     });
   }
@@ -2443,6 +2571,7 @@ export class CadScene {
         });
         index.needsUpdate = true;
       }
+      if (this.active === 0) this.patchIndex();
     }
     if (this.lines && this.edgePositions) {
       this.lines.visible = visibility.edge;
@@ -3975,6 +4104,7 @@ export class CadScene {
   }
 
   private render(): void {
+    this.syncPatchHighlight();
     if (this.surfaceMaterial && this.mesh?.material === this.surfaceMaterial) {
       // 視点に固定した照明・陰影の向きは、カメラが動くたびに合わせる。
       updateSurfaceUniforms(this.surfaceMaterial, this.camera, displayZebra(this.surfaceDisplay), this.zebraFrozenQ);

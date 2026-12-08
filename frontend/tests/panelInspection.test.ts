@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { SurfaceSampler, makeContext, modelAxes, valueAt, type PanelCheckSettings } from '../src/components/cad/panelInspection.ts';
+import { SurfaceSampler, buildPatch, makeContext, modelAxes, patchEntry, patchValueAt, patchVertex, valueAt, valueAtPoint, type PanelCheckSettings } from '../src/components/cad/panelInspection.ts';
 
 type Surf = (x: number, y: number) => number;
 
@@ -251,4 +251,56 @@ test('mesh faces (STL planar regions) are not treated as CAD faces', () => {
   const sm = new SurfaceSampler({ positions: P, indices: I, normals: null, faceRanges: [[0, I.length / 3]] });
   assert.equal(sm.brep, false);
   assert.ok(sm.triFace !== null);
+});
+
+/**
+ * CAD（B-rep）の平らな面: 角にしか頂点の無い 2 枚の大きな三角形の板（x = 0〜200、z = 0）と、x = 200 で上へ折れた板。
+ * 細かい面（辺の長さの中央値を小さくする）を離れた所に置く。
+ */
+function brepPlates() {
+  const tris: number[] = [];
+  const ranges: [number, number][] = [];
+  const face = (list: number[][]) => {
+    ranges.push([tris.length / 9, list.length / 3]);
+    for (const p of list) tris.push(...p);
+  };
+  const fine: number[][] = [];
+  for (let x = -140; x < -100; x += 2)
+    for (let y = 0; y < 40; y += 2) fine.push([x, y, 0], [x + 2, y, 0], [x + 2, y + 2, 0], [x, y, 0], [x + 2, y + 2, 0], [x, y + 2, 0]);
+  face(fine);
+  face([[0, 0, 0], [200, 0, 0], [200, 100, 0], [0, 0, 0], [200, 100, 0], [0, 100, 0]]);
+  face([[200, 0, 0], [300, 0, 50], [300, 100, 50], [200, 0, 0], [300, 100, 50], [200, 100, 0]]);
+  return { sm: new SurfaceSampler({ positions: new Float32Array(tris), indices: new Uint32Array(tris.length / 3).map((_, k) => k), normals: null, faceRanges: ranges, brep: true }) };
+}
+
+test('CAD faces: large flat triangles are read in their middle and split into a patch for the values', () => {
+  const { sm } = brepPlates();
+  const s: PanelCheckSettings = { kind: 'gauge', length: 25, width: 0, direction: 'x', side: 'low', reference: 'shape', edgeShrink: true };
+  const ctx = makeContext(sm, s, modelAxes(null, s)!, null, null, null, null);
+  // 近くに頂点の無い板の中ほどでも読める（前は値なし）。
+  assert.ok(Math.abs(valueAtPoint(ctx, [100, 50, 0], [0, 0, 1])) < 1e-6);
+  // 折れ目の近くは凹（負）。
+  assert.ok(valueAtPoint(ctx, [195, 50, 0], [0, 0, 1]) < -0.5);
+  const patch = buildPatch(sm, new Set([1, 2]), 5);
+  assert.ok(patch);
+  assert.equal(patch.tris.length, 4);
+  const P = patch.positions;
+  const N = patch.normals;
+  for (let v = 0; v < patch.values.length; v++) patch.values[v] = valueAtPoint(ctx, [P[v * 3], P[v * 3 + 1], P[v * 3 + 2]], [N[v * 3], N[v * 3 + 1], N[v * 3 + 2]]);
+  let flat = 0;
+  for (let v = 0; v < patch.values.length; v++) {
+    const x = P[v * 3];
+    if (x > 20 && x < 180) {
+      assert.ok(Math.abs(patch.values[v]) < 1e-6, `x=${x}: ${patch.values[v]}`);
+      flat++;
+    }
+  }
+  assert.ok(flat > 100);
+  // 元の三角形の重心座標から、上掛けの頂点の値がそのまま読める。
+  const e = patchEntry(patch, patch.tris[0]);
+  const n = patch.divs[e];
+  const vtx = patchVertex(patch.starts[e], n, 3, 2);
+  assert.equal(patchValueAt(patch, e, 3 / n, 2 / n), patch.values[vtx]);
+  // CAD でなければ上掛けは作らない。
+  assert.equal(buildPatch(new SurfaceSampler({ positions: sm.pos, indices: sm.idx, normals: null }), null, 5), null);
 });

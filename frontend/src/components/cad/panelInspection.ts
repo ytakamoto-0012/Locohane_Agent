@@ -85,6 +85,8 @@ const PIN_NORMAL_DOT = 0.7;
 const PIN_OUTLIER = 3;
 /** 三角形の索引で、1 つの三角形を登録するセルの数の上限（超える大きな三角形は別の一覧に入れて毎回調べる）。 */
 const TRI_GRID_MAX_CELLS = 512;
+/** 大きな三角形を登録する粗いセルの、細かいセルに対する倍率。 */
+const TRI_GRID_COARSE = 16;
 
 /** 自動のピンの半径（settings.smoothRadius が 0・省略のとき）。 */
 export function autoSmoothRadius(length: number, edge: number): number {
@@ -123,7 +125,7 @@ const TRACE_NORMAL_DOT = 0.77;
 /** 連続した面が読めない歩（面の隙間）を飛び越す数。飛び越した歩の高さは前後の点から直線で補う。 */
 const TRACE_MAX_MISS = 2;
 
-type V3 = [number, number, number];
+export type V3 = [number, number, number];
 
 export interface PanelMeshInput {
   positions: Float32Array;
@@ -401,8 +403,8 @@ export class SurfaceSampler {
     const cands = this.nearest(x, y, z, nx, ny, nz);
     this.hitTri = -1;
     this.hitVertex = -1;
-    if (cands[0] < 0) return NaN;
     let bestT = NaN;
+    // 近くに頂点が無くても（CAD の平らな面の大きな三角形の中ほど等）、下の三角形の索引で探す。
     for (const v of cands) {
       if (v < 0) break;
       for (let k = this.triStart[v]; k < this.triStart[v + 1]; k++) {
@@ -414,7 +416,8 @@ export class SurfaceSampler {
           this.hitV = this.rayV;
         }
       }
-      if (!Number.isNaN(bestT)) return bestT;
+      // 近い頂点を角に持つ大きな斜めの三角形を延ばした遠い所に当たったときは、点の近くの面ではないので下で探し直す。
+      if (!Number.isNaN(bestT) && Math.abs(bestT) <= this.cell * (this.maxRing + 1)) return bestT;
     }
     // 近い頂点の三角形に当たらない（大きさの違う要素の境目で、点を含む大きな三角形の角が近い頂点に入らない等）ときは、
     // 三角形の索引で探し直す。
@@ -436,10 +439,14 @@ export class SurfaceSampler {
           const h = this.hash(cx + dx, cy + dy, cz + dz, g.mask);
           for (let k = g.start[h]; k < g.start[h + 1]; k++) test(g.items[k]);
         }
-    for (let k = 0; k < g.big.length; k++) test(g.big[k]);
+    const C = this.cell * TRI_GRID_COARSE;
+    const hc = this.hash(Math.floor(x / C), Math.floor(y / C), Math.floor(z / C), g.bigMask);
+    for (let k = g.bigStart[hc]; k < g.bigStart[hc + 1]; k++) test(g.bigItems[k]);
+    for (let k = 0; k < g.huge.length; k++) test(g.huge[k]);
     if (!Number.isNaN(bestT)) return bestT;
     // 三角形に当たらない（頂点のすぐ近くの細い隙間等）ときは、いちばん近い頂点の接平面で読む。縁の外は値なし。
     const v = cands[0];
+    if (v < 0) return NaN;
     const px = this.wPos[v * 3];
     const py = this.wPos[v * 3 + 1];
     const pz = this.wPos[v * 3 + 2];
@@ -508,49 +515,64 @@ export class SurfaceSampler {
     return t >= 0 ? this.triFace[t] : -1;
   }
 
-  /** 三角形の索引（外接箱が重なるセルに登録。初めて要るときに作る）。big はセルが多すぎて登録しなかった大きな三角形。 */
-  private triGrid: { start: Int32Array; items: Int32Array; mask: number; big: Int32Array } | null = null;
+  /**
+   * 三角形の索引（外接箱が重なるセルに登録。初めて要るときに作る）。セルが多すぎる大きな三角形（CAD の平らな面等）は
+   * TRI_GRID_COARSE 倍の粗いセルに、外接箱を heightAt の「近い」範囲だけ広げて登録する（点の入る粗いセル 1 つを見れば足りる）。
+   * huge は粗いセルでも多すぎる三角形（毎回調べる）。
+   */
+  private triGrid: { start: Int32Array; items: Int32Array; mask: number; bigStart: Int32Array; bigItems: Int32Array; bigMask: number; huge: Int32Array } | null = null;
 
-  private triGridGet(): { start: Int32Array; items: Int32Array; mask: number; big: Int32Array } {
+  private triGridGet(): { start: Int32Array; items: Int32Array; mask: number; bigStart: Int32Array; bigItems: Int32Array; bigMask: number; huge: Int32Array } {
     if (this.triGrid) return this.triGrid;
     const p = this.pos;
     const ix = this.idx;
-    const c = this.cell;
     const nTri = Math.floor(ix.length / 3);
-    let size = 1;
-    while (size < nTri * 2) size <<= 1;
-    const mask = size - 1;
     const range = new Int32Array(6);
-    const cellsOf = (t: number): number => {
+    const cellsOf = (t: number, c: number, pad: number): number => {
       let lx = Infinity, ly = Infinity, lz = Infinity, hx = -Infinity, hy = -Infinity, hz = -Infinity;
       for (let k = 0; k < 3; k++) {
         const v = ix[t * 3 + k] * 3;
         lx = Math.min(lx, p[v]); ly = Math.min(ly, p[v + 1]); lz = Math.min(lz, p[v + 2]);
         hx = Math.max(hx, p[v]); hy = Math.max(hy, p[v + 1]); hz = Math.max(hz, p[v + 2]);
       }
-      range[0] = Math.floor(lx / c); range[1] = Math.floor(hx / c);
-      range[2] = Math.floor(ly / c); range[3] = Math.floor(hy / c);
-      range[4] = Math.floor(lz / c); range[5] = Math.floor(hz / c);
+      range[0] = Math.floor((lx - pad) / c); range[1] = Math.floor((hx + pad) / c);
+      range[2] = Math.floor((ly - pad) / c); range[3] = Math.floor((hy + pad) / c);
+      range[4] = Math.floor((lz - pad) / c); range[5] = Math.floor((hz + pad) / c);
       return (range[1] - range[0] + 1) * (range[3] - range[2] + 1) * (range[5] - range[4] + 1);
     };
-    const counts = new Int32Array(size + 1);
-    const big: number[] = [];
-    for (let t = 0; t < nTri; t++) {
-      const n = cellsOf(t);
-      if (!(n <= TRI_GRID_MAX_CELLS)) {
-        big.push(t);
-        continue;
+    /** tris を大きさ c のセルに登録した索引。 */
+    const build = (tris: number[], c: number, pad: number) => {
+      let size = 1;
+      while (size < tris.length * 2) size <<= 1;
+      const mask = size - 1;
+      const counts = new Int32Array(size + 1);
+      for (const t of tris) {
+        cellsOf(t, c, pad);
+        for (let i = range[0]; i <= range[1]; i++) for (let j = range[2]; j <= range[3]; j++) for (let k = range[4]; k <= range[5]; k++) counts[this.hash(i, j, k, mask) + 1]++;
       }
-      for (let i = range[0]; i <= range[1]; i++) for (let j = range[2]; j <= range[3]; j++) for (let k = range[4]; k <= range[5]; k++) counts[this.hash(i, j, k, mask) + 1]++;
-    }
-    for (let i = 0; i < size; i++) counts[i + 1] += counts[i];
-    const items = new Int32Array(counts[size]);
-    const fill = counts.slice(0, size);
+      for (let i = 0; i < size; i++) counts[i + 1] += counts[i];
+      const items = new Int32Array(counts[size]);
+      const fill = counts.slice(0, size);
+      for (const t of tris) {
+        cellsOf(t, c, pad);
+        for (let i = range[0]; i <= range[1]; i++) for (let j = range[2]; j <= range[3]; j++) for (let k = range[4]; k <= range[5]; k++) items[fill[this.hash(i, j, k, mask)]++] = t;
+      }
+      return { start: counts, items, mask };
+    };
+    const fine: number[] = [];
+    const big: number[] = [];
+    const huge: number[] = [];
+    const C = this.cell * TRI_GRID_COARSE;
+    // 面から少し離れた点（前の高さからの予想・偏差の分だけ戻った点）でも当たるよう、heightAt の「近い」範囲だけ広げる。
+    const pad = this.cell * (this.maxRing + 1);
     for (let t = 0; t < nTri; t++) {
-      if (!(cellsOf(t) <= TRI_GRID_MAX_CELLS)) continue;
-      for (let i = range[0]; i <= range[1]; i++) for (let j = range[2]; j <= range[3]; j++) for (let k = range[4]; k <= range[5]; k++) items[fill[this.hash(i, j, k, mask)]++] = t;
+      if (cellsOf(t, this.cell, 0) <= TRI_GRID_MAX_CELLS) fine.push(t);
+      else if (cellsOf(t, C, pad) <= TRI_GRID_MAX_CELLS) big.push(t);
+      else huge.push(t);
     }
-    return (this.triGrid = { start: counts, items, mask, big: Int32Array.from(big) });
+    const f = build(fine, this.cell, 0);
+    const b = build(big, C, pad);
+    return (this.triGrid = { ...f, bigStart: b.start, bigItems: b.items, bigMask: b.mask, huge: Int32Array.from(huge) });
   }
 
   /**
@@ -1414,14 +1436,20 @@ export function makeContext(
  * ① との差は、① の対応する点でも同じ向き・同じ長さで断面を読み、差の断面で値を出す。
  */
 export function valueAt(ctx: PanelContext, v: number): number {
-  const { sm, settings } = ctx;
+  const { sm } = ctx;
   const p: V3 = [sm.pos[v * 3], sm.pos[v * 3 + 1], sm.pos[v * 3 + 2]];
   const n: V3 = [sm.nrm[v * 3], sm.nrm[v * 3 + 1], sm.nrm[v * 3 + 2]];
+  return valueAtPoint(ctx, p, n, ctx.field ? ctx.field[v] : NaN);
+}
+
+/** 面の上の点 p（外向きの法線 n）の値（valueAt の中身。dev はこの点の ① からの偏差）。上掛け（buildPatch）の頂点でも使う。 */
+export function valueAtPoint(ctx: PanelContext, p: V3, n: V3, dev = NaN): number {
+  const { sm, settings } = ctx;
   const diff = settings.reference === 'deviation';
   // ① との差・② を ① の選んだ面に絞るときは、① の対応する点を探す。
   let corr: Correspondence | null = null;
   if (ctx.base && ctx.toBase && (diff || ctx.regionFaces)) {
-    corr = correspond(ctx.base, ctx.toBase, p, n, ctx.field ? ctx.field[v] : NaN);
+    corr = correspond(ctx.base, ctx.toBase, p, n, dev);
     if (!corr) return NaN;
     if (ctx.regionFaces && !ctx.regionFaces.has(corr.face)) return NaN;
   } else if (diff) return NaN;
@@ -1597,6 +1625,170 @@ export function interpolate(sm: SurfaceSampler, picked: Int32Array, pointValue: 
     values[i] = sw > 0 && (!crisp || nearOk) ? sv / sw : NaN;
   }
   return values;
+}
+
+/**
+ * CAD（B-rep）の大きな三角形を細かく割った、値を映すための上掛け。CAD の平らな面・ゆるい曲面は角にしか頂点の無い大きな
+ * 三角形で表示されるので、頂点ごとの値では面の中ほどの値を映せず、角（隣の面との境目）の値が面全体に広がっていた。
+ * 割った三角形ごとに n × n の小さな三角形にし、その頂点でも値を求めて、ビューアは元の三角形の上に重ねて描く。
+ * 頂点は割った三角形ごとに持つ（行 i = 0〜n、列 j = 0〜n − i。重心座標 (1 − (i + j)/n, i/n, j/n)。patchVertex）。
+ */
+export interface PanelPatch {
+  positions: Float32Array;
+  normals: Float32Array;
+  indices: Uint32Array;
+  /** 頂点ごとの値（求まらなければ NaN）。 */
+  values: Float32Array;
+  /** 割った元の三角形の番号（昇順）・割った数 n・最初の頂点の番号・面の番号。 */
+  tris: Int32Array;
+  divs: Int32Array;
+  starts: Int32Array;
+  faces: Int32Array;
+}
+
+/** 上掛けの頂点の数を見積もる上限（解析点の数の上限と同じ）。超えるときは割る大きさを広げる。 */
+export const PATCH_BUDGET = POINT_BUDGET;
+
+/** 上掛けで割る小さな三角形の辺の長さ: 長さ（ピッチ）のこの割合（値はピッチより細かく変わらないので足りる）。 */
+const PATCH_LENGTH_RATIO = 1 / 8;
+
+/** 上掛けで割る三角形の辺の長さ（解析点の間隔より細かくはしない）。 */
+export function patchSize(length: number, spacing: number): number {
+  return Math.max(spacing, length * PATCH_LENGTH_RATIO);
+}
+
+/** 割った三角形の中の頂点 (i, j) の番号。 */
+export function patchVertex(start: number, n: number, i: number, j: number): number {
+  return start + i * (n + 1) - (i * (i - 1)) / 2 + j;
+}
+
+/**
+ * sm の三角形のうち、辺の長さが target を超えるもの（faces があればその面の三角形だけ）を割った上掛け（値は NaN のまま）。
+ * CAD（B-rep）でなければ、または割る三角形が無ければ null。頂点の数が budget を超えるなら割る大きさを広げる。
+ */
+export function buildPatch(sm: SurfaceSampler, faces: Set<number> | null, target: number, budget = PATCH_BUDGET): PanelPatch | null {
+  if (!sm.brep || !sm.triFace || !(target > 0)) return null;
+  const pos = sm.pos;
+  const idx = sm.idx;
+  const nTri = Math.floor(idx.length / 3);
+  const cand: number[] = [];
+  const longest: number[] = [];
+  for (let t = 0; t < nTri; t++) {
+    if (faces && !faces.has(sm.triFace[t])) continue;
+    let m = 0;
+    for (let k = 0; k < 3; k++) {
+      const a = idx[t * 3 + k] * 3;
+      const b = idx[t * 3 + ((k + 1) % 3)] * 3;
+      m = Math.max(m, Math.hypot(pos[a] - pos[b], pos[a + 1] - pos[b + 1], pos[a + 2] - pos[b + 2]));
+    }
+    if (m > target) {
+      cand.push(t);
+      longest.push(m);
+    }
+  }
+  if (!cand.length) return null;
+  let size = target;
+  let divs: number[] = [];
+  for (let it = 0; it < 20; it++) {
+    divs = longest.map((m) => Math.ceil(m / size));
+    const verts = divs.reduce((s, n) => s + (n > 1 ? ((n + 1) * (n + 2)) / 2 : 0), 0);
+    if (verts <= budget) break;
+    size *= Math.max(1.05, Math.sqrt(verts / budget));
+  }
+  const keep = cand.map((_, k) => k).filter((k) => divs[k] > 1);
+  if (!keep.length) return null;
+  let nv = 0;
+  let nt = 0;
+  for (const k of keep) {
+    nv += ((divs[k] + 1) * (divs[k] + 2)) / 2;
+    nt += divs[k] * divs[k];
+  }
+  const out: PanelPatch = {
+    positions: new Float32Array(nv * 3),
+    normals: new Float32Array(nv * 3),
+    indices: new Uint32Array(nt * 3),
+    values: new Float32Array(nv).fill(NaN),
+    tris: new Int32Array(keep.length),
+    divs: new Int32Array(keep.length),
+    starts: new Int32Array(keep.length),
+    faces: new Int32Array(keep.length)
+  };
+  const nr = sm.nrm;
+  let v = 0;
+  let ti = 0;
+  keep.forEach((k, e) => {
+    const t = cand[k];
+    const n = divs[k];
+    out.tris[e] = t;
+    out.divs[e] = n;
+    out.starts[e] = v;
+    out.faces[e] = sm.triFace![t];
+    const a = idx[t * 3] * 3;
+    const b = idx[t * 3 + 1] * 3;
+    const c = idx[t * 3 + 2] * 3;
+    for (let i = 0; i <= n; i++)
+      for (let j = 0; j <= n - i; j++) {
+        const wb = i / n;
+        const wc = j / n;
+        const wa = 1 - wb - wc;
+        for (let d = 0; d < 3; d++) {
+          out.positions[v * 3 + d] = wa * pos[a + d] + wb * pos[b + d] + wc * pos[c + d];
+          out.normals[v * 3 + d] = wa * nr[a + d] + wb * nr[b + d] + wc * nr[c + d];
+        }
+        const l = Math.hypot(out.normals[v * 3], out.normals[v * 3 + 1], out.normals[v * 3 + 2]) || 1;
+        for (let d = 0; d < 3; d++) out.normals[v * 3 + d] /= l;
+        v++;
+      }
+    const s = out.starts[e];
+    for (let i = 0; i < n; i++)
+      for (let j = 0; j < n - i; j++) {
+        const p0 = patchVertex(s, n, i, j);
+        const p1 = patchVertex(s, n, i + 1, j);
+        const p2 = patchVertex(s, n, i, j + 1);
+        out.indices.set([p0, p1, p2], ti * 3);
+        ti++;
+        if (j < n - i - 1) {
+          out.indices.set([p1, patchVertex(s, n, i + 1, j + 1), p2], ti * 3);
+          ti++;
+        }
+      }
+  });
+  return out;
+}
+
+/** 上掛けの割った三角形 e の、重心座標 (wa, wb, wc)（元の三角形の 3 頂点の順）の点の値（小さな三角形の中で補う）。 */
+export function patchValueAt(patch: PanelPatch, e: number, wb: number, wc: number): number {
+  const n = patch.divs[e];
+  const s = patch.starts[e];
+  const x = Math.max(0, Math.min(n, wb * n));
+  const y = Math.max(0, Math.min(n - x, wc * n));
+  let i = Math.min(n - 1, Math.floor(x));
+  let j = Math.min(n - 1 - i, Math.floor(y));
+  i = Math.max(0, i);
+  j = Math.max(0, j);
+  const fx = x - i;
+  const fy = y - j;
+  const val = patch.values;
+  if (fx + fy <= 1 || j >= n - i - 1) {
+    const w0 = Math.max(0, 1 - fx - fy);
+    return w0 * val[patchVertex(s, n, i, j)] + fx * val[patchVertex(s, n, i + 1, j)] + fy * val[patchVertex(s, n, i, j + 1)];
+  }
+  // 上側の三角形 (i + 1, j)・(i + 1, j + 1)・(i, j + 1)
+  return (1 - fy) * val[patchVertex(s, n, i + 1, j)] + (fx + fy - 1) * val[patchVertex(s, n, i + 1, j + 1)] + (1 - fx) * val[patchVertex(s, n, i, j + 1)];
+}
+
+/** 割った三角形の番号 → 上掛けの中の順番（無ければ -1）。tris は昇順。 */
+export function patchEntry(patch: PanelPatch, tri: number): number {
+  let lo = 0;
+  let hi = patch.tris.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const t = patch.tris[mid];
+    if (t === tri) return mid;
+    if (t < tri) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return -1;
 }
 
 /** 値の統計（AI へ返す・パネルに出す）。threshold を超えた頂点の数も数える（凹 = 負、凸 = 正）。 */

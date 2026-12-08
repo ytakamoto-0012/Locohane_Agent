@@ -11,6 +11,7 @@
  * 選択・ホバーの強調は頂点ごとの値（attribute hl: 0 = なし、1 = ホバー、2 = 選択）で色を重ねる。
  */
 import * as THREE from 'three';
+import type { PanelPatch } from './panelInspection';
 
 /** 照明の形。dome = 無限に遠い球に描いた縞、cylinder = モデルを囲む筒に並ぶ蛍光灯、plane = 平らなパネルに並ぶ蛍光灯。 */
 export type ZebraLight = 'dome' | 'cylinder' | 'plane';
@@ -234,6 +235,8 @@ export const DEFAULT_OUT_OF_RANGE: OutOfRangeColors = { over: '#ff33ff', under: 
 
 export interface ScalarDisplay {
   values: Float32Array;
+  /** 値を映す上掛け（CAD の大きな三角形を割ったもの。① の上に重ねて描く。3 点ゲージ・砥石だけ）。 */
+  patch?: PanelPatch | null;
   min: number;
   max: number;
   /** deviation のときの公差（±）。 */
