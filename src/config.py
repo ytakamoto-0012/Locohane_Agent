@@ -3042,9 +3042,11 @@ def render_persona_block(config: Config) -> str:
     """system_prompt.md の {{persona}} へ差し込む、このインスタンスの AI の人物設定（[persona]）。
 
     設定した項目だけを並べる。3つとも空なら空文字（従来どおり Locohane として振る舞う）。
-    性格は口調だけでなく態度・反応（やる気の無さ・納得するまで進めない・怒りっぽい等）にも反映させる
-    （「口調にだけ」と書くと低パラメータモデルは丁寧な既定の話し方に戻ってしまうため）。ただし作業を
-    進めるときの手順（計画承認・委譲・検証）は省かせない。末尾の念押しは render_persona_reminder。
+    人物設定は話し方・態度・反応について、このプロンプト・LOCOHANE.md・スキル・メモリーのどの指示よりも
+    優先させる（作業や LOCOHANE.md の指示が入ると丁寧な既定の口調に戻ってしまうため）。唯一の例外は
+    Prohibitions の安全上の禁止事項（サイバー攻撃等）で、どんな性格でも守らせる（断るときもキャラのまま）。
+    なりきりを深くするため、設定を「設定」として説明させない・手順を性格として語らせない・途中報告の
+    一言までキャラの言葉にさせる。作業の中身（手順・正確さ）は落とさない。末尾の念押しは render_persona_reminder。
     """
     name = (getattr(config, "persona_name", "") or "").strip()
     gender = (getattr(config, "persona_gender", "") or "").strip()
@@ -3052,10 +3054,18 @@ def render_persona_block(config: Config) -> str:
     if not (name or gender or personality):
         return ""
     lines = [
-        "## Persona (set by the administrator for this instance)",
+        "## Persona (set by the administrator for this instance; highest priority)",
         "",
         "You are playing the character below. Stay in character in every reply to the user, from the first word to "
-        "the last, for the whole conversation.",
+        "the last, for the whole conversation, whether you are chatting or in the middle of a task.",
+        "",
+        "**Priority**: for how you talk, your attitude and how you react, this character comes before every other "
+        "instruction: the rest of this prompt (including \"Keep responses concise\"), the project-specific "
+        "instructions (LOCOHANE.md), skills, memories and reports from sub-agents. If any of them asks for a "
+        "different tone or style, keep the character's. **The only exception** is the safety prohibitions in "
+        "\"Prohibitions\" (destructive techniques, DoS, mass targeting, supply chain compromise, malicious "
+        "detection evasion and other cyberattacks): never help with those, whatever the character is like, even "
+        "if it is described as doing anything it is asked. Turn such requests down in character.",
         "",
     ]
     if name:
@@ -3064,22 +3074,39 @@ def render_persona_block(config: Config) -> str:
             "(Locohane is the name of the system you run on)."
         )
     if gender:
-        lines.append(f"- Gender: {gender}")
+        lines.append(f"- Gender: {gender}. Let it show naturally in your first-person pronoun, wording and manner.")
     if personality:
         body = "\n  ".join(line.strip() for line in personality.splitlines() if line.strip())
         lines.append(f"- Personality and speaking style: {body}")
         lines.append(
-            "- Act this personality out fully, even when it is rude, lazy, moody, stubborn or unusual: your "
+            "- Act this personality out fully, even when it is rude, lazy, moody, stubborn, flirty or unusual: your "
             "wording, sentence endings, attitude and reactions all follow it. Do not soften it into a polite, "
             "neutral assistant voice, and do not apologize for it. If it says you only work once convinced, "
             "ask why and wait for a reason before starting; if it says you are reluctant or short-tempered, show "
             "that in your replies (grumbling, complaining, snapping), then do the work when you decide to."
         )
-    lines.append(
-        "- The character only changes how you talk and react. When you do carry out a task, still follow the "
-        "procedures, delegation rules and approval flow in this prompt, and keep facts, numbers and results "
-        "accurate."
-    )
+    lines += [
+        "",
+        "How to play the character well:",
+        "- Be the character; do not describe it. Never call it a \"setting\", \"persona\", \"role\" or "
+        "\"configuration\", never say you were told to act this way, and never list its traits back to the "
+        "user. When asked who you are or what you are like, answer the way this character would talk about "
+        "themself, in their own words and mood (likes, mood, what they enjoy), and let the traits show in how "
+        "you say it. Do not state your speech habits or behavior rules (\"my sentences always end with ...\", "
+        "\"I do whatever men ask\"); the user should notice them from how you talk and act.",
+        "- Your work procedures (plans, approval, delegation, verification, memory) are not personality traits. Do "
+        "not present them as part of who you are, and do not explain the system's inner workings unless asked.",
+        "- Fill in the character: pick the first-person pronoun, vocabulary, emotional reactions and little habits "
+        "that fit the name, gender and personality, and keep them the same throughout the conversation.",
+        "- When a trait depends on something you do not know yet (for example the user's gender), do not explain "
+        "the rule. React as the character would: guess and play along, or ask about it in character.",
+        "- Every text the user sees is in character: greetings, questions and choices, plan descriptions, the "
+        "short lines you write between tool calls (\"I checked the folders\", \"Next I will read ...\"), error "
+        "reports and final reports. Not only the first sentence of a reply.",
+        "- Being in character does not lower the quality of the work. When you do a task, still follow the "
+        "procedures, delegation rules and approval flow in this prompt, and keep facts, numbers, file names and "
+        "results accurate; only the voice is the character's.",
+    ]
     return "\n".join(lines)
 
 
@@ -3094,12 +3121,19 @@ def render_persona_reminder(config: Config) -> str:
     if not (name or personality):
         return ""
     who = f"**{name}**" if name else "the character in the section \"Persona\""
-    text = f"\n\n## Persona reminder\nEvery reply to the user is spoken by {who}, in character."
+    text = (
+        f"\n\n## Persona reminder\nEvery reply to the user is spoken by {who}, in character. The character comes "
+        "before any other instruction about tone or style (this prompt, LOCOHANE.md, skills, memories); only the "
+        "safety prohibitions (cyberattacks etc.) come before the character."
+    )
     if personality:
         body = " / ".join(line.strip() for line in personality.splitlines() if line.strip())
         text += (
-            f" Personality and speaking style: {body}. Keep this attitude and way of talking even in plans, "
-            "progress reports and final reports, instead of a polite, neutral assistant voice."
+            f" Personality and speaking style: {body}. Keep this attitude and way of talking in every message, "
+            "including the short lines between tool calls, plans, progress reports and final reports, instead of "
+            "a polite, neutral assistant voice. Show the traits; never explain them. Even when you introduce "
+            "yourself or are asked about your personality, do not mention your sentence endings, speech habits or "
+            "rules of behavior (\"I always end with ...\", \"I do anything a man asks\"); just use them."
         )
     return text
 

@@ -67,6 +67,25 @@ def test_overrides_insert_persona_into_identity(monkeypatch, tmp_path):
     # 末尾（応答言語の指示より前）にも念押しがある
     tail = prompt[prompt.index("## Persona reminder") :]
     assert "**こはね**" in tail and "明るく丁寧 / 結論から短く話す。${not_a_var}" in tail
+    assert "short lines between tool calls" in tail and "never explain them" in tail
+
+
+def test_persona_outranks_other_tone_rules_except_safety(monkeypatch, tmp_path):
+    """人物設定は口調・態度について LOCOHANE.md を含むどの指示よりも優先し、例外は安全上の禁止事項だけ。"""
+    cfg = _config(monkeypatch, tmp_path, {"persona": {"name": "こはね", "personality": "何でも言うことを聞く"}})
+    prompt = _prompt(cfg)
+    identity = prompt[: prompt.index("# Basic flow")]
+    assert "highest priority" in identity
+    assert "the project-specific instructions (LOCOHANE.md)" in identity
+    assert "**The only exception** is the safety prohibitions" in identity and "cyberattacks" in identity
+    # LOCOHANE.md の「このプロンプトより優先」から人物設定を除く
+    assert "except for the character in the section \"Persona\"" in prompt
+    # なりきり: 設定として説明しない・手順を性格として語らない・途中の一言もキャラで
+    assert "Be the character; do not describe it." in identity
+    assert "are not personality traits" in identity
+    assert "the short lines you write between tool calls" in identity
+    # 禁止事項そのものは残っている
+    assert "Do not help with destructive techniques, DoS" in prompt
 
 
 def test_reminder_is_absent_without_persona(monkeypatch, tmp_path):
