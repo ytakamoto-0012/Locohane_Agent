@@ -135,19 +135,6 @@ interface SettingsProps {
   tolerance: number;
   onTolerance: (v: number) => void;
   units: string;
-  /** カラーマップの上のクリックで、その点の値の吹き出しを出すか。 */
-  valuePins: boolean;
-  onValuePins: (on: boolean) => void;
-  /** 左ドラッグで枠を描き、その中の最大値（＋側・−側）を吹き出しで出すか。 */
-  valueRegion: boolean;
-  onValueRegion: (on: boolean) => void;
-  /** 比較モデルがあり、ほかのモデルの同じ場所の値も出す（リンク）を選べるか。 */
-  valueLinkable: boolean;
-  valueLinked: boolean;
-  onValueLinked: (on: boolean) => void;
-  /** 出している値の吹き出しの数。 */
-  valueLabelCount: number;
-  onClearValueLabels: () => void;
   /** 範囲外の値を別の色で塗るか・その色（すべてのカラーマップで共通）。 */
   outOfRange: OutOfRangeState;
   onOutOfRange: (s: OutOfRangeState) => void;
@@ -541,39 +528,6 @@ export function AnalysisSettingsRow(p: SettingsProps) {
           </label>
         </>
       )}
-      <span className="cad-viewer-sep" />
-      <label className="cad-viewer-chip" title={t('cad.valueLabel.pinTitle')}>
-        <input
-          type="checkbox"
-          checked={p.valuePins}
-          onChange={(e) => {
-            // 「範囲の最大値」とは切り替え（オンにするともう片方はオフ）。
-            p.onValuePins(e.target.checked);
-            if (e.target.checked) p.onValueRegion(false);
-          }}
-        />
-        {t('cad.valueLabel.pin')}
-      </label>
-      <label className="cad-viewer-chip" title={t('cad.valueLabel.regionTitle')}>
-        <input
-          type="checkbox"
-          checked={p.valueRegion}
-          onChange={(e) => {
-            p.onValueRegion(e.target.checked);
-            if (e.target.checked) p.onValuePins(false);
-          }}
-        />
-        {t('cad.valueLabel.region')}
-      </label>
-      {p.valueLinkable && (
-        <label className="cad-viewer-chip" title={t('cad.valueLabel.linkTitle')}>
-          <input type="checkbox" checked={p.valueLinked} disabled={!p.valuePins && !p.valueRegion} onChange={(e) => p.onValueLinked(e.target.checked)} />
-          {t('cad.valueLabel.link')}
-        </label>
-      )}
-      <button type="button" className="cad-viewer-chip" disabled={!p.valueLabelCount} title={t('cad.valueLabel.clearTitle')} onClick={p.onClearValueLabels}>
-        {t('cad.valueLabel.clear', { count: p.valueLabelCount })}
-      </button>
       <span className="cad-viewer-sep" />
       <span className="cad-viewer-row-label" title={t('cad.zebraOverlay.title')}>
         {t('cad.zebraOverlay')}

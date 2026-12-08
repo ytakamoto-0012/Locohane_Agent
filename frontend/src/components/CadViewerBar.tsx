@@ -1680,6 +1680,20 @@ function CadViewerPanel({
   const dragBoxMode: 'region' | 'window' | 'crossing' | null = colormapOn && valueRegion ? 'region' : boxMode !== 'off' ? boxMode : null;
   // 「クリックで値を表示」の間は面などを選ばない（CadScene.setValuePicking）。カーソル・枠・下端の印でモードを知らせる。
   const valueClickMode = colormapOn && valuePins && !dragBoxMode;
+  // 値の吹き出しのモード（クリックで値を表示・範囲の最大値）がオンか。オンの間は選択モード（通常・範囲選択）は効かないので、
+  // 選択モードの行ではどちらか片方だけを光らせる（値のモードを選ぶと範囲選択を切り、選択モードを選ぶと値のモードを切る）。
+  const valueModeOn = colormapOn && (valuePins || valueRegion);
+  const leaveValueMode = () => {
+    if (!colormapOn) return;
+    setValuePins(false);
+    setValueRegion(false);
+  };
+  const enterValueMode = (kind: 'pins' | 'region') => {
+    setValuePins(kind === 'pins');
+    setValueRegion(kind === 'region');
+    setBoxMode('off');
+    chooseMeasureTool(null);
+  };
   useEffect(() => {
     // 「範囲の最大値」でも吹き出しを出す（2 つは切り替え。どちらかがオンなら値を出す）。
     sceneRef.current?.setValuePicking(colormapOn && (valuePins || valueRegion));
@@ -3777,10 +3791,11 @@ function CadViewerPanel({
               type="button"
               role="radio"
               aria-checked={mode === k}
-              className={`cad-viewer-chip${mode === k && !measureTool ? ' active' : ''}`}
+              className={`cad-viewer-chip${mode === k && !measureTool && !valueModeOn ? ' active' : ''}`}
               onClick={() => {
                 setMode(k);
                 chooseMeasureTool(null);
+                leaveValueMode();
               }}
             >
               {t(KIND_LABEL[k])}
@@ -3794,10 +3809,11 @@ function CadViewerPanel({
               role="radio"
               aria-checked={boxMode === b.id}
               title={t(b.title)}
-              className={`cad-viewer-chip${boxMode === b.id && !measureTool ? ' active' : ''}`}
+              className={`cad-viewer-chip${boxMode === b.id && !measureTool && !valueModeOn ? ' active' : ''}`}
               onClick={() => {
                 setBoxMode(b.id);
                 chooseMeasureTool(null);
+                leaveValueMode();
               }}
             >
               {t(b.label)}
@@ -3866,6 +3882,47 @@ function CadViewerPanel({
               />
               °
             </label>
+          )}
+          {colormapOn && (
+            <>
+              <span className="cad-viewer-sep" />
+              {/* 値の吹き出し（カラーマップの間だけ）。オンの間は上の選択モードが効かないため、選択モードのボタンと切り替えで光らせる。 */}
+              <button
+                type="button"
+                role="radio"
+                aria-checked={valuePins}
+                title={t('cad.valueLabel.pinTitle')}
+                className={`cad-viewer-chip${valuePins && !measureTool ? ' active' : ''}`}
+                onClick={() => enterValueMode('pins')}
+              >
+                {t('cad.valueLabel.pin')}
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={valueRegion}
+                title={t('cad.valueLabel.regionTitle')}
+                className={`cad-viewer-chip${valueRegion && !measureTool ? ' active' : ''}`}
+                onClick={() => enterValueMode('region')}
+              >
+                {t('cad.valueLabel.region')}
+              </button>
+              {hasComparisonModel && (
+                <label className="cad-viewer-chip" title={t('cad.valueLabel.linkTitle')}>
+                  <input type="checkbox" checked={valueLinked} disabled={!valueModeOn} onChange={(e) => setValueLinked(e.target.checked)} />
+                  {t('cad.valueLabel.link')}
+                </label>
+              )}
+              <button
+                type="button"
+                className="cad-viewer-chip"
+                disabled={!valueLabelCount}
+                title={t('cad.valueLabel.clearTitle')}
+                onClick={() => sceneRef.current?.clearValueLabels()}
+              >
+                {t('cad.valueLabel.clear', { count: valueLabelCount })}
+              </button>
+            </>
           )}
           <span className="cad-viewer-sep" />
           {hiddenSpace ? (
@@ -4438,15 +4495,6 @@ function CadViewerPanel({
                   tolerance={panelMode ? panelThreshold : tolerance}
                   onTolerance={panelMode ? setPanelThreshold : setTolerance}
                   units={data.units}
-                  valuePins={valuePins}
-                  onValuePins={setValuePins}
-                  valueRegion={valueRegion}
-                  onValueRegion={setValueRegion}
-                  valueLabelCount={valueLabelCount}
-                  valueLinkable={hasComparisonModel}
-                  valueLinked={valueLinked}
-                  onValueLinked={setValueLinked}
-                  onClearValueLabels={() => sceneRef.current?.clearValueLabels()}
                   outOfRange={outRange}
                   onOutOfRange={setOutRange}
                   splitCompare={split !== 'single' && paneModels.slice(0, splitGrid(split).cols * splitGrid(split).rows).some((m) => m > 0)}
