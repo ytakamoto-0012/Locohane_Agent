@@ -2264,11 +2264,13 @@
   background: var(--surface-muted);
 }
 
+.composer-icon-button:disabled,
 .work-dir-button:disabled {
   cursor: not-allowed;
   opacity: 0.4;
 }
 
+.composer-icon-button:disabled:hover,
 .work-dir-button:disabled:hover {
   background: transparent;
 }

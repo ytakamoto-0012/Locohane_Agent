@@ -554,6 +554,8 @@ export function Composer({
               type="button"
               className="composer-icon-button"
               title={t('composer.attachFile')}
+              // 入力欄と同じ条件で止める（読み込み中・未接続等に添付だけできてしまわないように）。
+              disabled={inputBlocked}
               onClick={() => fileInputRef.current?.click()}
             >
               <Icon name="paperclip" />
