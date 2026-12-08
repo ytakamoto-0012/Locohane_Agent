@@ -1495,6 +1495,7 @@ def _align_compute(
     matrix: Any = None,
     restored_info: dict[str, Any] | None = None,
     progress: Any = None,
+    side: str = "auto",
 ) -> dict[str, Any]:
     """比較モデル 1 つを ① に合わせ直し、偏差を求め直す（重いのでスレッドで呼ぶ。モデルごとに並べて呼んでよい）。
 
@@ -1530,7 +1531,7 @@ def _align_compute(
             raise ValueError("the transform must be a 4x4 matrix of numbers")
         info = dict(restored_info) if isinstance(restored_info, dict) else {"method": "restored"}
     elif method == "bestfit":
-        T, info = align(model.target, state.base_index, "bestfit", start=model.transform, progress=part(0.0, 0.8))
+        T, info = align(model.target, state.base_index, "bestfit", start=model.transform, progress=part(0.0, 0.8), side=side)
     else:
         if model.surface is None:
             pos, idx = mesh_arrays(entry)
@@ -1568,7 +1569,8 @@ async def align_viewer_model(payload: dict[str, Any]) -> dict[str, Any]:
     payload: {save_id, models: [合わせる比較モデルの位置（0 = ②）。省くとすべて], method: "bestfit" | "faces" | "datum" | "reset" | "initial" | "transform",
     transforms: {"<位置>": 4×4（method "transform" のとき。このモデル → ①）}, alignments: {"<位置>": 前の位置合わせの記録（任意）},
     faces: [① の面の ID], datums: {A〜D（D は任意）: {type: "point", point: [x, y, z]}, H1・H2（基準穴、任意）: {type: "hole", center, axis, diameter, pin}。① の座標},
-    datum_mode: "priority" | "average", pad_radius: 点のデータムの当て面の半径（0 以下で自動）, dof: {A, B, C}, tolerance}。
+    datum_mode: "priority" | "average", pad_radius: 点のデータムの当て面の半径（0 以下で自動）, dof: {A, B, C}, tolerance,
+    bestfit_side: ベストフィットで使う ① の面 "auto"（比較モデルの面と向きの合う面だけ。既定）| "both"}。
 
     Returns:
         {"ok": True, "results": [{"model", "values_id", "transform", "alignment", "stats"}, ...], "errors": [{"model", "error"}, ...]}
@@ -1609,6 +1611,7 @@ async def align_viewer_model(payload: dict[str, Any]) -> dict[str, Any]:
     datum_mode = "average" if payload.get("datum_mode") == "average" else "priority"
     raw_pad = payload.get("pad_radius")
     pad_radius = float(raw_pad) if isinstance(raw_pad, (int, float)) and not isinstance(raw_pad, bool) and math.isfinite(raw_pad) else 0.0
+    bestfit_side = "both" if payload.get("bestfit_side") == "both" else "auto"
     if state.lock.locked():
         return {"ok": False, "error": "The alignment is still running. Wait until it finishes."}
     results: list[dict[str, Any]] = []
@@ -1646,6 +1649,7 @@ async def align_viewer_model(payload: dict[str, Any]) -> dict[str, Any]:
                 raw_transforms.get(str(model.number)),
                 raw_alignments.get(str(model.number)),
                 progress_of(model.number),
+                side=bestfit_side,
             )
 
         # 比較モデル（②③④）はそれぞれ別のスレッドで並べて合わせる（共有する ① の索引は先に 1 回だけ作る）。

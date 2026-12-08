@@ -500,6 +500,9 @@ export const DATUM_NAMES: DatumName[] = [...POINT_DATUM_NAMES, ...HOLE_DATUM_NAM
 export const isHoleDatum = (n: DatumName): n is HoleDatumName => n === 'H1' || n === 'H2';
 /** D の扱い: priority は A・B・C（と基準穴）を優先し D を低い重みで、average は全データムを同じ重みで合わせる。 */
 export type DatumMode = 'priority' | 'average';
+/** ベストフィットで使う ① の面: auto は比較モデルの面と向きの合う面だけ（板の表裏を取り違えない）、both は表裏どちらにも合わせる。 */
+export type BestfitSide = 'auto' | 'both';
+export const BESTFIT_SIDES: BestfitSide[] = ['auto', 'both'];
 
 /**
  * シーンで拾ったデータム（モデルの座標）。穴は中心・軸・実測の径。丸以外の穴（四角・角 R の四角・正多角形）は

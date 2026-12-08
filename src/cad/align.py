@@ -90,6 +90,25 @@ DATUM_MAX_STEP_ROT = 0.05
 DATUM_MAX_STEP_MOVE = 0.02
 # ベストフィット（ICP）の減衰（一番強い向きの強さに対する割合）。
 ICP_DAMPING = 1e-4
+# ベストフィットで使う ① の面（bestfit_side）。"auto": 比較モデルの面と向きの合う ① の面だけに当てる（板厚のある ① の
+# 裏の面にスキャン・FEM の表の面が吸い付かないように）。"both": 向きを見ずにいちばん近い面に当てる（以前と同じ）。
+BESTFIT_SIDES = ("auto", "both")
+# 向きの合う面とみなす法線の内積の下限（60°）。
+ORIENT_MIN_DOT = 0.5
+# 向きも含めた最近点の検索で、法線の差に掛ける長さ（形の対角線に対する割合）。板厚より十分大きく、裏の面（法線が逆）は
+# 位置が近くても候補に入らない。
+ORIENT_NORMAL_SCALE = 0.01
+# 向きの合う対応がこの割合より少なければ（① の三角形の向きがそろっていない STL 等）、両面に戻す。
+ORIENT_MIN_INLIERS = 0.3
+# 比較モデルの表裏を今の位置で決めるとき: 近い点（形の対角線の ORIENT_NEAR 以内）がこの割合以上あり、そのうち
+# ORIENT_MAJORITY 以上が一方の向きなら、その向き。決まらなければファイルの向き（三角形の巻き方向）。
+ORIENT_NEAR = 0.01
+ORIENT_NEAR_SHARE = 0.2
+ORIENT_MAJORITY = 0.7
+# 初めの位置の候補の点数（ずれの絶対値を形の対角線の SCORE_CAP 倍で頭打ちにした平均）。中央値だと半分近くの点が
+# 合っていない裏返し（180°）でも良い点数になっていた。今の位置から詰めた結果が最良とこの割合以内の差なら、今の位置を採る。
+SCORE_CAP = 0.02
+CURRENT_POSE_MARGIN = 0.1
 # 基準穴は 2 本まで（H1・H2）。
 MAX_HOLES = len(HOLE_DATUMS)
 METHODS = ("none", "bestfit", "faces", "datum")
@@ -100,6 +119,7 @@ Progress = Callable[[float], None]
 
 _POOL: ThreadPoolExecutor | None = None
 _POOL_LOCK = threading.Lock()
+_ORIENT_LOCK = threading.Lock()
 
 
 def _workers() -> int:
@@ -228,6 +248,8 @@ class SurfaceIndex:
         self.samples = samples
         self.owner = owner
         self.tree = cKDTree(samples)
+        # 向きも含めた最近点の索引（closest_oriented。ベストフィットで片面だけ当てるときに作る）。
+        self._otree: Any = None
 
     def _samples(self) -> tuple[np.ndarray, np.ndarray]:
         """三角形の上の見本の点（大きな三角形ほど多く）と、その点が載る三角形の番号。"""
@@ -351,6 +373,64 @@ class SurfaceIndex:
             normal[s : s + len(q)] = n
             if tri_out is not None:
                 tri_out[s : s + len(q)] = self.triangle_ids[tri]
+
+    def _oriented_tree(self) -> Any:
+        """見本の点の位置と、その三角形の法線 × (対角線 × ORIENT_NORMAL_SCALE) を並べた 6 次元の KD 木（初めて使うときに作る）。"""
+        with _ORIENT_LOCK:
+            if self._otree is None:
+                from scipy.spatial import cKDTree
+
+                lam = self.diag * ORIENT_NORMAL_SCALE
+                self._otree = cKDTree(np.hstack([self.samples, lam * self.normals[self.owner]]))
+            return self._otree
+
+    def closest_oriented(
+        self, points: np.ndarray, normals: np.ndarray, min_dot: float = ORIENT_MIN_DOT
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """点 (q,3) と、その点の面の法線 (q,3) の、向きの合う面（法線の内積 ≥ min_dot）の上の最近点。
+
+        戻り値は (符号付き距離, 最近点, 最近点の三角形の外向きの法線, 見つかったか (q,) bool)。見つからない点の距離・最近点は
+        向きを見ない最近点。板厚のある ① で、比較モデルの表の面を ① の表の面にだけ当てるため（裏の面は法線が逆）。
+        """
+        pts = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+        nq = np.asarray(normals, dtype=np.float64).reshape(-1, 3)
+        ln = np.linalg.norm(nq, axis=1, keepdims=True)
+        nq = np.where(ln > 0, nq / np.where(ln > 0, ln, 1), 0.0)
+        tree = self._oriented_tree()
+        lam = self.diag * ORIENT_NORMAL_SCALE
+        k = min(NEIGHBOURS, len(self.samples))
+        dist = np.empty(len(pts))
+        near = np.empty((len(pts), 3))
+        normal = np.empty((len(pts), 3))
+        ok = np.zeros(len(pts), dtype=bool)
+        for s in range(0, len(pts), QUERY_CHUNK):
+            q = pts[s : s + QUERY_CHUNK]
+            n_q = nq[s : s + QUERY_CHUNK]
+            _, idx = tree.query(np.hstack([q, lam * n_q]), k=k)
+            cand = self.owner[idx.reshape(len(q), k)]
+            flat = cand.ravel()
+            qq = np.repeat(q, k, axis=0)
+            cp = closest_on_triangles(qq, self.a[flat], self.b[flat], self.c[flat]).reshape(len(q), k, 3)
+            d2 = np.sum((q[:, None] - cp) ** 2, axis=2)
+            good = np.einsum("mkj,mj->mk", self.normals[cand], n_q) >= min_dot
+            best = np.argmin(np.where(good, d2, np.inf), axis=1)
+            rows = np.arange(len(q))
+            found = good[rows, best]
+            tri = cand[rows, best]
+            cpb = cp[rows, best]
+            n = self.normals[tri]
+            diff = q - cpb
+            d = np.sqrt(d2[rows, best]) * np.sign(np.einsum("ij,ij->i", diff, n))
+            dist[s : s + len(q)] = d
+            near[s : s + len(q)] = cpb
+            normal[s : s + len(q)] = n
+            ok[s : s + len(q)] = found
+        if not ok.all():
+            # 向きの合う面が見つからない点は、向きを見ない最近点を返す（重みは呼ぶ側が ok で 0 にする）。
+            miss = np.flatnonzero(~ok)
+            d0, p0, n0 = self.closest(pts[miss])
+            dist[miss], near[miss], normal[miss] = d0, p0, n0
+        return dist, near, normal, ok
 
     def boundary_near(self, center: np.ndarray, radius: float) -> np.ndarray:
         """center から radius 以内の、表面の境界（1 つの三角形にしか属さない辺＝開いた縁）の上の点 (k,3)。
@@ -477,6 +557,21 @@ class TargetMesh:
             return np.zeros((0, 3))
         p = self.positions[self.triangles[tris]]
         return sample_triangles(p[:, 0], p[:, 1], p[:, 2], self.areas[tris], n, rng)
+
+    def sample_with_normals(self, n: int, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
+        """面積に比例して取った点 (n,3) と、その点が載る三角形の法線（巻き方向の向き、単位ベクトル）(n,3)。"""
+        p = self.positions[self.triangles]
+        total = float(self.areas.sum())
+        if n <= 0 or total <= 0:
+            return np.zeros((0, 3)), np.zeros((0, 3))
+        tri = rng.choice(len(self.areas), size=n, p=self.areas / total)
+        a, b, c = p[tri, 0], p[tri, 1], p[tri, 2]
+        r1 = np.sqrt(rng.random(n))
+        r2 = rng.random(n)
+        pts = (1 - r1)[:, None] * a + (r1 * (1 - r2))[:, None] * b + (r1 * r2)[:, None] * c
+        nrm = np.cross(b - a, c - a)
+        nrm /= np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-300)
+        return pts, nrm
 
     def vertex_weights(self) -> np.ndarray:
         """頂点ごとの重み（つながる三角形の面積の 1/3 の和）。偏差の統計を面積で重み付けするため。"""
@@ -641,17 +736,68 @@ def _trim(d: np.ndarray, floor: float) -> np.ndarray:
     return (np.abs(d) <= limit).astype(np.float64)
 
 
+def _matches(
+    index: SurfaceIndex, q: np.ndarray, normals: np.ndarray | None, T: np.ndarray, orient: float
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """変換後の点 q の (符号付き距離, 最近点の法線, 使える対応か)。orient が ±1 で normals（変換前の法線）があれば、
+    法線に orient を掛けた向きと合う ① の面にだけ当てる（片面）。0 なら向きを見ない最近点（すべて使える）。"""
+    if orient and normals is not None:
+        d, _near, n, ok = index.closest_oriented(q, (normals @ T[:3, :3].T) * orient)
+        return d, n, ok
+    d, _near, n = index.closest(q)
+    return d, n, np.ones(len(d), dtype=bool)
+
+
+def _weights(d: np.ndarray, ok: np.ndarray, floor: float) -> np.ndarray:
+    w = np.zeros(len(d))
+    if ok.any():
+        w[ok] = _trim(d[ok], floor)
+    return w
+
+
+def fit_score(index: SurfaceIndex, pts: np.ndarray, normals: np.ndarray | None, T: np.ndarray, orient: float) -> float:
+    """初めの位置の候補の点数（小さいほど良い）: ずれの絶対値を対角線の SCORE_CAP 倍で頭打ちにした平均。
+    向きの合う面が無い点は頭打ちの値。"""
+    cap = index.diag * SCORE_CAP
+    d, _n, ok = _matches(index, apply(T, pts), normals, T, orient)
+    return float(np.mean(np.where(ok, np.minimum(np.abs(d), cap), cap)))
+
+
+def surface_orientation(index: SurfaceIndex, pts: np.ndarray, normals: np.ndarray, T: np.ndarray) -> tuple[float, str]:
+    """比較モデルの面の表裏（① の外向きに合わせるとき法線に掛ける ±1）と、その決め方（"current" / "file"）。
+
+    今の位置で ① の表面の近くにある点の多くが、① の面と同じ向き（または逆向き）ならその向き。決まらなければ
+    ファイルの向き（三角形の巻き方向をそのまま。スキャンは測った側が表）。
+    """
+    q = apply(T, pts)
+    d, _near, n = index.closest(q)
+    close = np.abs(d) < index.diag * ORIENT_NEAR
+    if close.sum() >= ORIENT_NEAR_SHARE * len(pts):
+        dots = np.einsum("ij,ij->i", n[close], normals[close] @ T[:3, :3].T)
+        pos, neg = int((dots >= ORIENT_MIN_DOT).sum()), int((dots <= -ORIENT_MIN_DOT).sum())
+        total = int(close.sum())
+        if pos >= ORIENT_MAJORITY * total:
+            return 1.0, "current"
+        if neg >= ORIENT_MAJORITY * total:
+            return -1.0, "current"
+    return 1.0, "file"
+
+
 def icp(
     index: SurfaceIndex,
     groups: list[tuple[np.ndarray, int]],
     T0: np.ndarray,
     iterations: int = ICP_ITERATIONS,
     progress: Progress | None = None,
+    normals: list[np.ndarray | None] | None = None,
+    orient: float = 0.0,
 ) -> tuple[np.ndarray, dict[str, Any]]:
     """groups（段ごとの (対象の点 (n,3)、決める自由度)）を基準の表面へ合わせる変換と、合いの指標。
 
     progress は繰り返しのたびに（回数 / iterations）で呼ぶ（収まれば途中で 1 になる）。
+    normals（段ごとの点の面の法線）と orient（±1）を渡すと、向きの合う ① の面にだけ当てる（_matches）。
     """
+    nrm = normals if normals is not None else [None] * len(groups)
     T = T0.copy()
     scale = index.diag / 2
     floor = index.diag * 1e-4
@@ -662,9 +808,9 @@ def icp(
         rows = []
         all_q = [apply(T, pts) for pts, _ in groups]
         center = np.concatenate(all_q).mean(axis=0)
-        for q, (_pts, cap) in zip(all_q, groups):
-            d, _near, n = index.closest(q)
-            w = _trim(d, floor)
+        for q, (_pts, cap), gn in zip(all_q, groups, nrm):
+            d, n, ok = _matches(index, q, gn, T, orient)
+            w = _weights(d, ok, floor)
             if w.sum() < 3:
                 continue
             # 未知数は [ω·scale, t]（回転と移動の単位をそろえる）。n·(ω × a) = (a × n)·(ω·scale) / scale。
@@ -679,9 +825,10 @@ def icp(
         T = _increment(step[:3], step[3:], center) @ T
         if float(np.linalg.norm(step[:3])) * scale + float(np.linalg.norm(step[3:])) < index.diag * 1e-8:
             break
-    pts = np.concatenate([apply(T, p) for p, _ in groups])
-    d, _near, _n = index.closest(pts)
-    inl = _trim(d, floor) > 0
+    got = [_matches(index, apply(T, p), gn, T, orient) for (p, _cap), gn in zip(groups, nrm)]
+    d = np.concatenate([g[0] for g in got])
+    ok = np.concatenate([g[2] for g in got])
+    inl = _weights(d, ok, floor) > 0
     if progress is not None:
         progress(1.0)
     return T, {
@@ -1407,8 +1554,11 @@ def align(
     d_weight: float = DATUM_D_WEIGHT,
     seed: int = 0,
     progress: Progress | None = None,
+    side: str = "auto",
 ) -> tuple[np.ndarray, dict[str, Any]]:
     """位置合わせの変換（対象 → 基準）と、その記録（方法・合いの指標・使った面・データム）。
+
+    side はベストフィットで使う ① の面（BESTFIT_SIDES）。"auto" は比較モデルの面と向きの合う ① の面にだけ当てる。
 
     datums は {"A": {"type": "point", "point": [x, y, z]}, ..., "H1": {"type": "hole", "center", "axis", "diameter", "pin"}, ...}
     （対象の座標。A〜D は点、H1・H2 は基準穴。D・穴は任意）。
@@ -1425,27 +1575,41 @@ def align(
     if method == "none":
         return T0, {"method": "none"}
     if method == "bestfit":
-        src = target.sample(ICP_POINTS, rng)
+        if side not in BESTFIT_SIDES:
+            raise AlignError(f"unknown best-fit side {side!r}")
+        src, src_n = target.sample_with_normals(ICP_POINTS, rng)
         if len(src) < 6:
             raise AlignError("the model has no triangles to align")
-        small = src[rng.choice(len(src), size=min(COARSE_POINTS, len(src)), replace=False)]
-        best_T, best_score = T0, math.inf
+        pick = rng.choice(len(src), size=min(COARSE_POINTS, len(src)), replace=False)
+        small, small_n = src[pick], src_n[pick]
+        orient, how = (0.0, "both") if side == "both" else surface_orientation(index, src, src_n, T0)
+        if orient:
+            index._oriented_tree()  # 並べて詰める前に作っておく
 
         def coarse(cand: np.ndarray) -> tuple[np.ndarray, float] | None:
             try:
-                T, _info = icp(index, [(small, 6)], cand, iterations=COARSE_ITERATIONS)
+                T, _info = icp(index, [(small, 6)], cand, iterations=COARSE_ITERATIONS, normals=[small_n], orient=orient)
             except AlignError:
                 return None
-            d, _n, _m = index.closest(apply(T, small))
-            return T, float(np.median(np.abs(d)))
+            return T, fit_score(index, small, small_n, T, orient)
 
-        # 初めの位置の候補（今の位置と、重心・主軸を合わせた 4 通り）はスレッドで並べて詰める。
+        # 初めの位置の候補（今の位置と、重心・主軸を合わせた 4 通り）はスレッドで並べて詰める。今の位置から詰めた結果が
+        # 最良とわずかの差なら今の位置を採る（ほぼ対称な形で、点数のわずかな差で裏返った位置へ飛ばないように）。
         cands = [T0, *coarse_candidates(src, index, rng)]
-        for got in _wait_all([_pool().submit(coarse, c) for c in cands], progress, 0.0, 0.4):
-            if got is not None and got[1] < best_score:
-                best_T, best_score = got
-        T, info = icp(index, [(src, 6)], best_T, progress=part(0.4, 1.0))
-        return T, {"method": "bestfit", **info}
+        got = _wait_all([_pool().submit(coarse, c) for c in cands], progress, 0.0, 0.4)
+        scored = [(i, g) for i, g in enumerate(got) if g is not None]
+        best_T = T0
+        if scored:
+            i_best, (best_T, best_score) = min(scored, key=lambda x: x[1][1])
+            if got[0] is not None and i_best != 0 and got[0][1] <= best_score * (1 + CURRENT_POSE_MARGIN) + index.diag * 1e-4:
+                best_T = got[0][0]
+        T, info = icp(index, [(src, 6)], best_T, progress=part(0.4, 1.0), normals=[src_n], orient=orient)
+        used = "both" if not orient else ("front" if orient > 0 else "back")
+        if orient and info["inlier_ratio"] < ORIENT_MIN_INLIERS:
+            # 向きの合う対応が少ない（① の三角形の向きがそろっていない等）。向きを見ずに合わせ直す。
+            T, info = icp(index, [(src, 6)], best_T)
+            used, how = "both", "fallback"
+        return T, {"method": "bestfit", "side": side, "surface_side": used, "side_by": how, **info}
     if method == "faces":
         tris = target.triangles_of_faces(faces)
         src = target.sample(ICP_POINTS, rng, tris)

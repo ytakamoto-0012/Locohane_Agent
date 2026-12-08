@@ -553,3 +553,71 @@ def test_bestfit_does_not_fly_off_along_a_direction_the_shape_barely_fixes() -> 
     T, info = A.align(target, index, "bestfit")
     assert np.all(np.isfinite(T)) and info["rms"] < 0.05
     assert float(np.linalg.norm(T[:2, 3])) < 10 and abs(T[2, 3] - 0.4) < 0.05
+
+
+# ---------------------------------------------------------------------------
+# 片面のベストフィット（板の表裏を取り違えない）
+# ---------------------------------------------------------------------------
+def _grid(sx: float, sy: float, z: float, n: int = 24, up: bool = True) -> tuple[np.ndarray, np.ndarray]:
+    """z の高さの平らな面（片面のスキャン・FEM の板の面の代わり）。up なら法線が +z になる巻き方向。"""
+    xs, ys = np.linspace(5, sx - 5, n), np.linspace(5, sy - 5, n)
+    X, Y = np.meshgrid(xs, ys, indexing="ij")
+    pos = np.column_stack([X.ravel(), Y.ravel(), np.full(X.size, z)])
+    tris = []
+    for i in range(n - 1):
+        for j in range(n - 1):
+            a, b, c, d = i * n + j, (i + 1) * n + j, (i + 1) * n + j + 1, i * n + j + 1
+            tris += [[a, b, c], [a, c, d]] if up else [[a, c, b], [a, d, c]]
+    return pos, np.array(tris, dtype=np.int64)
+
+
+def test_one_sided_icp_matches_only_the_face_with_the_same_orientation() -> None:
+    # 厚さ 2 の板（① は表 z=2・裏 z=0 を持つ）。表面だけの比較モデルが裏の方に近い z=0.9 から始まっても、向きを見れば表へ合う。
+    pos, tris, _r, _n = _box(100, 60, 2)
+    index = A.SurfaceIndex(pos, tris)
+    gpos, gtris = _grid(100, 60, 0.9)
+    src, src_n = A.TargetMesh(gpos, gtris, [[0, len(gtris)]]).sample_with_normals(600, np.random.default_rng(0))
+    T, _info = A.icp(index, [(src, 6)], np.eye(4), normals=[src_n], orient=1.0)
+    assert abs(T[2, 3] - 1.1) < 0.02
+    T, _info = A.icp(index, [(src, 6)], np.eye(4))  # 両面: 近い裏へ吸い付く
+    assert abs(T[2, 3] + 0.9) < 0.02
+
+
+def test_surface_orientation_follows_the_nearby_face_or_the_file_winding() -> None:
+    pos, tris, _r, _n = _box(100, 60, 2)
+    index = A.SurfaceIndex(pos, tris)
+    rng = np.random.default_rng(1)
+    for up, sign in ((True, 1.0), (False, -1.0)):
+        gpos, gtris = _grid(100, 60, 2.3, up=up)
+        src, src_n = A.TargetMesh(gpos, gtris, [[0, len(gtris)]]).sample_with_normals(400, rng)
+        assert A.surface_orientation(index, src, src_n, np.eye(4)) == (sign, "current")
+    # ① から遠いところにあるときはファイルの巻き方向のまま
+    far = np.eye(4)
+    far[2, 3] = 50
+    gpos, gtris = _grid(100, 60, 2.3)
+    src, src_n = A.TargetMesh(gpos, gtris, [[0, len(gtris)]]).sample_with_normals(400, rng)
+    assert A.surface_orientation(index, src, src_n, far) == (1.0, "file")
+
+
+def test_bestfit_auto_side_fits_a_one_sided_surface_to_the_front_face() -> None:
+    pos, tris, _r, _n = _box(100, 60, 2)
+    index = A.SurfaceIndex(pos, tris)
+    gpos, gtris = _grid(100, 60, 2.3)
+    target = A.TargetMesh(gpos, gtris, [[0, len(gtris)]])
+    T, info = A.align(target, index, "bestfit")
+    assert info["side"] == "auto" and info["surface_side"] == "front" and info["side_by"] == "current"
+    assert abs(T[2, 3] + 0.3) < 0.02
+    _T, info = A.align(target, index, "bestfit", side="both")
+    assert info["surface_side"] == "both"
+
+
+def test_bestfit_keeps_the_current_pose_when_a_flipped_candidate_fits_as_well() -> None:
+    # 対称な箱は 180° 回した候補も同じくらい合う。今の姿勢でも合っているなら、回した姿勢へ飛ばない。
+    pos, tris, _r, _n = _box(40, 30, 20)
+    index = A.SurfaceIndex(pos, tris)
+    T_true = np.eye(4)
+    T_true[:3, 3] = [0.3, -0.2, 0.1]
+    target = A.TargetMesh(_moved(T_true, pos), tris, [[0, len(tris)]])
+    T, info = A.align(target, index, "bestfit")
+    assert info["rms"] < 1e-2
+    assert np.allclose(T[:3, :3], np.eye(3), atol=1e-2)

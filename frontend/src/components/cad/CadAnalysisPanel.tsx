@@ -14,6 +14,8 @@ import {
   type CadAlignmentInfo,
   type CadDeviationStats,
   type DatumMode,
+  type BestfitSide,
+  BESTFIT_SIDES,
   type DatumName,
   type Datums
 } from './cadData';
@@ -826,6 +828,8 @@ interface AlignProps {
   onPin: (name: DatumName, diameter: number) => void;
   datumMode: DatumMode;
   onDatumMode: (m: DatumMode) => void;
+  bestfitSide: BestfitSide;
+  onBestfitSide: (s: BestfitSide) => void;
   padRadius: number;
   onPadRadius: (v: number) => void;
   onClearDatums: () => void;
@@ -889,6 +893,22 @@ export function AlignRow(p: AlignProps) {
             <button type="button" className="cad-viewer-chip" disabled={busy} title={t('cad.align.bestfitTitle')} onClick={() => p.onAlign('bestfit')}>
               {t('cad.align.bestfit')}
             </button>
+            <span className="cad-viewer-unit" title={t('cad.align.side.title')}>
+              {t('cad.align.side.label')}
+            </span>
+            {BESTFIT_SIDES.map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  className={`cad-viewer-chip${p.bestfitSide === s ? ' active' : ''}`}
+                  aria-pressed={p.bestfitSide === s}
+                  disabled={busy}
+                  title={t(`cad.align.side.${s}Title` as MessageKey)}
+                  onClick={() => p.onBestfitSide(s)}
+                >
+                  {t(`cad.align.side.${s}` as MessageKey)}
+                </button>
+              ))}
             <button
               type="button"
               className="cad-viewer-chip"

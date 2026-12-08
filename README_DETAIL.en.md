@@ -2394,7 +2394,16 @@ each other. Unlike `compare_with` (B-rep booleans with the previous version), it
   the position within the pane where the pointer went down (`getCursorNDC` is replaced). Measurement texts and PMI labels are put over the first pane showing ①.
 - **Alignment**: `align` is `none` (default, keep the coordinates) or `bestfit` (best fit each of ② ③ ④ to ① when opening). In the viewer's "Align" (right
   panel), choose "Align" (All, ②, ③, ④) and then "Best fit" (the whole compared model onto the surface of ① by point-to-plane ICP; it tries the current
-  position and 4 placements matching the centroid and principal axes and refines the best), "Fit selected faces" (local best fit with only the selected
+  position and 4 placements matching the centroid and principal axes and refines the best; the candidates are compared by a robust score, the mean distance
+  capped at 2% of the diagonal with orientation mismatches counted at the cap, and the current position is kept when it is within 10% of the best, so a
+  near-symmetric shape does not jump to a 180° turned candidate). "① faces" next to it chooses which faces of ① the compared model is fitted to: "By
+  orientation" (default, request `bestfit_side: "auto"`) uses only the faces of ① whose orientation matches the compared surface (a 6D index of position and
+  normal, normal dot product 0.5 or more), so a one-sided scan or FEM result fits the front face instead of snapping to the back of the sheet. The side of
+  the compared surface is taken from the current position when 70% or more of the points near ① (within 1% of the diagonal) agree (or all disagree), and
+  otherwise from the triangle winding of the file; if fewer than 30% of the points find a matching face it falls back to both sides. "Both sides"
+  (`"both"`) ignores orientation (previous behavior). The result's `surface_side` (`front`, `back`, `both`) and `side_by` (`current`, `file`, `fallback`)
+  tell which was used and how. A compared model that starts near the back of ① is judged reversed (start from a rough alignment). `align: bestfit` when
+  opening also uses "By orientation". "Fit selected faces" (local best fit with only the selected
   faces of ①, from the current position), "Align by datums" with datums A, B, C and an optional D (best fit roughly first), "Position when opened" or
   "Original coordinates". The coordinates of ① do not move; the compared model is moved by its transform (that model → ①), so selection, measurement and
   box selection coordinates stay the same. The selected faces and the datums are given on ①, so those two compute the transform that puts ① onto the

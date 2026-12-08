@@ -46,6 +46,7 @@ import {
   isHoleDatum,
   datumFailed,
   type DatumMode,
+  type BestfitSide,
   type DatumName,
   type Datums,
   type DatumScenePick,
@@ -923,6 +924,7 @@ function CadViewerPanel({
   const [datumPicking, setDatumPicking] = useState<DatumName | null>(null);
   const datumKind = datumPicking && isHoleDatum(datumPicking) ? 'hole' : 'point';
   const [datumMode, setDatumMode] = useState<DatumMode>('priority');
+  const [bestfitSide, setBestfitSide] = useState<BestfitSide>('auto');
   const [padRadius, setPadRadius] = useState(datumPadRadiusDefault);
   // 基準穴のピン・データムのクランプを形で出すか（位置合わせの欄の「ピン・クランプ」）。
   const [fixturesOn, setFixturesOn] = useState(true);
@@ -2265,6 +2267,7 @@ function CadViewerPanel({
         datums,
         datum_mode: datumMode,
         pad_radius: padRadius,
+        bestfit_side: bestfitSide,
         tolerance,
         ...(extra ? { transforms: extra.transforms, alignments: extra.alignments } : {})
       },
@@ -2472,6 +2475,7 @@ function CadViewerPanel({
     alignOpen,
     alignTarget,
     datumMode,
+    bestfitSide,
     padRadius,
     fixturesOn,
     holeAngle,
@@ -2570,6 +2574,7 @@ function CadViewerPanel({
     if (hasReference) setAlignOpen((x) => sameKind(ui.alignOpen, x));
     if (typeof ui.alignTarget === 'number' && ui.alignTarget >= -1 && ui.alignTarget < comparisons.length) setAlignTarget(ui.alignTarget);
     if (ui.datumMode === 'priority' || ui.datumMode === 'average') setDatumMode(ui.datumMode);
+    if (ui.bestfitSide === 'auto' || ui.bestfitSide === 'both') setBestfitSide(ui.bestfitSide);
     setPadRadius((x) => sameKind(ui.padRadius, x));
     setFixturesOn((x) => sameKind(ui.fixturesOn, x));
     setHoleAngle((x) => sameKind(ui.holeAngle, x));
@@ -4627,6 +4632,8 @@ function CadViewerPanel({
                   onPin={setPin}
                   datumMode={datumMode}
                   onDatumMode={setDatumMode}
+                  bestfitSide={bestfitSide}
+                  onBestfitSide={setBestfitSide}
                   padRadius={padRadius}
                   onPadRadius={setPadRadius}
                   onClearDatums={() => {
