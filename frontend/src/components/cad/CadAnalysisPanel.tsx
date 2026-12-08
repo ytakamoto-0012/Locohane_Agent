@@ -123,7 +123,7 @@ interface SettingsProps {
   /** 曲率の平滑化半径（0 = 読み込み時の値のまま）と、求め直している最中か。 */
   curvSmooth: number;
   onCurvSmooth: (r: number) => void;
-  curvSmoothState: { kind: 'idle' } | { kind: 'busy'; progress: number } | { kind: 'error'; message: string };
+  curvSmoothState: { kind: 'idle' } | { kind: 'busy'; progress: number; perModel: (number | null)[] } | { kind: 'error'; message: string };
   range: RangeState;
   onRange: (r: RangeState) => void;
   onAutoRange: () => void;
@@ -793,7 +793,7 @@ export function ScalarLegend({
 /** 位置合わせの状態。busy の progress は進み具合（0〜1。まだ分からなければ null）、stage は "prepare"（索引を作っている）か "align"。 */
 export type AlignState =
   | { kind: 'idle' }
-  | { kind: 'busy'; progress: number | null; stage: string }
+  | { kind: 'busy'; progress: number | null; stage: string; method: string; models: number[] }
   | { kind: 'cancelled' }
   | { kind: 'error'; message: string };
 
@@ -990,9 +990,6 @@ export function AlignRow(p: AlignProps) {
             {p.state.stage === 'prepare' || p.state.progress === null
               ? t('cad.align.preparing')
               : t('cad.align.runningPct', { pct: Math.round(p.state.progress * 100) })}
-            {p.state.progress !== null && (
-              <progress className="cad-viewer-align-progress" max={1} value={p.state.progress} aria-hidden="true" />
-            )}
             <button type="button" className="cad-viewer-chip" title={t('cad.align.cancelTitle')} onClick={p.onCancel}>
               {t('cad.panel.cancel')}
             </button>

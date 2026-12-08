@@ -670,13 +670,15 @@ function defaultPanelSettings(bbox: { min: number[]; max: number[] }, diff: bool
   return { gauge: { ...common, kind: 'gauge', direction: 'x' }, stoning: { ...common, kind: 'stoning', direction: 'auto' } };
 }
 
-/** 3 点ゲージ・砥石の計算の進み具合のバー（3D 表示に重ねる）。 */
-function PanelProgress({ label, value, className }: { label: string; value: number; className?: string }) {
+/** 3D 表示に重ねる計算の進み具合（3 点ゲージ・砥石・位置合わせ・曲率の平滑化）。value が null なら準備中（バーは 0）。 */
+type ProgressItem = { key: string; label: string; value: number | null };
+
+function PanelProgress({ label, value }: { label: string; value: number | null }) {
   const { t } = useI18n();
-  const pct = Math.round(Math.max(0, Math.min(1, value)) * 100);
+  const pct = value === null ? 0 : Math.round(Math.max(0, Math.min(1, value)) * 100);
   return (
-    <div className={`cad-viewer-progress${className ? ` ${className}` : ''}`} role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
-      <div className="cad-viewer-progress-text">{t('cad.panel.busy', { name: label, pct })}</div>
+    <div className="cad-viewer-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
+      <div className="cad-viewer-progress-text">{value === null ? t('cad.panel.preparing', { name: label }) : t('cad.panel.busy', { name: label, pct })}</div>
       <div className="cad-viewer-progress-track">
         <div className="cad-viewer-progress-fill" style={{ width: `${pct}%` }} />
       </div>
@@ -935,7 +937,9 @@ function CadViewerPanel({
   // 頂点が足りず求まらない頂点（要素の大きい所）は読み込み時の値を使う。
   const [curvSmooth, setCurvSmooth] = useState(0);
   const [curvSmoothed, setCurvSmoothed] = useState<{ key: string; values: (Float32Array | null)[] } | null>(null);
-  const [curvSmoothState, setCurvSmoothState] = useState<{ kind: 'idle' } | { kind: 'busy'; progress: number } | { kind: 'error'; message: string }>({ kind: 'idle' });
+  const [curvSmoothState, setCurvSmoothState] = useState<
+    { kind: 'idle' } | { kind: 'busy'; progress: number; perModel: (number | null)[] } | { kind: 'error'; message: string }
+  >({ kind: 'idle' });
   const curvSmoothOn = analysisMode === 'curvature' && curvSmooth > 0;
   const curvMeshes = useMemo<(PanelModelMesh | null)[] | null>(() => {
     if (!curvSmoothOn) return null;
@@ -961,7 +965,9 @@ function CadViewerPanel({
     const ctrl = new AbortController();
     const models = curvMeshes.flatMap((m, k) => (m ? [k] : []));
     const fractions = new Map(models.map((k) => [k, 0]));
-    setCurvSmoothState({ kind: 'busy', progress: 0 });
+    // perModel はモデル（①〜④）ごとの進み具合（画面分割で各画面に出す。終わったか対象外なら null）。
+    const perModel = () => [0, 1, 2, 3].map((k) => (fractions.has(k) && (fractions.get(k) as number) < 1 ? (fractions.get(k) as number) : null));
+    setCurvSmoothState({ kind: 'busy', progress: 0, perModel: perModel() });
     const pool = (curvPool.current ??= new PanelComputePool());
     void pool
       .curvature(curvMeshes, models, curvSmooth, {
@@ -970,7 +976,7 @@ function CadViewerPanel({
           if (ctrl.signal.aborted) return;
           fractions.set(model, f);
           const all = [...fractions.values()];
-          setCurvSmoothState({ kind: 'busy', progress: all.reduce((a, b) => a + b, 0) / all.length });
+          setCurvSmoothState({ kind: 'busy', progress: all.reduce((a, b) => a + b, 0) / all.length, perModel: perModel() });
         }
       })
       .then((out) => {
@@ -1324,6 +1330,26 @@ function CadViewerPanel({
   const panelLabel = panelMode
     ? t(panel?.reference === 'deviation' ? 'cad.panel.legendDiff' : 'cad.panel.legend', { name: t(`cad.analysis.${panelMode}` as MessageKey) })
     : '';
+  // 3D 表示に重ねる進み具合。model が null なら 1 画面（全体の値）、数なら画面分割のその画面に映すモデルの分。
+  const progressItems = (model: number | null): ProgressItem[] => {
+    const items: ProgressItem[] = [];
+    if (panelMode && panelBusy && panelState.kind === 'busy') {
+      const v = model === null ? panelState.progress : panelProgress[model];
+      if (typeof v === 'number') items.push({ key: 'panel', label: panelLabel, value: v });
+    }
+    if (alignState.kind === 'busy' && (model === null || alignState.models.includes(model))) {
+      items.push({
+        key: 'align',
+        label: t(alignState.method === 'bestfit' ? 'cad.align.bestfit' : 'cad.align.progressName'),
+        value: alignState.stage === 'prepare' ? null : alignState.progress
+      });
+    }
+    if (curvSmoothState.kind === 'busy') {
+      const v = model === null ? curvSmoothState.progress : curvSmoothState.perModel[model];
+      if (typeof v === 'number') items.push({ key: 'curv', label: t('cad.curvature.smoothName'), value: v });
+    }
+    return items;
+  };
   const surfaceDisplay = useMemo<SurfaceDisplay>(() => {
     if (analysisMode === 'zebra') return { mode: 'zebra', zebra };
     // 3 点ゲージ・砥石: 凹 = 負（水色〜青）、凸 = 正（黄〜赤）、しきい値の内側は緑。
@@ -2189,8 +2215,8 @@ function CadViewerPanel({
     extra?: { models: number[]; transforms: Record<string, number[][]>; alignments: Record<string, unknown> }
   ) => {
     if (!saveId || alignState.kind === 'busy') return;
-    setAlignState({ kind: 'busy', progress: null, stage: 'prepare' });
     const models = extra?.models ?? (alignTarget >= 0 ? [alignTarget] : alignModels);
+    setAlignState({ kind: 'busy', progress: null, stage: 'prepare', method, models: models.map((i) => i + 1) });
     // 計算の進み具合を問い合わせる（backend は比較モデルごとに並べて合わせ、その平均を返す）。答えが返るまで続ける。
     let polling = true;
     const poll = async () => {
@@ -2202,7 +2228,7 @@ function CadViewerPanel({
           // 計算を終えて結果を書いている間（running のまま段階が空）は、表示を「準備中」に戻さない。
           if (polling && st?.ok && st.running && st.stage)
             setAlignState((cur) =>
-              cur.kind === 'busy' ? { kind: 'busy', progress: typeof st.progress === 'number' ? st.progress : null, stage: String(st.stage ?? '') } : cur
+              cur.kind === 'busy' ? { ...cur, progress: typeof st.progress === 'number' ? st.progress : null, stage: String(st.stage ?? '') } : cur
             );
         } catch {
           // 問い合わせに失敗しても計算は続いている（次の問い合わせで出す）。
@@ -4261,8 +4287,12 @@ function CadViewerPanel({
               {hiddenCount ? t('cad.hiddenSpace', { count: hiddenCount }) : t('cad.hiddenSpaceEmpty')}
             </div>
           )}
-          {status === 'ready' && panelMode && panelBusy && split === 'single' && panelState.kind === 'busy' && (
-            <PanelProgress label={panelLabel} value={panelState.progress} className="cad-viewer-progress-single" />
+          {status === 'ready' && split === 'single' && progressItems(null).length > 0 && (
+            <div className="cad-viewer-progress-stack cad-viewer-progress-single">
+              {progressItems(null).map((p) => (
+                <PanelProgress key={p.key} label={p.label} value={p.value} />
+              ))}
+            </div>
           )}
           {status === 'ready' && split !== 'single' && (
             // 画面分割の枠と、画面ごとに映すモデルの選択（3D 表示は CadScene が 1 つの canvas に分けて描く）。
@@ -4296,8 +4326,12 @@ function CadViewerPanel({
                       );
                     })}
                   </select>
-                  {panelMode && panelBusy && typeof panelProgress[paneModels[i] ?? 0] === 'number' && (
-                    <PanelProgress label={panelLabel} value={panelProgress[paneModels[i] ?? 0] as number} />
+                  {progressItems(paneModels[i] ?? 0).length > 0 && (
+                    <div className="cad-viewer-progress-stack">
+                      {progressItems(paneModels[i] ?? 0).map((p) => (
+                        <PanelProgress key={p.key} label={p.label} value={p.value} />
+                      ))}
+                    </div>
                   )}
                 </div>
               ))}

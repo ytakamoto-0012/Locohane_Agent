@@ -1665,14 +1665,21 @@
   padding: 0;
 }
 
-/* 3 点ゲージ・砥石の計算の進み具合（1 画面は左上、画面分割では各画面のファイル名の下）。 */
-.cad-viewer-progress {
+/* 3 点ゲージ・砥石・位置合わせ・曲率の平滑化の計算の進み具合（1 画面は左上、画面分割では各画面のファイル名の下。複数あれば縦に並べる）。 */
+.cad-viewer-progress-stack {
   position: absolute;
   top: 30px;
   left: 4px;
   z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   width: 200px;
   max-width: calc(100% - 8px);
+  pointer-events: none;
+}
+
+.cad-viewer-progress {
   padding: 3px 6px 4px;
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -3825,10 +3832,3 @@
   background: #0f766e;
 }
 
-/* 位置合わせの計算の進み具合（右のパネルの位置合わせの欄）。 */
-.cad-viewer-align-progress {
-  width: 120px;
-  height: 8px;
-  margin: 0 6px;
-  vertical-align: middle;
-}

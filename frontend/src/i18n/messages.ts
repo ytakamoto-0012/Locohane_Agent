@@ -445,6 +445,7 @@ export const ja = {
   'cad.panel.threshold': 'しきい値 ±',
   'cad.panel.thresholdTitle': 'この範囲の値を緑で表示する（外れた凹 = 水色〜青、凸 = 黄〜赤）',
   'cad.panel.busy': '{name} 計算中 {pct}%',
+  'cad.panel.preparing': '{name} 準備中…',
   'cad.panel.edgeShrink': '縁で縮める',
   'cad.panel.edgeShrinkTitle':
     '縁の近くで定規・砥石が面からはみ出す向きは、縁までの短い方の距離に合わせてピッチ・長さを左右対称に縮めて当てる（設定の長さの 10% 未満になる縁の際は値を出さない）。「単体」では短いピッチの分だけ値が小さくなるが、「① との差」ではそのまま比べられる。オフなら、3 点ゲージは両端が面に載らない向きを使わず、砥石は片側が長さの 1/4 まで届けば使う',
@@ -484,6 +485,7 @@ export const ja = {
   'cad.curvature.smoothTitle':
     '0 より大きくすると、頂点ごとにこの半径の中の面に 2 次曲面を当てはめて曲率を求め直す（スキャンのノイズや FEM の節点ごとの凹凸をならす）。大きいほどならすが、小さな R や面ひずみもなまる。曲率は 2 階微分なのでノイズに敏感で、スキャンでは 3〜8 程度。要素の大きい所（半径の中の頂点が足りない所）は読み込み時の値のまま。0 で読み込み時の値（頂点の法線の差から求めた値）',
   'cad.curvature.smoothBusy': '平滑化中 {pct}%',
+  'cad.curvature.smoothName': '曲率の平滑化',
   'cad.curvature.smoothFailed': '曲率をならして求められませんでした: {error}',
   'cad.deviation.tolerance': '公差 ±',
   'cad.deviation.toleranceTitle': 'この範囲の偏差を緑で表示する（確定すると、公差内の面積の割合も AI へ返す）',
@@ -552,6 +554,7 @@ export const ja = {
   'cad.align.reset': '元の座標',
   'cad.align.resetTitle': '合わせる前の座標（移動・回転なし）に戻す',
   'cad.align.running': '位置合わせを計算しています…',
+  'cad.align.progressName': '位置合わせ',
   'cad.align.runningPct': '位置合わせを計算しています… {pct}%',
   'cad.align.preparing': '位置合わせの準備をしています…（モデルの表面の索引を作っています）',
   'cad.align.cancelTitle': '位置合わせの計算を止める（位置は合わせる前のまま）',
@@ -1197,6 +1200,7 @@ const en: Record<MessageKey, string> = {
   'cad.panel.threshold': 'Threshold ±',
   'cad.panel.thresholdTitle': 'Values within this range are green (lows beyond it light blue to blue, highs yellow to red)',
   'cad.panel.busy': '{name} computing {pct}%',
+  'cad.panel.preparing': '{name} preparing…',
   'cad.panel.edgeShrink': 'Shrink at edges',
   'cad.panel.edgeShrinkTitle':
     'Where the rule or stone would run off the surface near an edge, shorten the pitch/length symmetrically to the shorter distance to the edge (no value where it would be under 10% of the set length). In "Single" the shorter pitch gives smaller values, but "Diff to ①" compares as is. When off, the gauge skips directions whose ends are off the surface and the stone is used if each side reaches a quarter of the length',
@@ -1236,6 +1240,7 @@ const en: Record<MessageKey, string> = {
   'cad.curvature.smoothTitle':
     'When above 0, recompute the curvature at each vertex by fitting a quadratic surface to the surface within this radius (smooths scan noise and the node-by-node roughness of FEM results). Larger smooths more but also blurs small radii and defects. Curvature is a second derivative and very sensitive to noise; about 3 to 8 for scans. Where elements are large (too few vertices in the radius) the loaded values are kept. 0 = the loaded values (from the differences of vertex normals)',
   'cad.curvature.smoothBusy': 'Smoothing {pct}%',
+  'cad.curvature.smoothName': 'Curvature smoothing',
   'cad.curvature.smoothFailed': 'Could not compute the smoothed curvature: {error}',
   'cad.deviation.tolerance': 'Tolerance ±',
   'cad.deviation.toleranceTitle': 'Show deviations in this range in green (confirming also returns the area ratio within it to the AI)',
@@ -1304,6 +1309,7 @@ const en: Record<MessageKey, string> = {
   'cad.align.reset': 'Original coordinates',
   'cad.align.resetTitle': 'Go back to the coordinates before aligning (no move, no rotation)',
   'cad.align.running': 'Aligning…',
+  'cad.align.progressName': 'Alignment',
   'cad.align.runningPct': 'Aligning… {pct}%',
   'cad.align.preparing': 'Preparing the alignment… (building the index of the model surfaces)',
   'cad.align.cancelTitle': 'Stop the alignment (the position stays as before)',
