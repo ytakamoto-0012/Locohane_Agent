@@ -62,6 +62,7 @@ import {
   fmtScalar,
   isPlane,
   measure,
+  measureLabel,
   type CadMeasurement,
   type MeasureError,
   type MeasurePick,
@@ -151,9 +152,9 @@ function transformInfo(info: CadItemInfo, T: number[][]): CadItemInfo {
   return out as unknown as CadItemInfo;
 }
 
-/** 計測の一覧に出す説明（ツールチップ。距離は各軸の成分も。ローカル座標系のときはその軸の成分）。 */
+/** 計測の一覧に出す説明（ツールチップ。距離は各軸の成分も。座標・成分はローカル座標系のときはその軸の値）。 */
 function measureTitle(m: CadMeasurement, t: (k: MessageKey) => string, axis: CadLocalAxis | null): string {
-  const parts = [`${t(`cad.measure.tool.${m.tool}` as MessageKey)}  ${m.draw.label}`];
+  const parts = [`${t(`cad.measure.tool.${m.tool}` as MessageKey)}  ${measureLabel(m, axis)}`];
   const delta = m.result.delta;
   if (Array.isArray(delta)) {
     const d = toLocalVector(axis, delta.map(Number));
@@ -1746,10 +1747,11 @@ function CadViewerPanel({
         ? [{ segments: [linePoints[0], linePoints[1]], points: [linePoints[0], linePoints[1]], labelAt: linePoints[1], label: t('cad.panel.lineLabel') }]
         : [];
     sceneRef.current?.setMeasureOverlay(
-      [...measurements.map((m) => m.draw), ...line],
+      // 座標の計測は今の座標系の値を出す（座標系を切り替えたら描き直す）。
+      [...measurements.map((m) => ({ ...m.draw, label: measureLabel(m, localAxis) })), ...line],
       [...pending.map((p) => p.point), ...(showLine && linePoints.length === 1 ? linePoints : [])]
     );
-  }, [measurements, pending, status, panel, linePoints, t]);
+  }, [measurements, pending, status, panel, linePoints, t, localAxis]);
   // 計測の途中なら Esc で拾った点を捨ててやり直す（ポインタがビューアの上にあるときだけ。拡大表示の Esc より先に効かせる）。
   useEffect(() => {
     if (!pending.length && !measureError) return;
@@ -2633,6 +2635,11 @@ function CadViewerPanel({
   };
   const aiLiveRef = useRef(aiLive);
   aiLiveRef.current = aiLive;
+  // AI の操作の途中で見る、今のローカル座標系（null ならワールド）。
+  const aiAxis = (): CadLocalAxis | null => {
+    const id = aiLiveRef.current.localAxisId;
+    return id === null ? null : (localAxes[id] ?? null);
+  };
   // 描いた回数（状態を当てた後、React が描き直して CadScene へ反映したかを見分ける）。
   const renderCount = useRef(0);
   renderCount.current++;
@@ -3114,7 +3121,10 @@ function CadViewerPanel({
             setMeasureOpen(true);
             // 要素の参照・拾った点は AI が渡したものなので、値だけを返す。
             const values = Object.fromEntries(Object.entries(out.ok.result).filter(([k]) => k !== 'items' && k !== 'points'));
-            lines.push(`${n} ${tool}: ${out.ok.draw.label} ${JSON.stringify(values)}`);
+            // 座標は表示（label）が今の座標系、values はワールドの値。ローカル座標系なら local にもその値を添える。
+            const axisNow = aiAxis();
+            if (tool === 'point' && axisNow) values.local = toLocalPoint(axisNow, out.ok.result.point as number[]).map((v) => Number(fmtNum(v)));
+            lines.push(`${n} ${tool}: ${measureLabel(out.ok, axisNow)} ${JSON.stringify(values)}`);
             break;
           }
           case 'measure_mode':
@@ -3152,7 +3162,7 @@ function CadViewerPanel({
               const sel = w.selection.slice(0, limit).map((s) => (s.model ? { model: s.model, kind: s.kind, id: s.id } : itemSummary(s.kind, s.id, itemsOf(data, s.kind)[s.id], matchCtx())));
               lines.push(`${n} selection: ${w.selection.length} ${byKind()}: ${JSON.stringify(sel)}`);
             } else if (target === 'measurements') {
-              const list = aiLiveRef.current.measurements.map((m, k) => `${k + 1}: ${m.tool} ${m.draw.label}`);
+              const list = aiLiveRef.current.measurements.map((m, k) => `${k + 1}: ${m.tool} ${measureLabel(m, aiAxis())}`);
               lines.push(`${n} measurements: ${list.length ? list.join(' / ') : 'none'}`);
             } else {
               const counts = new Map<string, number>();
@@ -3634,7 +3644,7 @@ function CadViewerPanel({
       analysisAvailable,
       curvatureKind: L.curvatureKind,
       localAxisId: L.localAxisId,
-      measurements: L.measurements.map((m) => `${m.tool} ${m.draw.label}`),
+      measurements: L.measurements.map((m) => `${m.tool} ${measureLabel(m, aiAxis())}`),
       savedViews: L.savedViews ? L.savedViews.map((v) => v.name) : null,
       canUndo: L.history.canUndo,
       canRedo: L.history.canRedo,
@@ -4357,7 +4367,7 @@ function CadViewerPanel({
                   <div className="cad-viewer-measures">
                     {measurements.map((m, i) => (
                       <span key={i} className="cad-viewer-measure-tag" title={measureTitle(m, t, localAxis)}>
-                        {`${i + 1}: ${m.tool === 'planes' && m.result.type === 'plane_angle' ? t('cad.measure.angle') : t(`cad.measure.tool.${m.tool}` as MessageKey)} ${m.draw.label}`}
+                        {`${i + 1}: ${m.tool === 'planes' && m.result.type === 'plane_angle' ? t('cad.measure.angle') : t(`cad.measure.tool.${m.tool}` as MessageKey)} ${measureLabel(m, localAxis)}`}
                         <button
                           type="button"
                           aria-label={t('cad.measure.remove')}

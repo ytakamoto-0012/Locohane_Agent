@@ -1,5 +1,5 @@
 /**
- * 3D ビューアの計測（R・⌀、2 点間の距離、平面どうしの距離、3 点を通る円弧の半径）の計算。
+ * 3D ビューアの計測（クリックした点の座標、R・⌀、2 点間の距離、平面どうしの距離、3 点を通る円弧の半径）の計算。
  * three.js を使わない純粋な関数にしている（CadScene はクリックした点・要素を渡し、描く線と文字をここから受け取る）。
  *
  * 半径・平面の向きはメッシュでなく B-rep の値（ビューア用データの faces / edgeList の radius・axisOrigin・
@@ -7,20 +7,20 @@
  * 頂点・直線のエッジ・円のエッジ・平面・円筒面・球面の上の点なら形の上の正確な点に合わせ（CadScene.measurePointAt）、
  * それ以外の曲面の点は表示用の三角形の上の点になるので approximate（概算）として示す。
  */
-import type { CadItemInfo, CadSelection } from './cadData';
+import { toLocalPoint, type CadItemInfo, type CadLocalAxis, type CadSelection } from './cadData';
 
 export type Vec3 = [number, number, number];
 
 /**
- * 計測の種類。radius = 面・エッジの R と ⌀、distance = 2 点間、pointEdge = 点とエッジの法線距離、planes = 平面どうし、
+ * 計測の種類。point = クリックした点の XYZ 座標、radius = 面・エッジの R と ⌀、distance = 2 点間、pointEdge = 点とエッジの法線距離、planes = 平面どうし、
  * arc3 = 3 点を通る円弧。
  */
-export type MeasureTool = 'radius' | 'distance' | 'pointEdge' | 'planes' | 'arc3';
+export type MeasureTool = 'point' | 'radius' | 'distance' | 'pointEdge' | 'planes' | 'arc3';
 
-export const MEASURE_TOOLS: MeasureTool[] = ['radius', 'distance', 'pointEdge', 'planes', 'arc3'];
+export const MEASURE_TOOLS: MeasureTool[] = ['point', 'radius', 'distance', 'pointEdge', 'planes', 'arc3'];
 
 /** 1 つの計測に要るクリックの数。 */
-export const PICKS_NEEDED: Record<MeasureTool, number> = { radius: 1, distance: 2, pointEdge: 2, planes: 2, arc3: 3 };
+export const PICKS_NEEDED: Record<MeasureTool, number> = { point: 1, radius: 1, distance: 2, pointEdge: 2, planes: 2, arc3: 3 };
 
 /** クリックで拾った点。item はその点が乗る要素（面・エッジ・頂点）、exact は形の上の正確な点か。 */
 export interface MeasurePick {
@@ -39,7 +39,7 @@ export interface MeasureDraw {
 
 /** 確定時に AI へ返す計測の結果（src/tools/cad_viewer.py の _valid_measurements が受ける形）。 */
 export interface MeasureResult {
-  type: 'radius' | 'distance' | 'point_edge_distance' | 'plane_distance' | 'plane_angle' | 'arc3';
+  type: 'point' | 'radius' | 'distance' | 'point_edge_distance' | 'plane_distance' | 'plane_angle' | 'arc3';
   [key: string]: unknown;
 }
 
@@ -190,6 +190,38 @@ export function measureRadius(info: CadItemInfo | undefined, pick: MeasurePick):
         // 円錐の半径をクリックした点が表示用の三角形の上だったときだけ入れる（AI に概算と分かるように）。
         ...(approximate ? { approximate } : {})
       }
+    }
+  };
+}
+
+/**
+ * クリックした点の座標の表示（「X 1 Y 2 Z 3」）。ローカル座標系（axis）を選んでいればその座標系の値（X'・Y'・Z'）。
+ * 座標系はあとから切り替えられるので、計測の結果にはワールドの点だけを持ち、表示のたびにここで変える。
+ */
+export function pointLabel(p: Vec3, axis: CadLocalAxis | null, approximate = false): string {
+  const v = toLocalPoint(axis, p);
+  const names = axis ? ["X'", "Y'", "Z'"] : ['X', 'Y', 'Z'];
+  return `${approximate ? '≈' : ''}${names.map((k, i) => `${k} ${fmtNum(v[i])}`).join('  ')}`;
+}
+
+/** 計測の表示の文字（座標は今の座標系で。それ以外は座標系によらないので draw.label のまま）。 */
+export function measureLabel(m: CadMeasurement, axis: CadLocalAxis | null): string {
+  if (m.tool === 'point') {
+    const p = asVec3(m.result.point);
+    if (p) return pointLabel(p, axis, m.approximate);
+  }
+  return m.draw.label;
+}
+
+/** クリックした点の XYZ 座標（結果はワールド。表示は measureLabel で今の座標系にする）。 */
+export function measurePoint(pick: MeasurePick): MeasureOutcome {
+  const approximate = !pick.exact;
+  return {
+    ok: {
+      tool: 'point',
+      approximate,
+      draw: { segments: [], points: [pick.point], labelAt: pick.point, label: pointLabel(pick.point, null, approximate) },
+      result: { type: 'point', point: vecOut(pick.point), item: ref(pick.item), approximate }
     }
   };
 }
@@ -420,6 +452,8 @@ export function measure(
   edgePoints: (id: number, model: number) => Vec3[] = () => []
 ): MeasureOutcome {
   switch (tool) {
+    case 'point':
+      return measurePoint(picks[0]);
     case 'radius':
       return measureRadius(info(picks[0].item), picks[0]);
     case 'distance':

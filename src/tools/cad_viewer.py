@@ -85,6 +85,8 @@ _UI_FLUSH_SECONDS = 0.05
 # value は必ず要る値。num = 数、vec = 3 次元の点・向き、text = 短い文字列、points = 点の並び、items = 要素の参照の並び、
 # item = 要素の参照 1 つ、flag = 真偽値。
 _MEASURE_FIELDS: dict[str, dict[str, tuple[str, ...]]] = {
+    # クリックした点の座標（ワールド。ローカル座標系なら _with_local が local.point を添える）。
+    "point": {"value": ("point",), "vec": ("point",), "item": ("item",), "flag": ("approximate",)},
     "radius": {
         "value": ("radius",),
         "num": ("radius", "diameter", "major_radius", "semi_angle_deg"),
@@ -472,7 +474,7 @@ async def show_cad_viewer(
         'local' values), and
         viewer_data (@N of the viewer data). If the user changed face / part
         colors in the viewer, also color_change_count (the original model file itself is not changed).
-        If the user measured in the viewer (R / diameter, point distance, point-to-edge normal distance,
+        If the user measured in the viewer (point coordinates, R / diameter, point distance, point-to-edge normal distance,
         plane distance or angle, 3-point arc), also measurements: one small entry per measurement with its values.
         If the user had the viewer's built-in AI operate the viewer, also viewer_ai_log (its conversation; the
         selection and display already include what it did).
@@ -2321,7 +2323,7 @@ def _measure_item(data: dict, v: Any) -> dict[str, Any] | None:
 
 
 def _valid_measurements(data: dict, raw: Any) -> list[dict[str, Any]]:
-    """ビューアで測った結果（R・距離・平面どうし・3 点円弧）。種類ごとに決めた項目だけを、形を確かめて受け取る。"""
+    """ビューアで測った結果（座標・R・距離・平面どうし・3 点円弧）。種類ごとに決めた項目だけを、形を確かめて受け取る。"""
     if not isinstance(raw, list):
         return []
     out: list[dict[str, Any]] = []
@@ -2333,11 +2335,11 @@ def _valid_measurements(data: dict, raw: Any) -> list[dict[str, Any]]:
         for k in fields.get("num", ()):
             if (n := _measure_number(m.get(k))) is not None:
                 item[k] = n
-        if any(k not in item for k in fields["value"]):
-            continue
         for k in fields.get("vec", ()):
             if (vec := _measure_vec(m.get(k))) is not None:
                 item[k] = vec
+        if any(k not in item for k in fields["value"]):
+            continue
         for k in fields.get("text", ()):
             if isinstance(m.get(k), str) and m[k]:
                 item[k] = m[k][:40]
@@ -2784,6 +2786,7 @@ def _format_result(
         units = data.get("units", "unknown")
         result["measurement_note"] = (
             f"The user measured these in the viewer (lengths in the model units: {units}). "
+            "point = the XYZ coordinates of a clicked point (in a local coordinate system: local.point); "
             "radius = R of a cylinder / sphere / cone (at the clicked point) / fillet torus face or circle edge; "
             "distance = between 2 points (delta = x, y, z components); point_edge_distance = perpendicular (normal) distance "
             "from a clicked point to an edge (foot = the foot of the perpendicular on the edge; on_extension: true means the foot "

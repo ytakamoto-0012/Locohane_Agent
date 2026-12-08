@@ -1305,6 +1305,21 @@ def test_point_to_edge_measurement_is_accepted() -> None:
     assert m["distance"] == 3.0 and m["foot"] == [0, 0, 0] and m["on_extension"] is True and m["geomType"] == "LINE"
 
 
+def test_valid_measurements_point_with_local_axis():
+    """クリックした点の座標（point）は値が 3 次元の点で、ローカル座標系なら local.point にその座標系の値を添える。"""
+    data = {"faces": [{"id": 0}], "edgeList": [], "vertexList": [{"id": 0}]}
+    raw = [
+        {"type": "point", "point": [1, 2, 3], "item": {"kind": "vertex", "id": 0}, "approximate": False},
+        {"type": "point", "point": [1, 2]},  # 点でない
+        {"type": "point"},  # 値が無い
+    ]
+    (m,) = cad_viewer._valid_measurements(data, raw)
+    assert m == {"type": "point", "point": [1.0, 2.0, 3.0], "item": {"kind": "vertex", "id": 0}, "approximate": False}
+    # 原点 (1, 0, 0)、X' = ワールドの Y、Y' = ワールドの -X、Z' = Z。
+    axis = {"origin": [1, 0, 0], "x": [0, 1, 0], "y": [-1, 0, 0], "z": [0, 0, 1]}
+    assert cad_viewer._with_local(m, axis)["local"] == {"point": [2.0, 0.0, 3.0]}
+
+
 # ---------------------------------------------------------------------------
 # compare_models（② ③ ④ の ① への位置合わせ・偏差。src/cad/reference.py・src/cad/align.py）
 # ---------------------------------------------------------------------------

@@ -2047,7 +2047,7 @@ export class CadScene {
   /** 計測で、今の位置で拾うのが（要素でなく）点か。マウスを乗せた点に印を出すかに使う。 */
   private measureWantsPoint(): boolean {
     const tool = this.measureTool;
-    return tool === 'distance' || tool === 'arc3' || (tool === 'pointEdge' && this.measureStep === 0);
+    return tool === 'point' || tool === 'distance' || tool === 'arc3' || (tool === 'pointEdge' && this.measureStep === 0);
   }
 
   setMeasureTool(tool: MeasureTool | null): void {

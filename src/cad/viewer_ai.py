@@ -34,7 +34,7 @@ KINDS = ("face", "edge", "vertex", "part", "hole", "outer")
 VIEWS = ("iso", "xy+", "yz+", "zx+", "xy-", "yz-", "zx-")
 ANALYSIS_MODES = ("normal", "zebra", "curvature", "deviation", "gauge", "stoning")
 CURVATURE_KINDS = ("mean", "gauss", "k1", "k2", "absmax")
-MEASURE_TOOLS = ("radius", "distance", "pointEdge", "planes", "arc3")
+MEASURE_TOOLS = ("point", "radius", "distance", "pointEdge", "planes", "arc3")
 QUERY_TARGETS = ("faces", "edges", "vertices", "parts", "holes", "outers", "features", "selection", "measurements", "colors")
 SPLIT_LAYOUTS = ("single", "lr2", "lr3", "lr4", "tb2", "tb3", "tb4", "grid4")
 ALIGN_METHODS = ("bestfit", "faces", "reset")
@@ -366,7 +366,8 @@ Operations (fields other than 'op' are optional unless marked required):
     is shown. To change the settings of a display (light, stripes, ranges, lengths, ...) use zebra / curvature / deviation /
     panel_check below; they also switch the display, so analysis is not needed then.
 - saved_view {name} (a saved zebra view setting)
-- measure {tool: radius|distance|pointEdge|planes|arc3, items: [{kind, id}]} (no items = the current selection; radius: 1 cylinder /
+- measure {tool: point|radius|distance|pointEdge|planes|arc3, items: [{kind, id}]} (no items = the current selection; point: 1 vertex
+    (or element, its center) -> its XYZ coordinates (also in the local coordinate system if one is chosen); radius: 1 cylinder /
     sphere / cone / torus face or circle edge; distance: 2 vertices (or elements, measured between their centers); pointEdge:
     a vertex then an edge; planes: 2 planar faces -> distance if parallel, else the angle; arc3: 3 vertices -> the circle
     through them). The values come back as results.
