@@ -62,6 +62,7 @@ def _options(raw: dict[str, Any]):
     return Options(
         linear_deflection_ratio=float(raw.get("linear_deflection_ratio", 0.001)),
         angular_deflection_deg=float(raw.get("angular_deflection_deg", 20.0)),
+        analysis_angular_deflection_deg=float(raw.get("analysis_angular_deflection_deg", 5.0)),
         max_triangles=int(raw.get("max_triangles", 1_000_000)),
         surface_analysis=bool(raw.get("surface_analysis", True)),
     )

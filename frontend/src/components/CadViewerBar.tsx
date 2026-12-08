@@ -4406,7 +4406,18 @@ function CadViewerPanel({
                     }}
                     selectedOnly={panelSelectedOnly}
                     selectedFaces={panelSelectedOnly ? panelRegionFaces.length : panelFaces.length}
-                    onSelectedOnly={setPanelSelectedOnly}
+                    onSelectedOnly={(on) => {
+                      setPanelSelectedOnly(on);
+                      // ON にしたら、選んでいる ① の面を覚えてから選択を解除し、選択モードを「通常」に戻す
+                      // （選択の色でカラーマップが隠れないように。範囲選択のままだと次のドラッグで選び直してしまう）。
+                      if (on && panelFaces.length) {
+                        setPanelRegion(panelFaces);
+                        setSelection([]);
+                        setBoxMode('off');
+                        chooseMeasureTool(null);
+                        leaveValueMode();
+                      }
+                    }}
                     needsApply={panelNeedsApply}
                     onApply={() => void applyPanel()}
                     onCancel={cancelPanel}

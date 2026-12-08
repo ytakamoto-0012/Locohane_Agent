@@ -78,6 +78,9 @@ class Options:
     selector_hints: bool = True
     # ゼブラ・曲率の表示に使う頂点ごとの法線と主曲率を求めるか（src/cad/analysis.py。比べる前の形・基準モデルでは求めない）。
     surface_analysis: bool = True
+    # surface_analysis のときの角度の許容差（度）。ゼブラの縞は三角形の中で法線を線形に補間して描くので、
+    # 表示用の 20° のままでは曲面の縞が三角形の辺で折れてガタガタになる。0 以下なら angular_deflection_deg のまま。
+    analysis_angular_deflection_deg: float = 5.0
 
 
 class CadLoadError(ValueError):
@@ -635,25 +638,33 @@ def shapes_to_viewer_data(parts: list[Part], *, source: dict[str, Any], units: s
     # 三角形に分ける細かさの目安にする大きさ。分ける前の正確な外接箱（AddOptimal）は形全体の積分になり、
     # 部品の多いアセンブリでは十数秒かかるので、面が多いときは頂点から求める（_diag の exact=False）。
     diag = _diag(root, exact=n_faces <= EXACT_BBOX_MAX_FACES)
-    ang = math.radians(options.angular_deflection_deg)
+    base_ang = math.radians(options.angular_deflection_deg)
     lin = diag * options.linear_deflection_ratio
+    # ゼブラ・曲率を出すときは、曲面を細かく分ける（縞が三角形の辺で折れないように）。
+    fine = options.analysis_angular_deflection_deg
+    ang = math.radians(fine) if options.surface_analysis and 0 < fine < options.angular_deflection_deg else base_ang
 
-    # 三角形が上限を超えたら粗くして作り直す（3 回まで）。
-    for _attempt in range(4):
+    # 三角形が上限を超えたら、まずゼブラ用の細かさをやめ、それでも超えれば粗くして作り直す（3 回まで）。
+    attempt = 0
+    while True:
         BRepMesh_IncrementalMesh(root, lin, False, ang, True)
         face_meshes = [_triangulate_face(face_map.FindKey(i)) for i in range(1, n_faces + 1)]
         total = sum(len(t) for _, t in face_meshes)
         if options.max_triangles <= 0 or total <= options.max_triangles:
             break
-        lin *= 4
-        ang = min(ang * 2, math.radians(60))
+        if ang < base_ang:
+            ang = base_ang
+        elif attempt < 3:
+            attempt += 1
+            lin *= 4
+            ang = min(ang * 2, math.radians(60))
+        else:
+            raise TooManyTrianglesError(
+                f"The shape needs {total} triangles even with a coarse tessellation, more than [cad_viewer] max_triangles ({options.max_triangles})."
+            )
         from OCP.BRepTools import BRepTools
 
         BRepTools.Clean_s(root)
-    else:
-        raise TooManyTrianglesError(
-            f"The shape needs {total} triangles even with a coarse tessellation, more than [cad_viewer] max_triangles ({options.max_triangles})."
-        )
 
     # 部品と色（面ごと）。DXF はレイヤーが 1 つでも部品として残す（サイドバーにレイヤーの設定を出すため）。
     with_parts = len(parts) > 1 or any(p.layer is not None for p in parts)

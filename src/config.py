@@ -1143,6 +1143,8 @@ class Config:
         cad_viewer_linear_deflection_ratio: 三角形化の許容差（形の対角線の長さに対する割合。
             [cad_viewer].linear_deflection_ratio）。小さいほど曲面が滑らかで三角形が増える。
         cad_viewer_angular_deflection_deg: 三角形化の角度の許容差（度。[cad_viewer].angular_deflection_deg）。
+        cad_viewer_analysis_angular_deflection_deg: ゼブラ・曲率を求めるとき（surface_analysis）の CAD の三角形化の
+            角度の許容差（度。[cad_viewer].analysis_angular_deflection_deg）。angular_deflection_deg 以上なら効かない。
         cad_viewer_stl_region_angle_deg: STL の三角形を 1 つの平面領域（面）にまとめる法線の角度差の上限
             （度。[cad_viewer].stl_region_angle_deg）。
         cad_viewer_screenshot_enabled: 指示付きで確定したときにビューアの画面を撮って LLM へ見せるか
@@ -1717,6 +1719,7 @@ class Config:
     cad_viewer_max_triangles: int = 1_000_000
     cad_viewer_linear_deflection_ratio: float = 0.001
     cad_viewer_angular_deflection_deg: float = 20.0
+    cad_viewer_analysis_angular_deflection_deg: float = 5.0
     cad_viewer_stl_region_angle_deg: float = 1.0
     cad_viewer_screenshot_enabled: bool = True
     cad_viewer_screenshot_long_side_pixels: int = 512
@@ -4903,6 +4906,10 @@ def load_config(
         cad_viewer_angular_deflection_deg=_positive_float(
             os.getenv("CAD_VIEWER_ANGULAR_DEFLECTION_DEG", cad_viewer.get("angular_deflection_deg", 20)),
             "[cad_viewer].angular_deflection_deg",
+        ),
+        cad_viewer_analysis_angular_deflection_deg=_positive_float(
+            os.getenv("CAD_VIEWER_ANALYSIS_ANGULAR_DEFLECTION_DEG", cad_viewer.get("analysis_angular_deflection_deg", 5)),
+            "[cad_viewer].analysis_angular_deflection_deg",
         ),
         cad_viewer_stl_region_angle_deg=_positive_float(
             os.getenv("CAD_VIEWER_STL_REGION_ANGLE_DEG", cad_viewer.get("stl_region_angle_deg", 1)),

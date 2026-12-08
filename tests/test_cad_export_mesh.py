@@ -349,3 +349,20 @@ def test_run_cad_code_prologue_and_epilogue(cq, tmp_path) -> None:
     proc = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, cwd=str(tmp_path))
     assert proc.returncode == 2
     assert "`result`" in proc.stderr
+
+
+def test_surface_analysis_tessellates_curved_faces_finer_and_falls_back_under_max_triangles() -> None:
+    """ゼブラ・曲率を求めるときは曲面を細かく分け（縞が三角形の辺で折れないように）、上限を超えれば元の細かさに戻す。"""
+    cq = pytest.importorskip("cadquery")
+    from src.cad.export_mesh import Options, Part, shapes_to_viewer_data
+
+    def triangles(**kw) -> int:
+        shape = cq.Workplane("XY").cylinder(10, 50).val().wrapped
+        opts = Options(selector_hints=False, **kw)
+        return shapes_to_viewer_data([Part("m", "m", shape)], source={"kind": "code"}, units="mm", options=opts)["stats"]["triangles"]
+
+    coarse = triangles(surface_analysis=False)
+    fine = triangles(surface_analysis=True)
+    assert fine > coarse * 2
+    # 細かくすると上限を超えるときは、angular_deflection_deg の細かさで作り直す（粗くしすぎない）。
+    assert triangles(surface_analysis=True, max_triangles=fine - 1) == coarse

@@ -1587,6 +1587,12 @@ DESCRIPTIONS: dict[str, str] = {
         'Whether to compute per-vertex normals and principal curvatures for the zebra display and the curvature color map. CAD gets exact values per face; STL estimates them from the triangles.\n'
         'The viewer data grows by 14 bytes per vertex and CAD tessellation takes 10-20% longer. false hides zebra and curvature in the viewer.'
     ),
+    'cad_viewer.analysis_angular_deflection_deg': (
+        'With surface_analysis = true, the angular tolerance (degrees) for splitting the curved surfaces of a CAD file (STEP, IGES, ...) into triangles. '
+        'Zebra stripes interpolate the normal inside each triangle, so with angular_deflection_deg (default 20) the stripes bend at triangle edges and look jagged.\n'
+        'Smaller makes smoother stripes; a shape with many curved surfaces gets several to about 10 times more triangles '
+        '(if that exceeds max_triangles, the shape is tessellated again with angular_deflection_deg). No effect when it is angular_deflection_deg or larger.'
+    ),
     'cad_viewer.reference_deflection_ratio': (
         'With compared models (show_cad_viewer compare_models: deviation of ②③④ from ① and alignment), the tolerance for splitting the base model ① and CAD compared models into triangles to measure deviation (ratio to the diagonal of the shape).\n'
         'The gap between a triangle chord and the curved surface becomes deviation error, so this is finer than the display linear_deflection_ratio. The default 0.0002 is about 0.04 mm for a part with a 200 mm diagonal.'

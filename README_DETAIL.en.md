@@ -2296,7 +2296,8 @@ It does not change the return value to the AI (the screenshot taken when confirm
   browser's memory and in IndexedDB (`locohane-cad-panel`; above 512 MB in total the least recently used are removed). The same combination is read
   without computing, also after switching kinds, setting values back or reopening the viewer ("saved result" is shown in the status).
 - **Selected faces only**: when on, values are computed only on the selected faces of ①, and on ② ③ ④ only where the matching point of ① (found as in
-  "Diff to ①" below) lies on those faces (faster than the whole surface). Without selected faces it asks to select faces of ① first.
+  "Diff to ①" below) lies on those faces (faster than the whole surface). Without selected faces it asks to select faces of ① first. Turning it on with faces
+  selected remembers those faces, clears the selection and returns the selection mode to Normal (so the selection color does not hide the color map).
 
 - **3-point gauge**: a rule with the given pitch (distance between the two end pins) rests on the surface; value = center height − mean height of the
   ends (along the outward normal). Convex = positive, concave (low) = negative. For a sphere of radius R it is pitch² / 8R.
@@ -2478,7 +2479,7 @@ PMI can only be written in AP242; when writing AP203 / AP214, or when OCCT canno
 the file is written without PMI and `notes` says so (the original file keeps its PMI). Saving from other sources (IGES, BREP, CadQuery code) follows the
 same schema setting.
 
-**Settings**: `[cad_viewer]` (`enabled`, `timeout_seconds`, `max_triangles`, `linear_deflection_ratio`, `angular_deflection_deg`, `stl_region_angle_deg`, `screenshot_enabled`, `screenshot_long_side_pixels`, `step_write_schema`, `cache_dir`, `cache_max_mb`, `hole_topology_tolerance`, `sew_tolerance`, `sew_on_open`, `hole_normal_angle_deg`, `hole_size_tolerance`, `local_axis_lengths`, `local_axis_length_tolerance`, `local_axis_angle_tolerance_deg`, `surface_analysis`, `reference_deflection_ratio`, `deviation_tolerance`, `datum_pad_radius`, `datum_d_weight`).
+**Settings**: `[cad_viewer]` (`enabled`, `timeout_seconds`, `max_triangles`, `linear_deflection_ratio`, `angular_deflection_deg`, `analysis_angular_deflection_deg`, `stl_region_angle_deg`, `screenshot_enabled`, `screenshot_long_side_pixels`, `step_write_schema`, `cache_dir`, `cache_max_mb`, `hole_topology_tolerance`, `sew_tolerance`, `sew_on_open`, `hole_normal_angle_deg`, `hole_size_tolerance`, `local_axis_lengths`, `local_axis_length_tolerance`, `local_axis_angle_tolerance_deg`, `surface_analysis`, `reference_deflection_ratio`, `deviation_tolerance`, `datum_pad_radius`, `datum_d_weight`).
 It is registered in `[main_agent_tool_guard] allow_entries` so the main agent can call it directly.
 
 **Timeout**: the viewer waits for "Confirm" or "Close" for `[cad_viewer] timeout_seconds` (a timeout only for the 3D viewer, default 3600 seconds); after it the viewer
@@ -2637,6 +2638,7 @@ The comments in config.ini are written in Japanese (authoritative). The settings
 | `[cad_viewer]` | `max_triangles` | Upper limit of triangles sent to the viewer (default 1000000). A B-rep shape over it is tessellated again more coarsely, and it is an error if still over (STL is an error as soon as it is over). 0 or less means no limit. A curved STL with 1,000,000 triangles makes about 500 MB of data, and its conversion takes about 40 seconds and 3-4 GB of memory. If you raise it, also raise `[scripts] timeout` and make sure there is enough memory | `CAD_VIEWER_MAX_TRIANGLES` |
 | `[cad_viewer]` | `linear_deflection_ratio` | Tolerance when splitting curved surfaces into triangles (ratio to the diagonal length of the shape, default 0.001) | `CAD_VIEWER_LINEAR_DEFLECTION_RATIO` |
 | `[cad_viewer]` | `angular_deflection_deg` | Angular tolerance when splitting curved surfaces into triangles (degrees, default 20) | `CAD_VIEWER_ANGULAR_DEFLECTION_DEG` |
+| `[cad_viewer]` | `analysis_angular_deflection_deg` | With `surface_analysis = true`, the angular tolerance for splitting the curved surfaces of a CAD file into triangles (degrees, default 5), fine enough that zebra stripes do not bend at triangle edges. Falls back to `angular_deflection_deg` when it exceeds `max_triangles` | `CAD_VIEWER_ANALYSIS_ANGULAR_DEFLECTION_DEG` |
 | `[cad_viewer]` | `stl_region_angle_deg` | Upper limit of the angle between normals when grouping STL triangles into one face (planar region) (degrees, default 1) | `CAD_VIEWER_STL_REGION_ANGLE_DEG` |
 | `[cad_viewer]` | `screenshot_enabled` | Whether to capture the viewer screen and show it to the LLM when confirming with an instruction (default `true`; `false` for a model that cannot read images or when the numbers are enough) | `CAD_VIEWER_SCREENSHOT_ENABLED` |
 | `[cad_viewer]` | `screenshot_long_side_pixels` | Long side (pixels) of the viewer screenshot captured and shown to the LLM when confirming with an instruction (default 512; 0 or less captures nothing) | `CAD_VIEWER_SCREENSHOT_LONG_SIDE_PIXELS` |
