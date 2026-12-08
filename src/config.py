@@ -1192,6 +1192,9 @@ class Config:
             半径、モデルの単位。[cad_viewer].datum_pad_radius）。0 以下なら形の対角線の 1/50。ビューアで変えられる。
         cad_viewer_datum_d_weight: データム D を「優先」で使うときの D の重み（A・B・C を 1 として。[cad_viewer].datum_d_weight）。
         cad_viewer_align_prewarm: 比較モデルのあるビューアを開いた直後に、位置合わせの索引を裏で作っておくか（[cad_viewer].align_prewarm）。
+        cad_viewer_package_compression: ブラウザへ送る 3D データ（パッケージ）を deflate で縮めるか（[cad_viewer].package_compression）。
+        cad_viewer_parallel_loads: 比較モデルのあるビューアで、① と ②③④ と偏差を測る ① の細かい表面を同時に作る数の上限
+            （[cad_viewer].parallel_loads。1 なら 1 つずつ）。
         show_cad_viewer_timeout_seconds: 3D ビューアで利用者が確定・閉じるのを待つ秒数（3D ビューア専用。
             [cad_viewer].timeout_seconds、既定 43200 = 12 時間。無ければ以前の [user_response_timeouts].show_cad_viewer_seconds）。
             0 以下は無期限待ち。ブラウザを閉じたまま待ち続けないよう、既定は有限。
@@ -1742,6 +1745,8 @@ class Config:
     cad_viewer_datum_pad_radius: float = 0.0
     cad_viewer_datum_d_weight: float = 0.3
     cad_viewer_align_prewarm: bool = True
+    cad_viewer_package_compression: bool = True
+    cad_viewer_parallel_loads: int = 3
     cad_viewer_ai_enabled: bool = True
     cad_viewer_ai_model_role: str = "sub"
     cad_viewer_ai_max_rounds: int = 10
@@ -5008,6 +5013,12 @@ def load_config(
         cad_viewer_datum_pad_radius=max(0.0, float(os.getenv("CAD_VIEWER_DATUM_PAD_RADIUS", cad_viewer.get("datum_pad_radius", 0)))),
         cad_viewer_datum_d_weight=max(0.0, float(os.getenv("CAD_VIEWER_DATUM_D_WEIGHT", cad_viewer.get("datum_d_weight", 0.3)))),
         cad_viewer_align_prewarm=_as_bool(os.getenv("CAD_VIEWER_ALIGN_PREWARM", cad_viewer.get("align_prewarm", True))),
+        cad_viewer_package_compression=_as_bool(
+            os.getenv("CAD_VIEWER_PACKAGE_COMPRESSION", cad_viewer.get("package_compression", True))
+        ),
+        cad_viewer_parallel_loads=_positive_int(
+            os.getenv("CAD_VIEWER_PARALLEL_LOADS", cad_viewer.get("parallel_loads", 3)), "[cad_viewer].parallel_loads"
+        ),
         cad_viewer_ai_enabled=_as_bool(os.getenv("CAD_VIEWER_AI_ENABLED", cad_viewer.get("ai_enabled", True))),
         cad_viewer_ai_model_role=_cad_ai_role(os.getenv("CAD_VIEWER_AI_MODEL_ROLE", cad_viewer.get("ai_model_role", "sub"))),
         cad_viewer_ai_max_rounds=max(1, min(20, int(os.getenv("CAD_VIEWER_AI_MAX_ROUNDS", cad_viewer.get("ai_max_rounds", 10))))),

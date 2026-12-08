@@ -123,3 +123,37 @@ def test_comparisons_are_bytes_and_base_surface_is_not_sent(tmp_path) -> None:
     assert back["comparisons"][0]["deviation"]["values"] == cmp["deviation"]["values"]
     # 元のデータは書き換えない。
     assert data["comparisons"][0]["mesh"]["positions"] == cmp["mesh"]["positions"] and data["comparisons"][0]["faces"]
+
+
+def test_compressed_package_round_trips_and_deflates_large_blobs(tmp_path, monkeypatch) -> None:
+    # 版 2: ヘッダーは deflate。大きな塊（COMPRESS_MIN_BYTES 以上）は縮めて encoding・rawLength を付け、小さい塊はそのまま。
+    import zlib
+
+    monkeypatch.setattr(viewer_package, "COMPRESS_MIN_BYTES", 200)
+    data = _sample(50)
+    data["mesh"]["positions"] = _b64(np.zeros(3000, dtype="<f4"))
+    original = json.loads(json.dumps(data))
+    path = tmp_path / "z.lcvd"
+    write_package(data, path, compress=True)
+    assert read_package(path) == original
+    assert data == original
+    raw = path.read_bytes()
+    version, header_len = struct.unpack_from("<II", raw, 4)
+    assert version == viewer_package.VERSION_COMPRESSED
+    header = json.loads(zlib.decompress(raw[12 : 12 + header_len]))
+    mesh_blob = next(b for b in header["blobs"] if b["path"] == ["mesh", "positions"])
+    assert mesh_blob["encoding"] == "deflate" and mesh_blob["rawLength"] == 12000 and mesh_blob["length"] < 12000
+    assert zlib.decompress(raw[mesh_blob["offset"] : mesh_blob["offset"] + mesh_blob["length"]]) == bytes(12000)
+    small = next(b for b in header["blobs"] if b["path"] == ["mesh", "indices"])
+    assert "encoding" not in small
+    for blob in header["blobs"]:
+        assert blob["offset"] % 8 == 0 and blob["offset"] >= 12 + header_len
+
+
+def test_nan_in_the_header_is_written_as_null(tmp_path) -> None:
+    # ブラウザの JSON.parse は NaN を読めないので、ヘッダーの NaN・無限大は null にする。
+    data = _sample()
+    data["stats"]["bad"] = float("nan")
+    path = tmp_path / "n.lcvd"
+    write_package(data, path)
+    assert read_package(path)["stats"]["bad"] is None

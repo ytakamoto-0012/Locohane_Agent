@@ -43,6 +43,7 @@ from typing import Any, Iterable, Sequence
 import numpy as np
 
 from .mesh_data import b64, bbox_of, rnd, vec
+from .unique_rows import unique_rows
 
 # 既定のトポロジートレランス（モデルの単位。mm）。
 DEFAULT_HOLE_TOLERANCE = 0.1
@@ -364,7 +365,7 @@ class _Boundary:
             self.tri_part[known] = face_part[self.tri_face[known]]
         quantum = tolerance * 1e-3
         keys = np.floor(positions / quantum + 0.5).astype(np.int64)
-        _, inverse = np.unique(keys, axis=0, return_inverse=True)
+        _, inverse = unique_rows(keys, return_inverse=True)
         inverse = inverse.reshape(-1)
         n_vertices = int(inverse.max()) + 1 if len(inverse) else 0
         counts = np.bincount(inverse, minlength=n_vertices).astype(np.float64)

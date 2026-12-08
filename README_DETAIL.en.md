@@ -460,6 +460,7 @@ Locohane/
 │   │   ├── export_mesh.py     # B-rep (STEP/IGES/BREP/BIN/DXF, result of code) -> viewer data (needs cadquery)
 │   │   ├── export_model.py    # the viewer's "Save": exports the 3D model with colors / hidden parts applied as STEP / DXF / colored STL
 │   │   ├── stl_reader.py / mesh_data.py # reading STL (including colored), grouping into planar regions, building viewer data (numpy only)
+│   │   ├── fastjson.py / unique_rows.py # fast reading / writing of large JSON (orjson, else json), a fast np.unique(axis=0)
 │   │   └── formats.py         # supported extensions
 │   ├── project_instructions.py # loading .locohane/LOCOHANE.md
 │   ├── graph.py             # ReAct loop (switches between handwritten / prebuilt)
@@ -1935,7 +1936,7 @@ and the resulting viewer data (JSON) is put in the session's `_tmp_` folder. The
 three.js is loaded only when a viewer opens (`frontend/src/components/cad/CadScene.ts`; it is not part of the main chat bundle).
 In the viewer, drag to rotate, right-drag to pan, use the wheel to zoom, click to select / deselect, switch the kind of element with the buttons at the top (every kind the model has is shown; a `select` given by the AI only sets the kind the viewer opens in and what the AI wants, and the user can still switch),
 and use "Expand" to fill the screen (Esc to restore). As with the other question tools, it can be answered on the screen you come back to after switching conversations.
-The viewer data is not put in the element's props (for an STL with many curved surfaces it is hundreds of MB, and sending it as one message, one string, goes over the string length a browser can handle). The backend writes a package in the form sent to the browser (`src/cad/viewer_package.py`: triangle positions and indices as raw bytes, the face / edge lists split into JSON chunks of 20,000 items) to the `_tmp_` folder and puts only `data_id` in the props. The browser fetches it with `GET /locohane/cad/data/{data_id}` (`app.py`) and reads it with `parseCadPackage` in `frontend/src/components/cad/cadData.ts` (without making one huge string). It is returned only while the viewer is shown and only for a thread the same owner is generating, and the package is deleted once the answer arrives. If the browser cannot load it, the reason is returned to the LLM (no auto-save). The `viewer_data` JSON that the LLM reads is unchanged. The viewer element is not saved in the conversation history (`chat_threads.sqlite`, `elements/`; `EPHEMERAL_CUSTOM_ELEMENTS` in `src/thread_store.py`; leftovers from earlier versions are removed by `purge_ephemeral_elements` at startup, followed by VACUUM). "Confirm" / "Cancel" show a busy indicator at once and stop further input, and the backend sends the close signal first and then does the auto-save and selection writing in a worker thread.
+The viewer data is not put in the element's props (for an STL with many curved surfaces it is hundreds of MB, and sending it as one message, one string, goes over the string length a browser can handle). The backend writes a package in the form sent to the browser (`src/cad/viewer_package.py`: triangle positions and indices as raw bytes, the face / edge lists split into JSON chunks of 20,000 items; with `[cad_viewer] package_compression` (default true) the header and the chunks of 64 KB or more are deflated with zlib (level 1, chunks in parallel) as version 2, which the browser inflates with `DecompressionStream`; a 750k-triangle STL goes from about 290 MB to about 90 MB, shortening the transfer when the viewer is opened from another PC over the LAN) to the `_tmp_` folder and puts only `data_id` in the props. The browser fetches it with `GET /locohane/cad/data/{data_id}` (`app.py`) and reads it with `parseCadPackage` in `frontend/src/components/cad/cadData.ts` (without making one huge string). It is returned only while the viewer is shown and only for a thread the same owner is generating, and the package is deleted once the answer arrives. If the browser cannot load it, the reason is returned to the LLM (no auto-save). The `viewer_data` JSON that the LLM reads is unchanged. The viewer element is not saved in the conversation history (`chat_threads.sqlite`, `elements/`; `EPHEMERAL_CUSTOM_ELEMENTS` in `src/thread_store.py`; leftovers from earlier versions are removed by `purge_ephemeral_elements` at startup, followed by VACUUM). "Confirm" / "Cancel" show a busy indicator at once and stop further input, and the backend sends the close signal first and then does the auto-save and selection writing in a worker thread.
 Rotation uses three.js `ArcballControls` and, as in CAD software, is relative to the screen (a vertical drag rotates only around the screen's horizontal axis
 and does not stop at the top or bottom; in exchange, the up direction is not kept, and dragging near the edge of the view also rolls around the screen's depth axis). Wheel zoom moves toward the cursor.
 
@@ -2169,14 +2170,19 @@ So for B-rep shapes the tool returns numbers before pictures.
   which is removed before the viewer appears. A STEP with 190 parts and 17,000 faces (65 MB) takes about 70 seconds (about 30 of them reading the STEP
   in OCCT's Transfer). The slow steps use fast methods: edge/vertex adjacency (reverse lookup from small per-face/per-edge maps, `_adjacency`), face area
   and centroid (one integration for both), the size that sets the tessellation density (vertex bounding box above 2000 faces, `_diag`), the surface area
-  (sum of the faces) and matching PMI targets (the contents of the referenced shape are listed once). Reloading the page during the conversion can
-  keep the viewer from reaching the new page.
+  (sum of the faces) and matching PMI targets (the contents of the referenced shape are listed once). For an STL (a mesh with many faces, such as a scan),
+  welding vertices (a per-column lexsort instead of `np.unique(axis=0)`, `src/cad/unique_rows.py`), grouping planar regions, rounding numbers and
+  collecting region borders are computed in bulk. Reading and writing the viewer data JSON, which can be hundreds of MB (written by the subprocess, read
+  back by the app, packaged for the browser), uses orjson when available (`src/cad/fastjson.py`; a Python without it writes the same values with the
+  standard json). For a 750k-triangle scanned STL, the conversion went from about 30 s to about 20 s and packaging from about 3.5 s to about 1 s.
+  Reloading the page during the conversion can keep the viewer from reaching the new page.
 - **Cache** (`src/cad/viewer_cache.py`): viewer data made from a CAD file is kept in `[cad_viewer] cache_dir` (default `${common_data_dir}/cad_cache`),
   and opening the same file with the same settings again uses it without reading the shape again (it is copied to the conversation's `_tmp_` folder
   first, so the auto-save never changes the cache). The key is the file's absolute path, size and modification time, the tessellation settings, the
   same information for the `compare_with` file, and a hash of the conversion code (`src/cad/*.py`); if any of them changes, the data is made again.
   When the total exceeds `cache_max_mb` (default 2048), the least recently used entries are deleted (0 or less disables the cache). Shapes made by
-  CadQuery code are not cached.
+  CadQuery code are not cached. The fine triangles of ① used to measure deviations with compared models (see "Deviation from the base model" below)
+  are kept in the same place as `.npz`.
 - **Holes and bosses** (`model.features`, `src/cad/features.py`): inward cylinders (`concave` on the face info) are holes and outward ones are bosses;
   faces on the same axis with the same radius that share edges are grouped (only full cylinders, so fillets are not counted). A hole is blind when the
   face beyond its end circle fits inside the circle (a bottom or a drill point), otherwise through. The summary groups them by type, diameter, depth and
@@ -2361,6 +2367,14 @@ STL or viewer data) as `compare_models` (**② ③ ④**), and the tool computes
 comparison (deviation, alignment, deviation per selected face) always uses ① as the base, however many models there are; ② ③ ④ are never compared with
 each other. Unlike `compare_with` (B-rep booleans with the previous version), it works between STLs and between STL and CAD.
 
+- **Loading**: the viewer data of ① ② ③ ④ and the fine triangles of ① used to measure deviations (when ① is a STEP, IGES, BREP or BIN file;
+  tessellated with `[cad_viewer] reference_deflection_ratio`; `run_cad.py --base-surface`) are made in separate subprocesses, up to
+  `[cad_viewer] parallel_loads` (default 3) at a time, so the wait is about that of the slowest one. The fine triangles of ① are cached too and passed to
+  the deviation / alignment step (`run_cad.py --compare`) as `base_surface_file`, so the CAD file of ① is not read twice (before, ① ② ③ ④ were read one
+  after another and ① was read again while computing deviations). When they are not passed (① from CadQuery code etc.), `--compare` makes them.
+  First open with ① a STEP (1,940 faces) and ② an IGES: about 147 s to about 70 s. A large IGES or STEP can use several GB of memory each; lower
+  `parallel_loads` when memory runs short (1 loads them one at a time, as before).
+
 - **Deviation display**: "Deviation" draws on ② ③ ④ the values within the tolerance (±, `[cad_viewer] deviation_tolerance`, default 0.1, editable) in green,
   material outside in yellow to red and inside in cyan to blue (the range and tolerance are shared by all models). The range is the min / max fields or
   "Auto" (1–99% of the values of all models, at least 3 × the tolerance). While overlaid, the faces of ① are not drawn (so the parts inside ① are not
@@ -2485,7 +2499,7 @@ PMI can only be written in AP242; when writing AP203 / AP214, or when OCCT canno
 the file is written without PMI and `notes` says so (the original file keeps its PMI). Saving from other sources (IGES, BREP, CadQuery code) follows the
 same schema setting.
 
-**Settings**: `[cad_viewer]` (`enabled`, `timeout_seconds`, `max_triangles`, `linear_deflection_ratio`, `angular_deflection_deg`, `analysis_angular_deflection_deg`, `stl_region_angle_deg`, `screenshot_enabled`, `screenshot_long_side_pixels`, `step_write_schema`, `cache_dir`, `cache_max_mb`, `hole_topology_tolerance`, `sew_tolerance`, `sew_on_open`, `hole_normal_angle_deg`, `hole_size_tolerance`, `local_axis_lengths`, `local_axis_length_tolerance`, `local_axis_angle_tolerance_deg`, `surface_analysis`, `reference_deflection_ratio`, `deviation_tolerance`, `datum_pad_radius`, `datum_d_weight`).
+**Settings**: `[cad_viewer]` (`enabled`, `timeout_seconds`, `max_triangles`, `linear_deflection_ratio`, `angular_deflection_deg`, `analysis_angular_deflection_deg`, `stl_region_angle_deg`, `screenshot_enabled`, `screenshot_long_side_pixels`, `step_write_schema`, `cache_dir`, `cache_max_mb`, `hole_topology_tolerance`, `sew_tolerance`, `sew_on_open`, `hole_normal_angle_deg`, `hole_size_tolerance`, `local_axis_lengths`, `local_axis_length_tolerance`, `local_axis_angle_tolerance_deg`, `surface_analysis`, `reference_deflection_ratio`, `deviation_tolerance`, `datum_pad_radius`, `datum_d_weight`, `align_prewarm`, `package_compression`, `parallel_loads`).
 It is registered in `[main_agent_tool_guard] allow_entries` so the main agent can call it directly.
 
 **Timeout**: the viewer waits for "Confirm" or "Close" for `[cad_viewer] timeout_seconds` (a timeout only for the 3D viewer, default 3600 seconds); after it the viewer
@@ -2660,6 +2674,8 @@ The comments in config.ini are written in Japanese (authoritative). The settings
 | `[cad_viewer]` | `connected_face_angle_deg` | Largest bend at a seam that "Connected faces" spreads over (degrees, default 0, at most 180; 0 or less starts with it off; the viewer's "Bend ≤" changes it) | `CAD_VIEWER_CONNECTED_FACE_ANGLE_DEG` |
 | `[cad_viewer]` | `datum_pad_radius` | In "Align by datums", the radius around a point datum picked on ① that is put onto the surface of the compared model (model units, default 0 = 1/50 of the diagonal; the viewer's "Pad R" changes it) | `CAD_VIEWER_DATUM_PAD_RADIUS` |
 | `[cad_viewer]` | `datum_d_weight` | Weight of datum D under "Priority" (A, B and C count as 1; default 0.3; not used by "Average") | `CAD_VIEWER_DATUM_D_WEIGHT` |
+| `[cad_viewer]` | `package_compression` | Whether to deflate the 3D data sent to the browser (default true; about 1/3 of the size, a shorter transfer over the LAN; false is fine when the browser runs on the same PC) | `CAD_VIEWER_PACKAGE_COMPRESSION` |
+| `[cad_viewer]` | `parallel_loads` | In a viewer with compared models, how many of ① ② ③ ④ and the fine triangles of ① for deviations are made at the same time (default 3; lower it when memory runs short; 1 makes them one at a time) | `CAD_VIEWER_PARALLEL_LOADS` |
 | `[cad_viewer]` | `ai_enabled` | Whether to show the "AI" in the viewer's right panel (the AI runs the operations you ask for in the viewer; default true) | `CAD_VIEWER_AI_ENABLED` |
 | `[cad_viewer]` | `ai_model_role` | The connection that AI uses (`main` = `[llm] url`, `sub` = `[llm] sub_url`, the same as url if not set; default sub) | `CAD_VIEWER_AI_MODEL_ROLE` |
 | `[cad_viewer]` | `ai_max_rounds` | How many times, at most, the AI repeats "operate, then look at the results" for one request (1 to 20, default 10) | `CAD_VIEWER_AI_MAX_ROUNDS` |

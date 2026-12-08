@@ -466,6 +466,7 @@ Locohane/
 │   │   ├── export_mesh.py     # B-rep（STEP/IGES/BREP/BIN/DXF・コードの結果）→ ビューア用データ（cadquery が要る）
 │   │   ├── export_model.py    # ビューアの「保存」: 色・隠した部品を反映した 3D モデルを STEP / DXF / 色付き STL に書き出す
 │   │   ├── stl_reader.py / mesh_data.py # STL（色付き含む）の読み込み・平面領域へのまとめ・ビューア用データの組み立て（numpy のみ）
+│   │   ├── fastjson.py / unique_rows.py # 大きな JSON の速い読み書き（orjson、無ければ json）・np.unique(axis=0) の速い代わり
 │   │   └── formats.py         # 対応する拡張子
 │   ├── project_instructions.py # .locohane/LOCOHANE.md の読込
 │   ├── graph.py             # ReAct ループ（handwritten / prebuilt を切替）
@@ -1990,7 +1991,9 @@ three.js はビューアを開いたときだけ読み込む（`frontend/src/com
 「拡大」で画面いっぱいに広げる（「戻す」で戻る。Esc では戻らない）。ビューアはチャット画面の中で前面に置く（`.cad-viewer-bar` の z-index。
 メッセージ欄の上端に固定表示するユーザー指示がビューアに重ならないように）。会話の切り替えをまたいでも、ほかの質問ツールと同じく戻ってきた画面で答えられる。
 ビューア用データは要素の props に入れない（曲面の多い STL では数百 MB になり、1 通のメッセージ・1 本の文字列として送ると
-ブラウザが扱える文字列の長さを超えるため）。ブラウザへ送る形のパッケージ（`src/cad/viewer_package.py`。三角形の座標・番号は
+ブラウザが扱える文字列の長さを超えるため）。ブラウザへ送る形のパッケージ（`src/cad/viewer_package.py`。`[cad_viewer] package_compression`（既定 true）なら
+ヘッダーと 64KB 以上の塊を zlib の deflate（強さ 1、塊ごとに並列）で縮めた版 2 にし、ブラウザは `DecompressionStream` で戻す。75 万三角形の STL で
+約 290MB → 約 90MB になり、別の PC から LAN 越しに開くときの転送が短くなる。三角形の座標・番号は
 バイト列のまま、面・エッジの一覧は 2 万件ずつの JSON に分ける）を `_tmp_` フォルダに書き、props には `data_id` だけを入れる。
 ブラウザは `GET /locohane/cad/data/{data_id}`（`app.py`）で取りに来て、`frontend/src/components/cad/cadData.ts` の `parseCadPackage` で読む
 （1 本の巨大な文字列は作らない）。返すのはビューアを出している間、同じ所有者が生成中のスレッドのものだけで、答えを受け取ったら
@@ -2223,12 +2226,16 @@ three.js はビューアを開いたときだけ読み込む（`frontend/src/com
   ビューアを出す前に消す。部品 190・面 1.7 万の STEP（65MB）で約 70 秒（うち STEP の読み込み〔OCCT の Transfer〕が約 30 秒）。
   時間のかかる処理は、エッジ・頂点の隣接（面・エッジごとの小さな索引から逆に引く。`_adjacency`）、面の面積と重心（1 回の積分で両方）、
   分割の細かさの目安にする大きさ（面が 2000 を超えると頂点の外接箱。`_diag`）、表面積（面ごとの合計）、PMI の対象の照合（指す形の中身の一覧を 1 回だけ作る）を
-  速い方法にしてある。変換中に画面を再読み込みすると、出てきたビューアが新しい画面に届かないことがある。
+  速い方法にしてある。STL（スキャンのような面の多いメッシュ）は、頂点の溶接（`np.unique(axis=0)` の代わりに列ごとの lexsort。`src/cad/unique_rows.py`）・
+  平面領域分け・数値の丸め・境目の集計をまとめて計算する。数百 MB になるビューア用データの JSON の読み書き（サブプロセスの書き出し・アプリの読み直し・
+  パッケージ作成）は、orjson があれば使う（`src/cad/fastjson.py`。無い Python では標準の json で同じ値を書く）。75 万三角形のスキャン STL で、
+  変換が約 30 秒 → 約 20 秒、パッケージ作成が約 3.5 秒 → 約 1 秒。変換中に画面を再読み込みすると、出てきたビューアが新しい画面に届かないことがある。
 - **キャッシュ**（`src/cad/viewer_cache.py`）: CAD ファイルから作ったビューア用データを `[cad_viewer] cache_dir`（既定 `${common_data_dir}/cad_cache`）に
   取っておき、同じファイルを同じ設定でもう一度開くときは形を読み直さずに使う（会話の `_tmp_` フォルダへ写してから使うので、自動保存が
   キャッシュを書き換えることはない）。キーはファイルの絶対パス・サイズ・更新時刻、三角形化の設定、`compare_with` のファイルの同じ情報
   （ビューア用データなら、それが指すモデルファイルの情報も）、変換のコード（`src/cad/*.py`）の中身のハッシュで、どれかが変われば作り直す。
   合計が `cache_max_mb`（既定 2048）を超えたら使った時刻の古いものから消す（0 以下でキャッシュを使わず、溜まっていた分は本体の起動時に消す）。CadQuery コードから作る形はキャッシュしない。
+  比較モデルのある表示で偏差を測る ① の細かい三角形（下の「比較モデルとの偏差」）も、同じ置き場に `.npz` で取っておく。
 - **穴・ボス**（`model.features`、`src/cad/features.py`）: 円柱面の内向き・外向き（面の情報の `concave`）から、内向きの円柱を穴、外向きをボスとし、
   同じ軸・同じ半径でエッジを共有する面を 1 つにまとめる（1 周を覆うものだけ。フィレットは数えない）。穴の端の円の先の面がその円に収まれば
   （底面・ドリルの先）止まり穴、両端とも開いていれば通し穴。要約は種類・直径・深さ・通しかどうかでまとめた件数（12 グループまで）で、
@@ -2449,6 +2456,13 @@ Three Point Gauging・仮想ストーニングと同じ考え方）。ツール�
 ツールバーに「偏差」「位置合わせ」を出す。比較が要る機能（偏差・位置合わせ・選んだ面ごとの偏差）は、モデルがいくつあっても必ず ① を基準にし、
 ② ③ ④ どうしは比べない。`compare_with`（前の版との B-rep のブール演算）と違い、STL どうし・STL と CAD でも使える。
 
+- **読み込み**: ① ② ③ ④ のビューア用データと、偏差を測る ① の細かい三角形（① が STEP・IGES・BREP・BIN のファイルのとき。
+  `[cad_viewer] reference_deflection_ratio` で分ける。`run_cad.py --base-surface`）を、別々のサブプロセスで `[cad_viewer] parallel_loads`（既定 3）個まで
+  同時に作る（待ち時間はおよそ一番遅いものの分になる）。① の細かい三角形もキャッシュに取っておき、偏差・位置合わせ（`run_cad.py --compare`）へ
+  `base_surface_file` で渡すので、① の CAD ファイルを 2 回読まない（以前は ① ② ③ ④ を順に読み、偏差の計算の中で ① をもう一度読み直していた）。
+  渡されなかったとき（① が CadQuery のコード等）は `--compare` の中で作る。① が STEP（1,940 面）・② が IGES の初回で約 147 秒 → 約 70 秒。
+  大きな IGES・STEP は 1 つで数 GB のメモリーを使うことがあるので、足りなければ `parallel_loads` を下げる（1 で以前と同じく 1 つずつ）。
+
 - **偏差の表示**: 「偏差」で、② ③ ④ の上に、公差（±、`[cad_viewer] deviation_tolerance` 既定 0.1。欄で変更）内を緑、外側に出ている部分を黄〜赤、
   内側に入っている部分を水色〜青で描く（範囲・公差は全モデル共通）。範囲は最小・最大の欄か「自動」（全モデルの値の分布の 1〜99%、公差の 3 倍以上）。
   重ねて表示しているときは ① の面を描かず（① の内側に入った部分が隠れないように。エッジは描く）、マウスを乗せた点の偏差を「② 偏差 +0.12」のように出す。
@@ -2567,7 +2581,7 @@ ASCII 以外の文字は `\X2\` で書き、本文を ASCII だけにする。�
 PMI は AP242 でだけ書け、AP203・AP214 で書くときや、OCCT が PMI を書けなかったとき（NIST の CTC-01 等、実際の CAD が書いた PMI の一部）は、
 PMI を除いて書きその旨を `notes` で伝える（元のファイルの PMI はそのまま）。STEP 以外（IGES・BREP・CadQuery コード）の保存も同じスキーマの設定に従う。
 
-**設定**: `[cad_viewer]`（`enabled`・`timeout_seconds`・`max_triangles`・`linear_deflection_ratio`・`angular_deflection_deg`・`analysis_angular_deflection_deg`・`stl_region_angle_deg`・`screenshot_enabled`・`screenshot_long_side_pixels`・`step_write_schema`・`cache_dir`・`cache_max_mb`・`hole_topology_tolerance`・`sew_tolerance`・`sew_on_open`・`hole_normal_angle_deg`・`hole_size_tolerance`・`local_axis_lengths`・`local_axis_length_tolerance`・`local_axis_angle_tolerance_deg`・`surface_analysis`・`reference_deflection_ratio`・`deviation_tolerance`・`datum_pad_radius`・`datum_d_weight`・`align_prewarm`）。
+**設定**: `[cad_viewer]`（`enabled`・`timeout_seconds`・`max_triangles`・`linear_deflection_ratio`・`angular_deflection_deg`・`analysis_angular_deflection_deg`・`stl_region_angle_deg`・`screenshot_enabled`・`screenshot_long_side_pixels`・`step_write_schema`・`cache_dir`・`cache_max_mb`・`hole_topology_tolerance`・`sew_tolerance`・`sew_on_open`・`hole_normal_angle_deg`・`hole_size_tolerance`・`local_axis_lengths`・`local_axis_length_tolerance`・`local_axis_angle_tolerance_deg`・`surface_analysis`・`reference_deflection_ratio`・`deviation_tolerance`・`datum_pad_radius`・`datum_d_weight`・`align_prewarm`・`package_compression`・`parallel_loads`）。
 メインエージェントから直接呼べるよう `[main_agent_tool_guard] allow_entries` に登録済み。
 
 **タイムアウト**: 3D ビューア専用の `[cad_viewer] timeout_seconds`（既定 43200 秒 = 12 時間）だけ「確定」「閉じる」を待ち、過ぎるとビューアを閉じて AI へ時間切れを返す
@@ -2741,6 +2755,8 @@ Claude Code から `/tune-prompt system_prompt` のように実行する。
 | `[cad_viewer]` | `datum_pad_radius` | データムで合わせるとき ① の上の点のデータムを比較モデルの表面に当てる範囲（クリックした点の周りの半径、モデルの単位、既定 0 = 形の対角線の 1/50。ビューアの「当て面 R」で変えられる） | `CAD_VIEWER_DATUM_PAD_RADIUS` |
 | `[cad_viewer]` | `datum_d_weight` | データム D を「優先」で使うときの D の重み（A・B・C を 1 として、既定 0.3。「平均」では使わない） | `CAD_VIEWER_DATUM_D_WEIGHT` |
 | `[cad_viewer]` | `align_prewarm` | 比較モデル（②③④）のあるビューアを開いた直後に、位置合わせに使う ① の表面の索引と比較モデルの三角形を裏で作っておくか（既定 true。false なら初めて位置合わせしたときに作る） | `CAD_VIEWER_ALIGN_PREWARM` |
+| `[cad_viewer]` | `package_compression` | ブラウザへ送る 3D データを deflate で縮めるか（既定 true。全体で 1/3 ほどになり、LAN 越しの転送が短くなる。同じ PC でしか開かないなら false でもよい） | `CAD_VIEWER_PACKAGE_COMPRESSION` |
+| `[cad_viewer]` | `parallel_loads` | 比較モデルのあるビューアで、① ② ③ ④ と偏差を測る ① の細かい三角形を同時に作る数の上限（既定 3。メモリーが足りなければ下げる。1 で 1 つずつ） | `CAD_VIEWER_PARALLEL_LOADS` |
 | `[cad_viewer]` | `ai_enabled` | ビューアの右のパネルの「AI」（指示した操作を AI がビューアで実行する）を出すか（既定 true） | `CAD_VIEWER_AI_ENABLED` |
 | `[cad_viewer]` | `ai_model_role` | その AI が使う接続先（`main` = `[llm] url`、`sub` = `[llm] sub_url`。無ければ url と同じ。既定 sub） | `CAD_VIEWER_AI_MODEL_ROLE` |
 | `[cad_viewer]` | `ai_max_rounds` | 1 回の指示で AI が「操作する → 結果を見る」を繰り返す回数の上限（1〜20、既定 10） | `CAD_VIEWER_AI_MAX_ROUNDS` |

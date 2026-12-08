@@ -12,6 +12,9 @@
 
 置き場の合計が [cad_viewer].cache_max_mb を超えたら、使った時刻（ファイルの更新時刻。使うたびに更新する）の
 古いものから消す。書き込みの途中で強制終了して残った一時ファイル（.tmp_*）も、古いものは片付けで消す。
+比較モデルのある表示で偏差を測る ① の細かい三角形（src/cad/reference.py の write_base_surface。.npz）も、同じキーの作り方
+（options に base_surface の設定を入れる）・同じ置き場・同じ上限で取っておく。
+
 キャッシュは作り直せるものなので、データのバックアップには入れない（admin/data_backup.py）。
 """
 
@@ -37,10 +40,10 @@ _SUFFIX = ".json"
 _TMP_PREFIX = ".tmp_"
 # この時間より古い一時ファイルは書き込みの途中で止まったものとみなして消す（秒）。
 _STALE_TMP_SECONDS = 3600
-# キャッシュの項目の名前（cache_key の SHA-256 16 進 64 桁 + .json）。片付け・全消去はこの名前のものだけを消す
+# キャッシュの項目の名前（cache_key の SHA-256 16 進 64 桁 + .json・.npz）。片付け・全消去はこの名前のものだけを消す
 # （cache_dir に他のデータの置き場を指定されても、キャッシュ以外の JSON を消さないため）。
-_ENTRY_NAME = re.compile(r"[0-9a-f]{64}\.json")
-_TMP_NAME = re.compile(r"\.tmp_.*\.json")
+_ENTRY_NAME = re.compile(r"[0-9a-f]{64}\.(?:json|npz)")
+_TMP_NAME = re.compile(r"\.tmp_.*\.(?:json|npz)")
 
 
 def _is_entry(p: Path) -> bool:
@@ -204,9 +207,9 @@ def cache_key(path: Path, options: dict[str, Any], python: str | None = None) ->
     return hashlib.sha256(raw).hexdigest()
 
 
-def lookup(cache_dir: Path, key: str) -> Path | None:
-    """キャッシュがあればそのパス（使った時刻として更新時刻を今にする）。無ければ None。"""
-    p = cache_dir / f"{key}{_SUFFIX}"
+def lookup(cache_dir: Path, key: str, suffix: str = _SUFFIX) -> Path | None:
+    """キャッシュがあればそのパス（使った時刻として更新時刻を今にする）。無ければ None。suffix は .json か .npz。"""
+    p = cache_dir / f"{key}{suffix}"
     if not p.is_file():
         return None
     try:
@@ -216,7 +219,7 @@ def lookup(cache_dir: Path, key: str) -> Path | None:
     return p
 
 
-def store(cache_dir: Path, key: str, src: Path, max_bytes: int) -> None:
+def store(cache_dir: Path, key: str, src: Path, max_bytes: int, suffix: str = _SUFFIX) -> None:
     """src（作ったビューア用データ）をキャッシュに写し、合計が max_bytes を超えた分を古いものから消す。
 
     失敗してもビューアの表示には関係ないので、例外は出さずに警告を残すだけにする。
@@ -228,11 +231,11 @@ def store(cache_dir: Path, key: str, src: Path, max_bytes: int) -> None:
             return
         cache_dir.mkdir(parents=True, exist_ok=True)
         # 書いている途中のものを使わないよう、同じフォルダの一時ファイルに写してから置き換える。
-        fd, tmp = tempfile.mkstemp(prefix=_TMP_PREFIX, suffix=_SUFFIX, dir=str(cache_dir))
+        fd, tmp = tempfile.mkstemp(prefix=_TMP_PREFIX, suffix=suffix, dir=str(cache_dir))
         os.close(fd)
         try:
             shutil.copyfile(src, tmp)
-            os.replace(tmp, cache_dir / f"{key}{_SUFFIX}")
+            os.replace(tmp, cache_dir / f"{key}{suffix}")
         except BaseException:
             Path(tmp).unlink(missing_ok=True)
             raise

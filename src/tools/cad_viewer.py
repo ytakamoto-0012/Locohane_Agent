@@ -38,6 +38,7 @@ from ..cad.profile_holes import profile_size_fields
 from ..cad.step_summary import summarize_step
 from ..cad.topology import TOPOLOGY_KEYS, to_local_point, to_local_vector
 from ..cad.mesh_data import FORMAT as VIEWER_FORMAT
+from ..cad import fastjson
 from ..cad.mesh_data import apply_view_edits, write_viewer_json
 from ..cad.viewer_package import write_package
 from ..cad import viewer_cache
@@ -209,7 +210,7 @@ def _source_path_error(data: dict) -> str:
 def _read_viewer_json(path: Path) -> dict | str:
     """ビューア用データを読む（大きいとき数秒かかるので、スレッドで呼ぶ）。読めなければ "Error: ..."。"""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = fastjson.loads(path.read_bytes())
     except (OSError, ValueError) as e:
         return f"Error: could not read the viewer data {path}: {e}"
     if not isinstance(data, dict) or data.get("format") != VIEWER_FORMAT:
@@ -299,28 +300,120 @@ def _deviation_tolerance() -> float:
     return tol if tol > 0 else 0.1
 
 
-async def _attach_comparisons(data: dict, data_path: Path, models: list[str], align: str) -> tuple[dict, Path] | str:
-    """ビューア用データに比較モデル ② ③ ④ を ① に合わせた位置・偏差を足したもの（サブプロセス run_cad.py --compare）と、その JSON。
+async def _load_models(
+    file_path: str, code: str, previous: str, models: list[str], align: str
+) -> tuple[dict, Path, list[str]] | str:
+    """① をビューア用データにし、比較モデル ② ③ ④ があればその位置合わせ・偏差も足す。
 
-    比較モデルは ① と同じ読み込み（_viewer_data_from_file。キャッシュも使う）でビューア用データにしてから渡すので、面・エッジ・
-    頂点・穴・外周・部品とゼブラ・曲率の値（CAD は B-rep の正確な値）を ① と同じ形で持つ。
+    比較モデルがあるときは、① と ② ③ ④ の読み込みと、偏差を測る ① の細かい三角形（① が CAD ファイルのとき）を、
+    [cad_viewer] parallel_loads 個まで同時に作る（どれも別のプロセスなので、待ち時間はおよそ一番遅いものの分になる）。
     """
-    workdir = _resolve_exec_workdir()
-    out = _new_data_path(workdir, prefix="cad_view_compare")
-    inputs: list[dict[str, str]] = []
-    for model in models:
-        made = await _viewer_data_from_file(model)
+    limit = asyncio.Semaphore(max(1, int(_setting("cad_viewer_parallel_loads", 3) or 1)))
+
+    async def limited(coro: Any) -> Any:
+        async with limit:
+            return await coro
+
+    base = asyncio.ensure_future(limited(_viewer_data_from_code(code, previous) if code.strip() else _viewer_data_from_file(file_path, previous)))
+    if not models:
+        return await base
+    loads = [asyncio.ensure_future(limited(_viewer_data_from_file(model))) for model in models]
+    surface_source = _base_surface_source(file_path) if not code.strip() else None
+    surface = asyncio.ensure_future(limited(_base_surface_file(surface_source))) if surface_source is not None else None
+    pending = [base, *loads, *([surface] if surface is not None else [])]
+    try:
+        made = await base
         if isinstance(made, str):
-            inputs.append({"input": model, "error": made.removeprefix("Error: ")})
-        else:
-            inputs.append({"input": model, "data": str(made[1])})
-    options = {
+            return made
+        inputs: list[dict[str, str]] = []
+        for model, task in zip(models, loads):
+            loaded = await task
+            if isinstance(loaded, str):
+                inputs.append({"input": model, "error": loaded.removeprefix("Error: ")})
+            else:
+                inputs.append({"input": model, "data": str(loaded[1])})
+        surface_file = await surface if surface is not None else None
+    finally:
+        # ① が読めなかった等で途中で抜けたときは、まだ動いている読み込みを止める（サブプロセスは終わるまで動き、結果は使わない）。
+        for task in pending:
+            if not task.done():
+                task.cancel()
+    # 比較モデルの位置合わせ・偏差は、できたビューア用データに後から足す（キャッシュには入れない）。
+    base_surface = {"base_surface_file": str(surface_file), "base_surface_source": str(surface_source)} if surface_file else {}
+    with_cmp = await _attach_comparisons(made[0], made[1], inputs, align, base_surface)
+    if isinstance(with_cmp, str):
+        return with_cmp
+    return with_cmp[0], with_cmp[1], made[2]
+
+
+# 偏差を測る ① を細かく分け直せる形式（src/cad/reference.py の _CAD_FORMATS と同じ）。
+_BASE_SURFACE_FORMATS = ("STEP", "IGES", "BREP", "BIN")
+
+
+def _base_surface_source(file_path: str) -> Path | None:
+    """偏差を測る ① の細かい三角形を、① の読み込みと同時に作れるなら、その CAD ファイル（ビューア用データの source.path と同じ）。"""
+    path, _err = _resolve_input_path(file_path)
+    if path is None or not path.is_file() or format_of(path) not in _BASE_SURFACE_FORMATS:
+        return None
+    return path
+
+
+async def _base_surface_file(path: Path) -> Path | None:
+    """偏差を測る ① の細かい三角形（.npz。src/cad/reference.py の write_base_surface）を作る（キャッシュも使う）。
+
+    作れなければ None（--compare の中で作り直すか、表示用の三角形で測る）。
+    """
+    from ..cad.reference import base_surface_params
+
+    params = base_surface_params(_compare_options())
+    workdir = _resolve_exec_workdir()
+    out = _new_data_path(workdir, prefix="cad_base_surface").with_suffix(".npz")
+    cache_dir, cache_bytes = _cache_settings()
+    key = (
+        await asyncio.to_thread(viewer_cache.cache_key, path, {"base_surface": params}, _state._SCRIPT_PYTHON)
+        if cache_bytes > 0
+        else None
+    )
+    cached = await asyncio.to_thread(viewer_cache.lookup, cache_dir, key, ".npz") if key else None
+    if cached is not None:
+        try:
+            await asyncio.to_thread(shutil.copyfile, cached, out)
+            return out
+        except OSError:
+            logger.warning("show_cad_viewer: could not use the cached base surface %s", cached, exc_info=True)
+    cmd = [_state._SCRIPT_PYTHON, str(_RUN_CAD), "--base-surface", str(path), "--out", str(out), "--options", json.dumps(_compare_options())]
+    failed = await _run(cmd, workdir)
+    if failed or not out.is_file():
+        logger.info("show_cad_viewer: could not make the base surface of %s in advance: %s", path.name, failed)
+        out.unlink(missing_ok=True)
+        return None
+    if key:
+        await asyncio.to_thread(viewer_cache.store, cache_dir, key, out, cache_bytes, ".npz")
+    return out
+
+
+def _compare_options() -> dict[str, Any]:
+    """--compare・--base-surface に渡す設定（比較モデルを除く）。"""
+    return {
         **_options(),
-        "compare_models": inputs,
-        "align": align,
         "reference_deflection_ratio": _setting("cad_viewer_reference_deflection_ratio", 0.0002),
         "deviation_tolerance": _deviation_tolerance(),
     }
+
+
+async def _attach_comparisons(
+    data: dict, data_path: Path, inputs: list[dict[str, str]], align: str, base_surface: dict[str, str] | None = None
+) -> tuple[dict, Path] | str:
+    """ビューア用データに比較モデル ② ③ ④ を ① に合わせた位置・偏差を足したもの（サブプロセス run_cad.py --compare）と、その JSON。
+
+    inputs は比較モデルごとの {"input": 渡されたファイル, "data": そのビューア用データ} か {"input", "error"}。比較モデルは ① と
+    同じ読み込み（_viewer_data_from_file。キャッシュも使う）でビューア用データにしてあるので、面・エッジ・頂点・穴・外周・部品と
+    ゼブラ・曲率の値（CAD は B-rep の正確な値）を ① と同じ形で持つ。base_surface は先に作った ① の細かい三角形
+    （base_surface_file・base_surface_source。無ければ --compare の中で作る）。
+    """
+    workdir = _resolve_exec_workdir()
+    out = _new_data_path(workdir, prefix="cad_view_compare")
+    options = {**_compare_options(), **(base_surface or {}), "compare_models": inputs, "align": align}
     cmd = [_state._SCRIPT_PYTHON, str(_RUN_CAD), "--compare", str(data_path), "--out", str(out), "--options", json.dumps(options)]
     failed = await _run(cmd, workdir)
     if failed:
@@ -550,17 +643,7 @@ async def _show_cad_viewer(
     # （ビューアが出るまで何も表示されず、止まったように見えないように）。
     notice = await _show_preparing_notice()
     try:
-        if code.strip():
-            made = await _viewer_data_from_code(code, previous)
-        else:
-            made = await _viewer_data_from_file(file_path, previous)
-        if not isinstance(made, str) and models:
-            # 比較モデルの位置合わせ・偏差は、できたビューア用データに後から足す（キャッシュには入れない）。
-            with_cmp = await _attach_comparisons(made[0], made[1], models, align)
-            if isinstance(with_cmp, str):
-                made = with_cmp
-            else:
-                made = (with_cmp[0], with_cmp[1], made[2])
+        made = await _load_models(file_path, code, previous, models, align)
     finally:
         await _remove_notice(notice)
     if isinstance(made, str):
@@ -588,7 +671,8 @@ async def _show_cad_viewer(
     # ブラウザへ送るパッケージ（ビューア用データは props に入れず、ブラウザが HTTP で取りに来る）。
     package_path = _new_data_path(_resolve_exec_workdir(), prefix="cad_package").with_suffix(".lcvd")
     try:
-        await asyncio.to_thread(write_package, data, package_path)
+        compress = bool(_setting("cad_viewer_package_compression", True))
+        await asyncio.to_thread(lambda: write_package(data, package_path, compress=compress))
     except (OSError, ValueError) as e:
         logger.warning("show_cad_viewer: could not write the viewer package", exc_info=True)
         package_path.unlink(missing_ok=True)
@@ -2072,7 +2156,7 @@ async def _run(cmd: list[str], workdir: Path, stdout_sink: list[str] | None = No
 
 def _load_data(out: Path) -> tuple[dict, Path, list[str]] | str:
     try:
-        return json.loads(out.read_text(encoding="utf-8")), out, []
+        return fastjson.loads(out.read_bytes()), out, []
     except (OSError, ValueError) as e:
         return f"Error: the 3D model data was not written: {e}"
 

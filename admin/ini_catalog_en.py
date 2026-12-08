@@ -1614,6 +1614,16 @@ DESCRIPTIONS: dict[str, str] = {
         'true means the first "Best fit" etc. does not wait for them (several seconds to more than ten on large models). false builds them when alignment is first used\n'
         '(saving the memory and computation when alignment is not used).'
     ),
+    'cad_viewer.package_compression': (
+        'Whether to compress (deflate) the 3D data sent to the browser. The face and edge lists shrink to about 1/4 and the whole to about 1/3,\n'
+        'so opening the viewer from another PC over the LAN transfers much less (an STL of 750k triangles: about 290 MB to about 90 MB).\n'
+        'Compressing and decompressing take about a second for that size. false is fine when the browser always runs on the same PC as Locohane.'
+    ),
+    'cad_viewer.parallel_loads': (
+        'In a viewer with compared models (②③④), how many of ①, ②, ③, ④ and the fine surface of ① used to measure deviations (when ① is a CAD file)\n'
+        'are made at the same time. Each runs in its own process, so the wait is about that of the slowest model.\n'
+        'A large IGES or STEP can use several GB of memory each; lower this when memory runs short (1 makes them one at a time, as before).'
+    ),
     'cad_viewer.ai_enabled': (
         'The "AI" in the right panel of the viewer (a conversation window and an input box; the AI runs the operations you ask for in the viewer: selection, display, colors, view, measurement, analysis display and so on).\n'
         'While the viewer is open the main assistant is waiting for its answer, so this AI is called from the viewer by itself (it cannot change the shape; confirm and ask the main assistant for that).\n'

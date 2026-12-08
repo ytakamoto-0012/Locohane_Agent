@@ -31,6 +31,7 @@ from typing import Any
 import numpy as np
 
 from .mesh_data import rnd, vec
+from .unique_rows import unique_rows
 
 # 認識する形と、正多角形の辺の数の範囲。
 SHAPES = ("circle", "rectangle", "roundedRectangle", "polygon", "other")
@@ -146,7 +147,7 @@ class _Mesh:
         lo, hi = pos.min(axis=0), pos.max(axis=0)
         self.diag = float(np.linalg.norm(hi - lo)) or 1.0
         q = self.diag * 1e-6
-        _, vid = np.unique(np.round(pos / q).astype(np.int64), axis=0, return_inverse=True)
+        _, vid = unique_rows(np.round(pos / q).astype(np.int64), return_inverse=True)
         vid = vid.reshape(-1)
         self.points = np.zeros((int(vid.max()) + 1, 3))
         self.points[vid] = pos
@@ -175,7 +176,7 @@ class _Mesh:
         key = np.minimum(a, b) * nv + np.maximum(a, b)
         # 面の縁: 同じ面の中で 1 回しか出ない辺。
         pair = np.stack([ef, key], axis=1)
-        uniq, inv, cnt = np.unique(pair, axis=0, return_inverse=True, return_counts=True)
+        uniq, inv, cnt = unique_rows(pair, return_inverse=True, return_counts=True)
         inv = inv.reshape(-1)
         border = cnt[inv] == 1
         self.b_face, self.b_a, self.b_b, self.b_key = ef[border], a[border], b[border], key[border]
@@ -193,11 +194,11 @@ class _Mesh:
         self.b_ptr = np.searchsorted(self.b_face[self.b_order], np.arange(n_faces + 1))
         pa = np.concatenate([fs[i], fs[i + 1]])
         pb = np.concatenate([fs[i + 1], fs[i]])
-        adj = np.unique(np.stack([pa, pb], axis=1), axis=0) if len(pa) else np.zeros((0, 2), dtype=np.int64)
+        adj = unique_rows(np.stack([pa, pb], axis=1)) if len(pa) else np.zeros((0, 2), dtype=np.int64)
         self.adj = adj[:, 1]
         self.adj_ptr = np.searchsorted(adj[:, 0], np.arange(n_faces + 1))
         # オイラー数から、面の中の穴の数。
-        uv = np.unique(np.stack([np.repeat(tri_face[good], 3), tvg.reshape(-1)], axis=1), axis=0)
+        uv = unique_rows(np.stack([np.repeat(tri_face[good], 3), tvg.reshape(-1)], axis=1))
         v_count = np.bincount(uv[:, 0], minlength=n_faces)
         e_count = np.bincount(uniq[:, 0], minlength=n_faces)
         t_count = np.bincount(tri_face[good], minlength=n_faces)

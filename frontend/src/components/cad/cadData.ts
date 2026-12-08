@@ -808,6 +808,8 @@ export function decodeUint8(value: CadBuffer | null | undefined): Uint8Array | n
 
 const PACKAGE_MAGIC = 'LCVD';
 const PACKAGE_VERSION = 1;
+/** 縮めたパッケージ（ヘッダーと "encoding": "deflate" の塊が zlib の deflate。[cad_viewer] package_compression）。 */
+const PACKAGE_VERSION_COMPRESSED = 2;
 
 interface PackageBlob {
   /** 比較モデルの項目は並びの番号を含む（例 ["comparisons", 0, "positions"]）。 */
@@ -815,28 +817,49 @@ interface PackageBlob {
   type: 'bytes' | 'json';
   offset: number;
   length: number;
+  /** "deflate" なら縮めてある（rawLength は戻した長さ）。 */
+  encoding?: 'deflate';
+  rawLength?: number;
+}
+
+/** zlib（deflate）で縮めたバイト列を、ブラウザの DecompressionStream で戻す。 */
+async function inflate(bytes: Uint8Array, rawLength?: number): Promise<Uint8Array> {
+  const stream = new Blob([bytes as Uint8Array<ArrayBuffer>]).stream().pipeThrough(new DecompressionStream('deflate'));
+  const out = new Uint8Array(await new Response(stream).arrayBuffer());
+  if (rawLength !== undefined && out.byteLength !== rawLength) throw new Error('the 3D viewer package is broken (size mismatch)');
+  return out;
 }
 
 /**
  * ブラウザへ送る形のビューア用データ（src/cad/viewer_package.py の write_package）を読む。
  * 一覧（faces 等）は塊ごとに文字列にして読むので、全体が大きくても 1 本の巨大な文字列は作らない。
+ * 縮めたパッケージ（版 2）は、ヘッダーと縮めた塊を戻してから読む（塊はまとめて並行に戻す）。
  */
-export function parseCadPackage(buffer: ArrayBuffer): CadData {
+export async function parseCadPackage(buffer: ArrayBuffer): Promise<CadData> {
   const view = new DataView(buffer);
   const magic = String.fromCharCode(...new Uint8Array(buffer, 0, Math.min(4, buffer.byteLength)));
   if (buffer.byteLength < 12 || magic !== PACKAGE_MAGIC) throw new Error('not a 3D viewer package');
   const version = view.getUint32(4, true);
-  if (version !== PACKAGE_VERSION) throw new Error(`unsupported 3D viewer package version ${version}`);
+  if (version !== PACKAGE_VERSION && version !== PACKAGE_VERSION_COMPRESSED) throw new Error(`unsupported 3D viewer package version ${version}`);
   const headerLength = view.getUint32(8, true);
+  if (12 + headerLength > buffer.byteLength) throw new Error('the 3D viewer package is truncated');
   const decoder = new TextDecoder();
-  const header = JSON.parse(decoder.decode(new Uint8Array(buffer, 12, headerLength))) as {
+  let headerBytes: Uint8Array = new Uint8Array(buffer, 12, headerLength);
+  if (version === PACKAGE_VERSION_COMPRESSED) headerBytes = await inflate(headerBytes);
+  const header = JSON.parse(decoder.decode(headerBytes)) as {
     data: Record<string, unknown>;
     blobs: PackageBlob[];
   };
   const data = header.data;
-  for (const blob of header.blobs) {
-    if (blob.offset + blob.length > buffer.byteLength) throw new Error('the 3D viewer package is truncated');
-    const bytes = new Uint8Array(buffer, blob.offset, blob.length);
+  const contents = await Promise.all(
+    header.blobs.map((blob) => {
+      if (blob.offset + blob.length > buffer.byteLength) throw new Error('the 3D viewer package is truncated');
+      const bytes = new Uint8Array(buffer, blob.offset, blob.length);
+      return blob.encoding === 'deflate' ? inflate(bytes, blob.rawLength) : Promise.resolve(bytes);
+    })
+  );
+  header.blobs.forEach((blob, i) => {
+    const bytes = contents[i];
     let node = data;
     for (const key of blob.path.slice(0, -1)) {
       if (typeof node[key] !== 'object' || node[key] === null) node[key] = {};
@@ -852,7 +875,7 @@ export function parseCadPackage(buffer: ArrayBuffer): CadData {
       for (const item of items) list.push(item);
       node[last] = list;
     }
-  }
+  });
   return data as unknown as CadData;
 }
 

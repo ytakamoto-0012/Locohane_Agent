@@ -12,6 +12,11 @@
 - type "json": 要素の一覧（faces・edgeList・vertexList・parts・holeList・outerList）を JSON_CHUNK_ITEMS 件ずつに分けた JSON の配列。
   同じ path の塊を順につなげると元の一覧になる。
 
+圧縮（write_package の compress。[cad_viewer] package_compression）するときは版を 2 にし、ヘッダーを zlib（deflate）で
+縮めて書く（ヘッダーの長さは縮めた後の長さ）。塊も縮めて小さくなるものは縮め、その塊に "encoding": "deflate" と
+"rawLength"（元の長さ）を付ける。ブラウザは DecompressionStream("deflate") で戻す。面・エッジの一覧（JSON）は 1/4 ほどに
+なるので、別の PC から LAN 越しに開くときの転送が短くなる。縮めるのは塊ごとに並列に行う（zlib は GIL を外して動く）。
+
 LLM が読む viewer_data（`json_query` で読む JSON ファイル）はこれまでどおりで、このパッケージは
 ブラウザへ送るためだけに作る（frontend/src/components/cad/cadData.ts の parseCadPackage が読む）。
 数値はすべてリトルエンディアン。
@@ -23,11 +28,21 @@ import base64
 import json
 import os
 import struct
+import zlib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+from . import fastjson
+
 MAGIC = b"LCVD"
 VERSION = 1
+# 圧縮したパッケージの版（ヘッダーが deflate。塊は "encoding" があるものだけ deflate）。
+VERSION_COMPRESSED = 2
+# これより小さい塊は縮めない（縮めても転送はほとんど変わらず、ブラウザで戻す手間だけ増える）。
+COMPRESS_MIN_BYTES = 64 * 1024
+# zlib の圧縮の強さ。1（最も速い）でも JSON は 1/4 ほどになり、強くしても数 % しか縮まらず数倍遅くなる。
+COMPRESS_LEVEL = 1
 _ALIGN = 8
 # 1 つの JSON の塊に入れる要素の数（1 要素は数百バイト〜数 KB なので、塊は数 MB〜数十 MB に収まる）。
 JSON_CHUNK_ITEMS = 20000
@@ -118,8 +133,11 @@ def _copy_without(data: dict) -> dict:
     return out
 
 
-def write_package(data: dict, path: Path) -> int:
-    """data をパッケージにして path へ書く（同じフォルダの一時ファイルに書いてから置き換える）。書いた大きさを返す。"""
+def write_package(data: dict, path: Path, *, compress: bool = False) -> int:
+    """data をパッケージにして path へ書く（同じフォルダの一時ファイルに書いてから置き換える）。書いた大きさを返す。
+
+    compress=True なら版 2（ヘッダーと大きな塊を deflate で縮める）で書く。
+    """
     blobs: list[dict[str, Any]] = []
     payloads: list[bytes] = []
     for bpath in _bytes_paths(data):
@@ -133,21 +151,26 @@ def write_package(data: dict, path: Path) -> int:
             continue
         for start in range(0, max(len(items), 1), JSON_CHUNK_ITEMS):
             blobs.append({"path": list(lpath), "type": "json"})
-            payloads.append(json.dumps(items[start : start + JSON_CHUNK_ITEMS], ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+            payloads.append(fastjson.dumps(items[start : start + JSON_CHUNK_ITEMS]))
+    if compress:
+        payloads = _compress_blobs(blobs, payloads)
 
     base = _copy_without(data)
-    # ヘッダーの長さで塊の位置が変わるので、ヘッダーの長さが変わらなくなるまで組み直す
-    # （位置は増える一方なので、桁が増えなくなった時点で収まる）。
-    header_len = 0
+    # ヘッダーの長さで塊の位置が変わるので、ヘッダーの場所（reserved バイト）に収まるまで組み直す。収まった
+    # ヘッダーの後ろの余りは 0 で埋める（ヘッダーの長さの欄には実際の長さを書く）。場所は広げる一方なので数回で収まる
+    # （縮めたヘッダーは位置の桁で長さが増えたり減ったりするので、長さが一致するまでは待たない）。
+    reserved = 0
     for _ in range(10):
-        offset = _pad(12 + header_len)
+        offset = _pad(12 + reserved)
         for blob, payload in zip(blobs, payloads):
             blob["offset"], blob["length"] = offset, len(payload)
             offset = _pad(offset + len(payload))
-        header = json.dumps({"data": base, "blobs": blobs}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        if len(header) == header_len:
+        header = fastjson.dumps({"data": base, "blobs": blobs})
+        if compress:
+            header = zlib.compress(header, COMPRESS_LEVEL)
+        if len(header) <= reserved:
             break
-        header_len = len(header)
+        reserved = len(header) + (64 if compress else 0)
     else:  # pragma: no cover - 桁が増えるのは高々数回
         raise PackageError("could not lay out the package header")
 
@@ -155,7 +178,7 @@ def write_package(data: dict, path: Path) -> int:
     tmp = path.with_name(f".{path.name}.{os.getpid()}.part")
     try:
         with tmp.open("wb") as f:
-            f.write(MAGIC + struct.pack("<II", VERSION, len(header)) + header)
+            f.write(MAGIC + struct.pack("<II", VERSION_COMPRESSED if compress else VERSION, len(header)) + header)
             pos = 12 + len(header)
             for blob, payload in zip(blobs, payloads):
                 f.write(b"\0" * (blob["offset"] - pos))
@@ -165,6 +188,26 @@ def write_package(data: dict, path: Path) -> int:
     finally:
         tmp.unlink(missing_ok=True)
     return path.stat().st_size
+
+
+def _compress_blobs(blobs: list[dict[str, Any]], payloads: list[bytes]) -> list[bytes]:
+    """大きな塊を deflate で縮める（縮んだものだけ。blobs に encoding・rawLength を付ける）。塊ごとに並列に縮める。"""
+    targets = [i for i, p in enumerate(payloads) if len(p) >= COMPRESS_MIN_BYTES]
+    if not targets:
+        return payloads
+    workers = max(1, min(len(targets), os.cpu_count() or 1, 16))
+    if workers == 1:
+        packed = [zlib.compress(payloads[i], COMPRESS_LEVEL) for i in targets]
+    else:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            packed = list(pool.map(lambda i: zlib.compress(payloads[i], COMPRESS_LEVEL), targets))
+    out = list(payloads)
+    for i, small in zip(targets, packed):
+        if len(small) < len(out[i]):
+            blobs[i]["encoding"] = "deflate"
+            blobs[i]["rawLength"] = len(out[i])
+            out[i] = small
+    return out
 
 
 def _pad(n: int) -> int:
@@ -177,12 +220,17 @@ def read_package(path: Path) -> dict:
     if len(raw) < 12 or raw[:4] != MAGIC:
         raise PackageError("not a 3D viewer package")
     version, header_len = struct.unpack_from("<II", raw, 4)
-    if version != VERSION:
+    if version not in (VERSION, VERSION_COMPRESSED):
         raise PackageError(f"unsupported package version {version}")
-    header = json.loads(raw[12 : 12 + header_len].decode("utf-8"))
+    header_raw = raw[12 : 12 + header_len]
+    if version == VERSION_COMPRESSED:
+        header_raw = zlib.decompress(header_raw)
+    header = json.loads(header_raw.decode("utf-8"))
     data = header["data"]
     for blob in header["blobs"]:
         chunk = raw[blob["offset"] : blob["offset"] + blob["length"]]
+        if blob.get("encoding") == "deflate":
+            chunk = zlib.decompress(chunk)
         keys = blob["path"]
         node = data
         for key in keys[:-1]:

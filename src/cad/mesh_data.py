@@ -36,12 +36,12 @@ from __future__ import annotations
 
 import base64
 import json
-import math
 from pathlib import Path
 from typing import Any, Sequence
 
 import numpy as np
 
+from . import fastjson
 from .stl_reader import group_planar_regions, read_stl
 
 FORMAT = "locohane-cad-viewer/1"
@@ -69,14 +69,24 @@ def vec(values: Sequence[float], digits: int = 6) -> list[float]:
     return [rnd(v, digits) for v in values]
 
 
+def _round_array(values: np.ndarray, digits: int = 6) -> np.ndarray:
+    """配列の各値を digits 桁に丸める（rnd と同じく -0.0 は 0.0）。
+
+    要素が数十万〜数百万になるので、Python の round を 1 つずつ呼ばずに numpy でまとめて丸める。結果は rnd と、
+    丸めの境目にごく近い値（10 進で digits 桁の真ん中）で最後の桁が 1 違うことがあるだけ。
+    """
+    # + 0.0 で -0.0 を 0.0 にする。
+    return np.round(np.asarray(values, dtype=np.float64), digits) + 0.0
+
+
 def _round_list(values: np.ndarray, digits: int = 6) -> list[float]:
-    """1 次元の配列の各値を rnd で丸めた並び。"""
-    return [0.0 if (r := round(v, digits)) == 0 else r for v in np.asarray(values, dtype=np.float64).tolist()]
+    """1 次元の配列の各値を丸めた並び（_round_array）。"""
+    return _round_array(values, digits).tolist()
 
 
 def _round_rows(rows: np.ndarray, digits: int = 6) -> list[list[float]]:
-    """2 次元の配列の行ごとに vec で丸めた並び。"""
-    return [[0.0 if (r := round(v, digits)) == 0 else r for v in row] for row in np.asarray(rows, dtype=np.float64).tolist()]
+    """2 次元の配列の行ごとに丸めた並び（_round_array）。"""
+    return _round_array(rows, digits).tolist()
 
 
 def _bboxes(lo: np.ndarray, hi: np.ndarray) -> list[dict[str, list[float]]]:
@@ -419,23 +429,5 @@ def merge_color_changes(
 
 
 def write_viewer_json(data: dict[str, Any], out_path: str | Path) -> None:
-    """ビューア用データを JSON で書く（数値の NaN・無限大は null にする）。
-
-    大きなデータ（要素が数十万）を毎回すべて辿り直すと遅いので、まず NaN・無限大を許さずに書き、
-    それに当たったときだけ _finite で null に置き換えてから書き直す。
-    """
-    try:
-        text = json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-    except ValueError:
-        text = json.dumps(_finite(data), ensure_ascii=False, separators=(",", ":"))
-    Path(out_path).write_text(text, encoding="utf-8")
-
-
-def _finite(value: Any) -> Any:
-    if isinstance(value, float):
-        return value if math.isfinite(value) else None
-    if isinstance(value, dict):
-        return {k: _finite(v) for k, v in value.items()}
-    if isinstance(value, list):
-        return [_finite(v) for v in value]
-    return value
+    """ビューア用データを JSON で書く（数値の NaN・無限大は null にする。src/cad/fastjson.py）。"""
+    Path(out_path).write_bytes(fastjson.dumps(data))

@@ -11,6 +11,10 @@
 
     python run_cad.py --compare <ビューア用データの JSON> --out <JSON> --options '<JSON>'
 
+偏差を測る ① の細かい三角形を先に作っておく場合（--compare の options の base_surface_file に渡す）::
+
+    python run_cad.py --base-surface <① の CAD ファイル> --out <.npz> --options '<JSON>'
+
 CadQuery コードの場合は、ツールが「書き込みガード + CODE_PROLOGUE + 利用者のコード + CODE_EPILOGUE」を 1 つの
 スクリプトにして実行する。コードは ``result`` 変数に形を入れるか、``show_object(形)`` を呼ぶ
 （CQ-editor・cq-server と同じ書き方）。
@@ -31,6 +35,7 @@ if __package__ in (None, ""):
     # スクリプトとして起動されたとき（python run_cad.py）は、プロジェクトのルートを import 先に足す。
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from src.cad import fastjson  # noqa: E402
 from src.cad.formats import NO_CADQUERY_FORMATS, format_of, supported_extensions_text  # noqa: E402
 from src.cad.mesh_data import write_viewer_json  # noqa: E402
 
@@ -164,7 +169,7 @@ def _export(data_path: str, out_path: str) -> None:
     from src.cad.export_model import ExportError, export_model
 
     try:
-        data = json.loads(Path(data_path).read_text(encoding="utf-8"))
+        data = fastjson.loads(Path(data_path).read_bytes())
         notes = export_model(data, out_path)
     except ImportError as e:
         _fail(f"Error: cadquery / ezdxf is not installed ({e}), so this model cannot be exported. Install them with pip install -r requirements.txt.")
@@ -184,7 +189,7 @@ def _topology(data_path: str, out_path: str, raw: dict[str, Any]) -> None:
     from src.cad.topology import DEFAULT_HOLE_TOLERANCE, TOPOLOGY_KEYS, apply_holes
 
     try:
-        data = json.loads(Path(data_path).read_text(encoding="utf-8"))
+        data = fastjson.loads(Path(data_path).read_bytes())
         apply_holes(data, float(raw.get("hole_tolerance", DEFAULT_HOLE_TOLERANCE)), float(raw.get("sew_tolerance", 0.0) or 0.0))
         stats = data.get("stats") or {}
         out = {k: data[k] for k in TOPOLOGY_KEYS if k in data}
@@ -204,7 +209,7 @@ def _compare(data_path: str, out_path: str, raw: dict[str, Any]) -> None:
     from src.cad.reference import attach_comparisons
 
     try:
-        data = json.loads(Path(data_path).read_text(encoding="utf-8"))
+        data = fastjson.loads(Path(data_path).read_bytes())
     except (OSError, ValueError) as e:
         _fail(f"Error: could not read the viewer data {data_path}: {e}")
         return
@@ -214,6 +219,21 @@ def _compare(data_path: str, out_path: str, raw: dict[str, Any]) -> None:
     print(f"{OK_MARKER} {json.dumps(summary, ensure_ascii=False)}")
 
 
+def _base_surface(cad_path: str, out_path: str, raw: dict[str, Any]) -> None:
+    """偏差を測る ① の細かい三角形を out_path（.npz）に書き、標準出力に ``CAD_VIEWER_OK {"triangles": n}``。"""
+    from src.cad.reference import write_base_surface
+
+    try:
+        n = write_base_surface(cad_path, out_path, raw)
+    except ImportError as e:
+        _fail(f"Error: cadquery is not installed ({e}).")
+        return
+    except Exception as e:  # noqa: BLE001 - OCP の C++ 例外は Python の別の型で来る
+        _fail(f"Error: could not tessellate the base model finely ({type(e).__name__}: {e})")
+        return
+    print(f"{OK_MARKER} {json.dumps({'triangles': n})}")
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group(required=True)
@@ -221,6 +241,7 @@ def main(argv: list[str] | None = None) -> None:
     group.add_argument("--export", help="変更を反映したビューア用データの JSON。--out に 3D モデルを書き出す。")
     group.add_argument("--topology", help="ビューア用データの JSON。穴・外周・面のまとまりを求め直して --out に書く（縫合）。")
     group.add_argument("--compare", help="ビューア用データの JSON。options の compare_models（② ③ ④）の ① からの偏差を足して --out に書く。")
+    group.add_argument("--base-surface", help="① の CAD ファイル。偏差を測る細かい三角形を --out（.npz）に書く。")
     parser.add_argument("--out", required=True)
     parser.add_argument("--options", default="{}")
     args = parser.parse_args(argv)
@@ -231,6 +252,9 @@ def main(argv: list[str] | None = None) -> None:
         _topology(args.topology, args.out, json.loads(args.options))
         return
     raw = json.loads(args.options)
+    if args.base_surface:
+        _base_surface(args.base_surface, args.out, raw)
+        return
     if args.compare:
         _compare(args.compare, args.out, raw)
         return

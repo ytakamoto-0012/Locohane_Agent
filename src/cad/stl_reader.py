@@ -21,6 +21,8 @@ from pathlib import Path
 
 import numpy as np
 
+from .unique_rows import unique_rows
+
 # 色の無い三角形（VisCAM 方式で bit15 が 0 のもの）に付ける色。
 UNCOLORED_RGB = (180, 180, 180)
 
@@ -155,7 +157,7 @@ def group_planar_regions(triangles: np.ndarray, colors: np.ndarray | None = None
     # 同じ座標の頂点を 1 つにまとめる（STL は三角形ごとに頂点を持つため、隣接を知るのに要る）。
     quantum = diag * 1e-7
     keys = np.round(triangles.reshape(-1, 3) / quantum).astype(np.int64)
-    uniq, inverse = np.unique(keys, axis=0, return_inverse=True)
+    uniq, inverse = unique_rows(keys, return_inverse=True)
     vertex_ids = inverse.reshape(n, 3)
     vertices = np.zeros((len(uniq), 3))
     np.add.at(vertices, inverse.ravel(), triangles.reshape(-1, 3))
@@ -181,51 +183,75 @@ def group_planar_regions(triangles: np.ndarray, colors: np.ndarray | None = None
     ends = np.r_[starts[1:], len(sorted_keys)]
 
     neighbors: list[list[int]] = [[] for _ in range(n)]
-    for s, e in zip(starts.tolist(), ends.tolist()):
-        if e - s < 2:
-            continue
-        tris = sorted_tris[s:e].tolist()
-        for i in range(len(tris) - 1):
-            neighbors[tris[i]].append(tris[i + 1])
-            neighbors[tris[i + 1]].append(tris[i])
+    # 辺を共有する三角形の組（辺ごとに並べた順で隣どうし）。たいていの辺は三角形 2 つなので、まとめて作る。
+    sizes = ends - starts
+    pair_rows = np.flatnonzero(np.r_[sorted_keys[1:] == sorted_keys[:-1], False])
+    for t, u in zip(sorted_tris[pair_rows].tolist(), sorted_tris[pair_rows + 1].tolist()):
+        neighbors[t].append(u)
+        neighbors[u].append(t)
 
     cos_tol = float(np.cos(np.radians(angle_deg)))
     color_key = colors.astype(np.int64) @ np.array([65536, 256, 1]) if colors is not None else np.zeros(n, dtype=np.int64)
-    region = np.full(n, -1, dtype=np.int64)
+    # 領域を広げる繰り返しは三角形ごとに Python で回るので、numpy のスカラーを介さないよう Python の値の並びで見る。
+    normal_rows = normals.tolist()
+    has_normal = nonzero.tolist()
+    color_of = color_key.tolist()
+    region_of = [-1] * n
     current = 0
     for seed in range(n):
-        if region[seed] >= 0:
+        if region_of[seed] >= 0:
             continue
-        region[seed] = current
-        seed_normal = normals[seed]
-        seed_color = color_key[seed]
-        has_dir = bool(nonzero[seed])
+        region_of[seed] = current
+        sx, sy, sz = normal_rows[seed]
+        seed_color = color_of[seed]
+        has_dir = has_normal[seed]
         stack = [seed]
         while stack:
             t = stack.pop()
             for u in neighbors[t]:
-                if region[u] >= 0 or color_key[u] != seed_color:
+                if region_of[u] >= 0 or color_of[u] != seed_color:
                     continue
-                if nonzero[u]:
+                if has_normal[u]:
+                    ux, uy, uz = normal_rows[u]
                     if not has_dir:
                         # 面積 0 の三角形から始まった領域は、最初に出会った向きを種の向きにする。
-                        seed_normal, has_dir = normals[u], True
-                    elif float(normals[u] @ seed_normal) < cos_tol:
+                        sx, sy, sz, has_dir = ux, uy, uz, True
+                    elif ux * sx + uy * sy + uz * sz < cos_tol:
                         continue
-                region[u] = current
+                region_of[u] = current
                 stack.append(u)
         current += 1
+    region = np.array(region_of, dtype=np.int64)
 
+    # 領域の境目: 辺ごとに、その辺を持つ三角形の領域の小さい方から 2 つ（三角形 1 つだけの辺は外周 (a, -1)）。
+    sorted_regions = region[sorted_tris]
+    first = sorted_regions[starts]
+    if (sizes > 2).any():
+        # 3 つ以上の三角形が共有する辺（非多様体）は、異なる領域の小さい方から 2 つ。
+        pair_a = first.copy()
+        pair_b = np.full(len(starts), -1, dtype=np.int64)
+        for k in np.flatnonzero(sizes >= 2).tolist():
+            regs = sorted(set(sorted_regions[starts[k] : ends[k]].tolist()))
+            pair_a[k] = regs[0]
+            pair_b[k] = regs[1] if len(regs) >= 2 else regs[0]
+    else:
+        second = sorted_regions[np.minimum(starts + 1, len(sorted_regions) - 1)]
+        pair_a = np.where(sizes == 2, np.minimum(first, second), first)
+        pair_b = np.where(sizes == 2, np.maximum(first, second), -1)
+    # 同じ領域どうしの辺（境目でない）は除く。外周（三角形 1 つ）は (a, -1)。
+    keep = (sizes == 1) | (pair_a != pair_b)
+    pair_b = np.where(sizes == 1, -1, pair_b)
+    edge_rows = np.flatnonzero(keep)
+    pa, pb = pair_a[edge_rows], pair_b[edge_rows]
+    # 組ごとに、辺を並べた順（安定な並べ替え）で線分を集める。
+    by_pair = np.lexsort((pb, pa))
+    seg_lo = lo[order][starts[edge_rows]][by_pair].tolist()
+    seg_hi = hi[order][starts[edge_rows]][by_pair].tolist()
+    pa_sorted, pb_sorted = pa[by_pair], pb[by_pair]
+    cuts = np.flatnonzero(np.r_[True, (pa_sorted[1:] != pa_sorted[:-1]) | (pb_sorted[1:] != pb_sorted[:-1])])
+    cut_ends = np.r_[cuts[1:], len(by_pair)]
     boundaries: dict[tuple[int, int], list[tuple[int, int]]] = {}
-    sorted_lo = lo[order]
-    sorted_hi = hi[order]
-    for s, e in zip(starts.tolist(), ends.tolist()):
-        regs = sorted({int(region[t]) for t in sorted_tris[s:e].tolist()})
-        if e - s == 1:
-            pair = (regs[0], -1)
-        elif len(regs) >= 2:
-            pair = (regs[0], regs[1])
-        else:
-            continue
-        boundaries.setdefault(pair, []).append((int(sorted_lo[s]), int(sorted_hi[s])))
+    for c0, c1, a_reg, b_reg in zip(cuts.tolist(), cut_ends.tolist(), pa_sorted[cuts].tolist(), pb_sorted[cuts].tolist()):
+        boundaries[(a_reg, b_reg)] = list(zip(seg_lo[c0:c1], seg_hi[c0:c1]))
     return PlanarRegions(region, vertex_ids, vertices, normals, areas, boundaries)
+

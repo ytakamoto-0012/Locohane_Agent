@@ -8,6 +8,10 @@
 cadquery で三角形に分ける。① が CAD（元のファイル、CadQuery のコードなら隣の .brep）なら、偏差の誤差を抑えるため
 ① も表示用より細かく分けた三角形（[cad_viewer].reference_deflection_ratio）を偏差の表面に使い、baseSurface に残す。
 
+① の細かい三角形は、app 側が ② ③ ④ の読み込みと同時に別のプロセス（run_cad.py --base-surface。write_base_surface）で作って
+キャッシュにも入れ、options の base_surface_file（.npz）・base_surface_source（その元の CAD ファイル）で渡す。渡されなければ
+（CadQuery のコードの ① 等）ここで作る。
+
 比較モデルは ① と同じ読み込み（app 側の show_cad_viewer が run_cad.py --file・キャッシュで作ったビューア用データ）を受け取るので、
 面・エッジ・頂点・穴・外周・部品の一覧と、ゼブラ・曲率の法線と主曲率（CAD は B-rep の正確な値）を ① と同じ形で持つ。
 
@@ -27,13 +31,14 @@ cadquery で三角形に分ける。① が CAD（元のファイル、CadQuery 
 from __future__ import annotations
 
 import base64
-import json
 import math
+import os
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
+from . import fastjson
 from .align import AlignError, SurfaceIndex, TargetMesh, align, deviation_stats, deviations, describe_transform
 from .formats import format_of
 from .mesh_data import FORMAT as VIEWER_FORMAT
@@ -82,7 +87,7 @@ def load_reference(path: str | Path, *, deflection_ratio: float, angular_deg: fl
         idx = np.arange(len(pos), dtype=np.int64).reshape(-1, 3)
     elif fmt == "VIEWER_JSON":
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = fastjson.loads(path.read_bytes())
         except (OSError, ValueError) as e:
             raise ReferenceModelError(f"could not read the viewer data {path}: {e}") from e
         if not isinstance(data, dict) or data.get("format") != VIEWER_FORMAT:
@@ -160,17 +165,56 @@ def _base_cad_file(data: dict[str, Any], data_path: str | Path | None) -> Path |
     return None
 
 
+def base_surface_params(raw: dict[str, Any]) -> dict[str, Any]:
+    """① を細かく分け直す設定（load_reference の引数。app 側のキャッシュのキーにも使う）。"""
+    return {
+        "deflection_ratio": float(raw.get("reference_deflection_ratio") or 0.0002),
+        "angular_deg": min(float(raw.get("angular_deflection_deg") or 20.0), 10.0),
+        "max_triangles": int(raw.get("max_triangles", 1_000_000)),
+    }
+
+
+def write_base_surface(cad: str | Path, out: str | Path, raw: dict[str, Any]) -> int:
+    """① の CAD ファイルを細かく分けた三角形を .npz（positions・indices・chord）に書く。三角形の数を返す。"""
+    ref = load_reference(cad, **base_surface_params(raw))
+    chord = ref["chordTolerance"]
+    with open(out, "wb") as f:
+        np.savez(f, positions=ref["positions"], indices=ref["indices"], chord=np.array(np.nan if chord is None else chord))
+    return int(len(ref["indices"]))
+
+
+def _read_base_surface(path: str) -> tuple[np.ndarray, np.ndarray, float | None]:
+    with np.load(path) as z:
+        chord = float(z["chord"])
+        return z["positions"], z["indices"], (None if math.isnan(chord) else chord)
+
+
+def _same_file(a: str, b: Path) -> bool:
+    if not a:
+        return False
+    try:
+        return os.path.normcase(str(Path(a).resolve())) == os.path.normcase(str(b.resolve()))
+    except OSError:
+        return False
+
+
 def base_surface(data: dict[str, Any], data_path: str | Path | None, raw: dict[str, Any]) -> tuple[np.ndarray, np.ndarray, float | None]:
-    """偏差を測る ① の表面の三角形（CAD なら細かく分け直したもの、それ以外は表示用の mesh）と弦の許容差。"""
+    """偏差を測る ① の表面の三角形（CAD なら細かく分け直したもの、それ以外は表示用の mesh）と弦の許容差。
+
+    raw の base_surface_file が、今の ① の CAD ファイル（base_surface_source）を分けたもの（write_base_surface）なら、それを使う。
+    """
     cad = _base_cad_file(data, data_path)
     if cad is not None:
+        made = raw.get("base_surface_file")
+        if made and _same_file(str(raw.get("base_surface_source") or ""), cad):
+            try:
+                pos, idx, chord = _read_base_surface(str(made))
+                if len(idx):
+                    return pos, idx, chord
+            except (OSError, ValueError, KeyError):
+                pass  # 読めなければ下で作り直す
         try:
-            ref = load_reference(
-                cad,
-                deflection_ratio=float(raw.get("reference_deflection_ratio") or 0.0002),
-                angular_deg=min(float(raw.get("angular_deflection_deg") or 20.0), 10.0),
-                max_triangles=int(raw.get("max_triangles", 1_000_000)),
-            )
+            ref = load_reference(cad, **base_surface_params(raw))
             return ref["positions"], ref["indices"], ref["chordTolerance"]
         except Exception:  # noqa: BLE001 - 分け直せなければ表示用の三角形で測る（OCP の C++ 例外は別の型で来る）
             pass
@@ -199,7 +243,7 @@ _NESTED_KEYS = ("comparisons", "baseSurface", "reference", "deviation", "diff")
 
 def _comparison(item: dict[str, Any], index: SurfaceIndex, method: str, tolerance: float) -> dict[str, Any]:
     try:
-        data = json.loads(Path(item["data"]).read_text(encoding="utf-8"))
+        data = fastjson.loads(Path(item["data"]).read_bytes())
     except (OSError, ValueError) as e:
         raise ReferenceModelError(f"could not read the viewer data {item['data']}: {e}") from e
     if not isinstance(data, dict) or data.get("format") != VIEWER_FORMAT:

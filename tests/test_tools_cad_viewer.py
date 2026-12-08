@@ -1428,6 +1428,74 @@ async def test_compare_models_bestfit_and_realign_from_the_viewer(env, tmp_path)
     assert saved_dev["stats"]["tolerance"] == 0.05 and saved_dev["stats"]["within_tolerance_ratio"] == 1.0
 
 
+@pytest.mark.asyncio
+async def test_compare_models_with_a_cad_base_loads_in_parallel_and_caches_the_base_surface(env, tmp_path, monkeypatch) -> None:
+    # ① が CAD ファイルなら、偏差を測る ① の細かい三角形を ① ② と同時に別のプロセス（--base-surface）で作り、
+    # --compare へ base_surface_file で渡す。2 回目はキャッシュから使い、どのサブプロセスも動かさない。
+    cq = pytest.importorskip("cadquery")
+    nominal = str(tmp_path / "nominal.step")
+    cq.exporters.export(cq.Workplane().box(40, 20, 10), nominal)
+    pos, tris = _box_mesh(40, 20, 10)
+    scan = _write_stl(tmp_path / "scan.stl", (pos - [20, 10, 5])[tris])
+    runs: list[list[str]] = []
+    running = {"now": 0, "max": 0}
+    original_run = cad_viewer._run
+
+    async def recording_run(cmd, workdir, stdout_sink=None):
+        runs.append([str(c) for c in cmd])
+        running["now"] += 1
+        running["max"] = max(running["max"], running["now"])
+        try:
+            return await original_run(cmd, workdir, stdout_sink)
+        finally:
+            running["now"] -= 1
+
+    monkeypatch.setattr(cad_viewer, "_run", recording_run)
+    _viewer.response = {"submitted": True, "selected": []}
+    out = json.loads(await _call(file_path=nominal, compare_models=[scan], align="none"))
+    second = out["comparison"]["models"][0]
+    assert second["deviation"]["within_tolerance_ratio"] == 1.0
+    flags = [next(c for c in cmd if c.startswith("--")) for cmd in runs]
+    assert sorted(flags) == ["--base-surface", "--compare", "--file", "--file"]
+    # ① ② ① の細かい三角形は同時に動く（既定の parallel_loads = 3）。
+    assert running["max"] >= 2
+    compare_cmd = next(cmd for cmd in runs if "--compare" in cmd)
+    options = json.loads(compare_cmd[compare_cmd.index("--options") + 1])
+    assert options["base_surface_file"].endswith(".npz") and Path(options["base_surface_source"]) == Path(nominal)
+    assert any(p.suffix == ".npz" for p in (tmp_path / "cad_cache").iterdir())
+
+    runs.clear()
+    _viewer.response = {"submitted": True, "selected": []}
+    again = json.loads(await _call(file_path=nominal, compare_models=[scan], align="none"))
+    assert again["comparison"]["models"][0]["deviation"]["within_tolerance_ratio"] == 1.0
+    assert [next(c for c in cmd if c.startswith("--")) for cmd in runs] == ["--compare"]
+
+
+@pytest.mark.asyncio
+async def test_compare_models_load_one_at_a_time_with_parallel_loads_1(env, tmp_path, monkeypatch) -> None:
+    pos, tris = _box_mesh(40, 20, 10)
+    nominal = _write_stl(tmp_path / "nominal.stl", pos[tris])
+    scan = _write_stl(tmp_path / "scan.stl", pos[tris])
+    original_setting = cad_viewer._setting
+    monkeypatch.setattr(cad_viewer, "_setting", lambda name, default: 1 if name == "cad_viewer_parallel_loads" else original_setting(name, default))
+    running = {"now": 0, "max": 0}
+    original_run = cad_viewer._run
+
+    async def recording_run(cmd, workdir, stdout_sink=None):
+        running["now"] += 1
+        running["max"] = max(running["max"], running["now"])
+        try:
+            return await original_run(cmd, workdir, stdout_sink)
+        finally:
+            running["now"] -= 1
+
+    monkeypatch.setattr(cad_viewer, "_run", recording_run)
+    _viewer.response = {"submitted": True, "selected": []}
+    out = json.loads(await _call(file_path=nominal, compare_models=[scan, scan], align="none"))
+    assert len(out["comparison"]["models"]) == 2
+    assert running["max"] == 1
+
+
 def test_comparison_entries_are_capped_at_three() -> None:
     # LLM が書いたビューア用データに比較モデルが 4 個以上あっても、②③④ の印（_MARKS）の外を指さない。
     data = {"comparisons": [{"error": str(i)} for i in range(5)] + ["broken"]}
