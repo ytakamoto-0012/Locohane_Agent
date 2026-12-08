@@ -35,6 +35,8 @@ export interface MeasureDraw {
   points: Vec3[];
   labelAt: Vec3;
   label: string;
+  /** true なら文字を labelAt の右上へ離して置き、labelAt から引き出し線でつなぐ（座標のように、点に文字が重なると場所が分からないもの）。 */
+  leader?: boolean;
 }
 
 /** 確定時に AI へ返す計測の結果（src/tools/cad_viewer.py の _valid_measurements が受ける形）。 */

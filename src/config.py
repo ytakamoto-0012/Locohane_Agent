@@ -1722,8 +1722,8 @@ class Config:
     # 既定値付き（テスト等で Config を直接組み立てる箇所に影響させないため）。
     cad_viewer_enabled: bool = True
     cad_viewer_max_triangles: int = 1_000_000
-    cad_viewer_linear_deflection_ratio: float = 0.001
-    cad_viewer_angular_deflection_deg: float = 1.0
+    cad_viewer_linear_deflection_ratio: float = 0.005
+    cad_viewer_angular_deflection_deg: float = 20.0
     cad_viewer_analysis_angular_deflection_deg: float = 1.0
     cad_viewer_min_mesh_size: float = 1.0
     cad_viewer_stl_region_angle_deg: float = 1.0
@@ -4942,11 +4942,11 @@ def load_config(
         cad_viewer_enabled=_as_bool(os.getenv("CAD_VIEWER_ENABLED", cad_viewer.get("enabled", True))),
         cad_viewer_max_triangles=int(os.getenv("CAD_VIEWER_MAX_TRIANGLES", cad_viewer.get("max_triangles", 1_000_000))),
         cad_viewer_linear_deflection_ratio=_positive_float(
-            os.getenv("CAD_VIEWER_LINEAR_DEFLECTION_RATIO", cad_viewer.get("linear_deflection_ratio", 0.001)),
+            os.getenv("CAD_VIEWER_LINEAR_DEFLECTION_RATIO", cad_viewer.get("linear_deflection_ratio", 0.005)),
             "[cad_viewer].linear_deflection_ratio",
         ),
         cad_viewer_angular_deflection_deg=_positive_float(
-            os.getenv("CAD_VIEWER_ANGULAR_DEFLECTION_DEG", cad_viewer.get("angular_deflection_deg", 1)),
+            os.getenv("CAD_VIEWER_ANGULAR_DEFLECTION_DEG", cad_viewer.get("angular_deflection_deg", 20)),
             "[cad_viewer].angular_deflection_deg",
         ),
         cad_viewer_analysis_angular_deflection_deg=_positive_float(

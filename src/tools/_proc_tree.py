@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import subprocess
 import sys
+from typing import Callable
 
 logger = logging.getLogger(__name__)
 
@@ -43,8 +44,17 @@ def kill_process_tree(pid: int | None) -> None:
         pass
 
 
-def run_with_timeout(cmd: list[str], *, cwd: str, env: dict[str, str] | None, timeout: float) -> subprocess.CompletedProcess:
+def run_with_timeout(
+    cmd: list[str],
+    *,
+    cwd: str,
+    env: dict[str, str] | None,
+    timeout: float,
+    on_start: "Callable[[subprocess.Popen], None] | None" = None,
+) -> subprocess.CompletedProcess:
     """subprocess.run(capture_output=True, text=True, encoding="utf-8") 相当を、孫プロセスごと止める形で行う。
+
+    on_start を渡すと、起動したプロセスを渡して呼ぶ（別スレッドで動かす呼び出し側が、取り消されたときに止められるように）。
 
     Raises:
         subprocess.TimeoutExpired: timeout 秒以内に終わらなかった場合（プロセスツリーは停止済み）。
@@ -60,6 +70,8 @@ def run_with_timeout(cmd: list[str], *, cwd: str, env: dict[str, str] | None, ti
         errors="replace",
         env=env,
     )
+    if on_start is not None:
+        on_start(proc)
     try:
         stdout, stderr = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:

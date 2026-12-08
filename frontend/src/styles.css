@@ -1731,6 +1731,19 @@
   pointer-events: none;
 }
 
+/* 座標の計測の引き出し線（CadScene.ts の measureSvg）。 */
+.cad-viewer-measure-leaders {
+  position: absolute;
+  left: 0;
+  top: 0;
+  overflow: visible;
+}
+
+.cad-viewer-measure-leader {
+  stroke-width: 1.5;
+  stroke: #8e4ec6;
+}
+
 .cad-viewer-measure-label {
   position: absolute;
   left: 0;

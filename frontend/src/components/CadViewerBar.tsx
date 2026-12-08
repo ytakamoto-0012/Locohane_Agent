@@ -895,9 +895,19 @@ function CadViewerPanel({
   const [compareEdges, setCompareEdges] = useState(true);
   // 画面分割で ② ③ ④ の画面に ① のエッジを重ねるか。オンにするときは ② ③ ④ のエッジを非表示にする。
   const [compareBaseEdges, setCompareBaseEdges] = useState(false);
+  // ① のエッジをオンにする前の ② ③ ④ のエッジの表示（オフに戻したらこれに戻す。null = オンにしてから自分で変えた）。
+  const edgesBeforeBase = useRef<boolean | null>(null);
   const changeCompareBaseEdges = useCallback((on: boolean) => {
     setCompareBaseEdges(on);
-    if (on) setCompareEdges(false);
+    if (on) {
+      setCompareEdges((prev) => {
+        edgesBeforeBase.current = prev;
+        return false;
+      });
+    } else if (edgesBeforeBase.current !== null) {
+      setCompareEdges(edgesBeforeBase.current);
+      edgesBeforeBase.current = null;
+    }
   }, []);
   const [compareColors, setCompareColors] = useState<string[]>(() => COMPARE_COLORS.slice(1));
   const [modelVisible, setModelVisible] = useState(true);
@@ -1211,7 +1221,9 @@ function CadViewerPanel({
     setPanelShownKey('');
     setPanelRange(null);
     setPanelState({ kind: 'idle' });
-    setPanelRegion(null);
+    // 「選択した面のみ」の間は覚えた面を残す（ON にしたときに選択は解除しているので、消すと切り替えた先で面が無くなる）。
+    if (!panelSelectedOnly) setPanelRegion(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 種類を切り替えたときだけ
   }, [panelMode]);
   // 「選択した面のみ」を外したら、覚えた面も忘れる。
   useEffect(() => {
@@ -1806,7 +1818,8 @@ function CadViewerPanel({
         : [];
     sceneRef.current?.setMeasureOverlay(
       // 座標の計測は今の座標系の値を出す（座標系を切り替えたら描き直す）。
-      [...measurements.map((m) => ({ ...m.draw, label: measureLabel(m, localAxis) })), ...line],
+      // 座標は点そのものに文字が重なって場所が分からなくなるので、点から引き出し線を出して横に置く。
+      [...measurements.map((m) => ({ ...m.draw, label: measureLabel(m, localAxis), leader: m.tool === 'point' })), ...line],
       [...pending.map((p) => p.point), ...(showLine && linePoints.length === 1 ? linePoints : [])]
     );
   }, [measurements, pending, status, panel, linePoints, t, localAxis]);
@@ -4278,7 +4291,10 @@ function CadViewerPanel({
                     opacity: compareOpacity,
                     onOpacity: setCompareOpacity,
                     edges: compareEdges,
-                    onEdges: setCompareEdges,
+                    onEdges: (on: boolean) => {
+                      edgesBeforeBase.current = null;
+                      setCompareEdges(on);
+                    },
                     baseEdges: compareBaseEdges,
                     onBaseEdges: split !== 'single' ? changeCompareBaseEdges : undefined,
                     // 入れ替えは backend で作り直すので、位置合わせを受け付けるビューア（① からの偏差がある）だけ。

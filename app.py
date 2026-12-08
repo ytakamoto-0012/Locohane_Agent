@@ -3289,6 +3289,11 @@ async def on_chat_end() -> None:
     if thread_id is not None:
         forget_session(thread_id)
         forget_session_tool_semaphores(thread_id)
+        # 裏のグラフ構築（_start_background_graph_build）がまだ終わっていなければ、終わった時点でクライアントの
+        # 登録（build_model が入れ直す _active_async_clients のエントリ）をもう一度片付ける。
+        task = cl.user_session.get(_GRAPH_BUILD_TASK_KEY)
+        if task is not None and not task.done():
+            task.add_done_callback(lambda _t, tid=thread_id: forget_session(tid))
 
 
 async def _send_work_dir_settings(initial: str) -> None:

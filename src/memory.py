@@ -856,7 +856,8 @@ def _rebuild_scope_index(memory_root: Path, owner: str | None) -> None:
 # 索引を作り直すとき（保存・更新・削除・種類の変更・コピー）と印の付け外しで書き直す。ファイルを手で書き換えて
 # 印を付けた場合は、次にそのフォルダの索引を作り直すまで（または rebuild_all_indexes で）載らない。
 _PINS_FILENAME = "SYSTEM_PROMPT_PINS.json"
-_PINS_LOCK = threading.Lock()
+# 一覧の読み込みから書き戻しまでを 1 つにまとめるため再入可能にする（set_in_system_prompt が中で _write_pins を呼ぶ）。
+_PINS_LOCK = threading.RLock()
 
 
 def _pin_entry(root: Path, path: Path) -> str | None:
@@ -1354,12 +1355,14 @@ def set_in_system_prompt(memory_root: Path, mems: list[Memory], value: bool) -> 
     # 印の一覧（SYSTEM_PROMPT_PINS.json）も合わせる（チャットを開くときはこの一覧だけを見る）。
     for owner, paths in changed.items():
         root = scope_root(memory_root, owner)
-        current = _scope_pins(memory_root, owner)
-        if value:
-            _write_pins(root, [*current, *paths])
-        else:
-            removed = set(paths)
-            _write_pins(root, [p for p in current if p not in removed])
+        # 読んでから書き戻すまでの間に別の付け外しが入ると、その変更を上書きして消してしまうのでロックの中で行う。
+        with _PINS_LOCK:
+            current = _scope_pins(memory_root, owner)
+            if value:
+                _write_pins(root, [*current, *paths])
+            else:
+                removed = set(paths)
+                _write_pins(root, [p for p in current if p not in removed])
     logger.info("set_in_system_prompt: value=%s changed=%d failed=%d", value, len(done), len(failed))
     return BulkResult(tuple(done), tuple(failed))
 

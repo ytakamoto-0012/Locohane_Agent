@@ -253,6 +253,8 @@ interface PmiLabelView extends PmiLabel {
 // PMI のラベルの引き出し線の長さ（ピクセル）。ほかのラベルに重なるときは PMI_LEADER_STEP_PIXELS ずつ
 // 伸ばし、それでも重なれば横へずらす（PMI_LAYOUT_TRIES 通りまで試す）。
 const PMI_LEADER_PIXELS = 36;
+// 座標の計測の文字を点から離す距離（画面のピクセル。右へも上へもこの分）。
+const MEASURE_LEADER_PIXELS = 28;
 const PMI_LEADER_STEP_PIXELS = 18;
 const PMI_LAYOUT_TRIES = 24;
 const PMI_LABEL_GAP = 3;
@@ -443,13 +445,15 @@ export class CadScene {
   private measureHoverMarker: THREE.Points | null = null;
   // 計測の値の文字（HTML。画面上で同じ大きさ・くっきり出すため、描くたびに位置を合わせる）。
   private readonly labelLayer: HTMLDivElement;
-  private measureLabels: { el: HTMLDivElement; at: THREE.Vector3; text: string; color?: string }[] = [];
+  private measureLabels: { el: HTMLDivElement; at: THREE.Vector3; text: string; color?: string; leader?: SVGLineElement }[] = [];
+  // 計測の文字の引き出し線（座標など、点から離して文字を置くもの）。
+  private readonly measureSvg: SVGSVGElement;
   // 位置合わせのデータムを拾うモード（null なら拾わない）。クリックは選択でなく onDatumPick になる。
   private datumPicking: 'point' | 'hole' | null = null;
   // データムの印（点・ピンの円）。文字は measureLabels と同じ層に datumLabels として出す。
   private datumLines: LineSegments2 | null = null;
   private datumPoints: THREE.Points | null = null;
-  private datumLabels: { el: HTMLDivElement; at: THREE.Vector3; text: string; color?: string }[] = [];
+  private datumLabels: { el: HTMLDivElement; at: THREE.Vector3; text: string; color?: string; leader?: SVGLineElement }[] = [];
   // ピン・クランプの形。[0〜3] はモデルのレイヤーごと（画面分割でその画面のモデルの結果の色）、[4] は 1 画面のとき
   // （どれかの比較モデルで拘束できなければ赤）。
   private fixtureGroups: THREE.Group[] = [];
@@ -541,6 +545,9 @@ export class CadScene {
     container.appendChild(this.pmiLayer);
     this.labelLayer = document.createElement('div');
     this.labelLayer.className = 'cad-viewer-measure-labels';
+    this.measureSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    this.measureSvg.setAttribute('class', 'cad-viewer-measure-leaders');
+    this.labelLayer.appendChild(this.measureSvg);
     container.appendChild(this.labelLayer);
     this.valueLayer = document.createElement('div');
     this.valueLayer.className = 'cad-viewer-value-labels';
@@ -2339,14 +2346,23 @@ export class CadScene {
       this.measurePoints.geometry = g;
       this.measurePoints.visible = pts.length > 0;
     }
-    for (const l of this.measureLabels) l.el.remove();
+    for (const l of this.measureLabels) {
+      l.el.remove();
+      l.leader?.remove();
+    }
     this.measureLabels = draws.map((d, i) => {
       const el = document.createElement('div');
       el.className = 'cad-viewer-measure-label';
       const text = `${i + 1}: ${d.label}`;
       el.textContent = text;
       this.labelLayer.appendChild(el);
-      return { el, at: new THREE.Vector3(...d.labelAt), text };
+      let leader: SVGLineElement | undefined;
+      if (d.leader) {
+        leader = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+        leader.setAttribute('class', 'cad-viewer-measure-leader');
+        this.measureSvg.appendChild(leader);
+      }
+      return { el, at: new THREE.Vector3(...d.labelAt), text, leader };
     });
     this.requestRender();
   }
@@ -2372,10 +2388,26 @@ export class CadScene {
     this.labelLayer.style.display = pane ? '' : 'none';
     if (!pane || (!this.measureLabels.length && !this.datumLabels.length)) return;
     const { x: ox, y: oy, w, h } = pane;
+    this.measureSvg.setAttribute('width', String(this.container.clientWidth));
+    this.measureSvg.setAttribute('height', String(this.container.clientHeight));
     const v = new THREE.Vector3();
     for (const l of [...this.measureLabels, ...this.datumLabels]) {
       v.copy(l.at).project(this.camera);
-      l.el.style.transform = `translate(${ox + ((v.x + 1) / 2) * w}px, ${oy + ((1 - v.y) / 2) * h}px) translate(-50%, -50%)`;
+      const x = ox + ((v.x + 1) / 2) * w;
+      const y = oy + ((1 - v.y) / 2) * h;
+      const leader = l.leader;
+      if (leader) {
+        // 点の右上へ離して文字の左下の角を置き、点からそこまで引き出し線を引く。
+        const ex = x + MEASURE_LEADER_PIXELS;
+        const ey = y - MEASURE_LEADER_PIXELS;
+        leader.setAttribute('x1', String(x));
+        leader.setAttribute('y1', String(y));
+        leader.setAttribute('x2', String(ex));
+        leader.setAttribute('y2', String(ey));
+        l.el.style.transform = `translate(${ex}px, ${ey}px) translate(0, -100%)`;
+      } else {
+        l.el.style.transform = `translate(${x}px, ${y}px) translate(-50%, -50%)`;
+      }
     }
   }
 
@@ -3151,9 +3183,22 @@ export class CadScene {
     const v = new THREE.Vector3();
     for (const l of [...this.measureLabels, ...this.datumLabels]) {
       v.copy(l.at).project(this.camera);
-      const x = (ox + ((v.x + 1) / 2) * w) * k;
-      const y = (oy + ((1 - v.y) / 2) * h) * k;
+      let x = (ox + ((v.x + 1) / 2) * w) * k;
+      let y = (oy + ((1 - v.y) / 2) * h) * k;
       const tw = ctx.measureText(l.text).width + size * 0.8;
+      if (l.leader) {
+        // 画面と同じく、点の右上へ引き出し線を引いて、その先に文字の左下の角を置く。
+        const ex = x + MEASURE_LEADER_PIXELS * k;
+        const ey = y - MEASURE_LEADER_PIXELS * k;
+        ctx.strokeStyle = l.color ?? MEASURE_COLOR;
+        ctx.lineWidth = Math.max(1, k);
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(ex, ey);
+        ctx.stroke();
+        x = ex + tw / 2;
+        y = ey - size * 0.75;
+      }
       ctx.fillStyle = 'rgba(255, 255, 255, 0.88)';
       ctx.fillRect(x - tw / 2, y - size * 0.75, tw, size * 1.5);
       ctx.fillStyle = l.color ?? MEASURE_COLOR;

@@ -49,7 +49,7 @@ from ._ask_echo import ASK_TIMEOUT_MESSAGE, _echo_ask_answer
 from ._ask_relay_helper import _ask_with_cross_session_relay
 from ._path_memory_helpers import _register_path_memory
 from ._safe_path import _resolve_file_tools_path
-from ._proc_tree import run_with_timeout
+from ._proc_tree import kill_process_tree, run_with_timeout
 from ._python_fs_guard import _exec_guard_roots, _python_fs_guard_preamble, _register_exec_output_files
 from ._state import _resolve_ask_timeout
 from ._subprocess_env import _subprocess_env
@@ -127,8 +127,8 @@ def _setting(name: str, default: Any) -> Any:
 
 def _options(compare_with: str = "") -> dict[str, Any]:
     out: dict[str, Any] = {
-        "linear_deflection_ratio": _setting("cad_viewer_linear_deflection_ratio", 0.001),
-        "angular_deflection_deg": _setting("cad_viewer_angular_deflection_deg", 1.0),
+        "linear_deflection_ratio": _setting("cad_viewer_linear_deflection_ratio", 0.005),
+        "angular_deflection_deg": _setting("cad_viewer_angular_deflection_deg", 20.0),
         "analysis_angular_deflection_deg": _setting("cad_viewer_analysis_angular_deflection_deg", 1.0),
         "min_mesh_size": _setting("cad_viewer_min_mesh_size", 1.0),
         "max_triangles": _setting("cad_viewer_max_triangles", 1_000_000),
@@ -318,6 +318,12 @@ async def _load_models(
     base = asyncio.ensure_future(limited(_viewer_data_from_code(code, previous) if code.strip() else _viewer_data_from_file(file_path, previous)))
     if not models:
         return await base
+    if code.strip():
+        # ① がコードのときは、コードを実行し終えてから比較モデルを読む。コードが作ったファイルは実行前後の作業ディレクトリの
+        # 差で見つけるので、同時に読むと比較モデルのビューア用データ（cad_view_*.json）までコードの生成物に数えてしまう。
+        made_first = await base
+        if isinstance(made_first, str):
+            return made_first
     loads = [asyncio.ensure_future(limited(_viewer_data_from_file(model))) for model in models]
     surface_source = _base_surface_source(file_path) if not code.strip() else None
     surface = asyncio.ensure_future(limited(_base_surface_file(surface_source))) if surface_source is not None else None
@@ -2138,8 +2144,21 @@ async def _run(cmd: list[str], workdir: Path, stdout_sink: list[str] | None = No
     env = _subprocess_env()
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     logger.info("show_cad_viewer: running %s", cmd[1])
+    started: list[subprocess.Popen] = []
     try:
-        proc = await asyncio.to_thread(run_with_timeout, cmd, cwd=str(workdir), env=env, timeout=_state._SCRIPT_TIMEOUT)
+        proc = await asyncio.to_thread(
+            run_with_timeout, cmd, cwd=str(workdir), env=env, timeout=_state._SCRIPT_TIMEOUT, on_start=started.append
+        )
+    except asyncio.CancelledError:
+        # 取り消された（同時に読んでいた ① が読めなかった等）ときは、スレッドを待たずにプロセスごと止める
+        # （止めないと結果を使わない重い変換が裏で動き続け、[cad_viewer] parallel_loads を超えて CPU・メモリーを使う）。
+        for p in started:
+            kill_process_tree(p.pid)
+            try:
+                p.kill()
+            except OSError:
+                pass
+        raise
     except subprocess.TimeoutExpired:
         return (
             f"Error: making the 3D model timed out after {_state._SCRIPT_TIMEOUT} seconds "

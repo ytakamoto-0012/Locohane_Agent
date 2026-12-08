@@ -537,3 +537,41 @@ async def test_slot_probes_run_concurrently(monkeypatch: pytest.MonkeyPatch) -> 
         assert max_in_flight == len(endpoints)
     finally:
         llm.forget_session(session_id)
+
+
+@pytest.mark.asyncio
+async def test_free_head_is_chosen_without_waiting_for_slow_probes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """並び順の先頭に空きがあれば、後ろの候補の確認（停止中でタイムアウトまでかかる）を待たずに選び、
+    残りの確認は取り消すこと。
+    """
+    import asyncio
+    import time
+
+    cancelled: list[str] = []
+
+    async def _fake(base_url: str, timeout_seconds: float) -> SlotCounts | None:
+        if base_url == endpoints[0].base_url:
+            return SlotCounts(free=1, total=1)
+        try:
+            await asyncio.sleep(5.0)
+        except asyncio.CancelledError:
+            cancelled.append(base_url)
+            raise
+        return None
+
+    monkeypatch.setattr(llm.routing, "_probe_llama_cpp_slots_available", _fake)
+
+    endpoints = _llama_cpp_endpoints(3)
+    session_id = _unique_session_id("free-head-fast")
+    try:
+        llm.set_current_session(session_id)
+        start = time.monotonic()
+        picked = await llm._select_endpoint(
+            "main", endpoints, "priority_failover", probe_timeout_seconds=5.0, busy_poll_interval_seconds=5.0
+        )
+        assert picked.base_url == endpoints[0].base_url
+        assert time.monotonic() - start < 2.0
+        await asyncio.sleep(0)
+        assert sorted(cancelled) == sorted(e.base_url for e in endpoints[1:])
+    finally:
+        llm.forget_session(session_id)

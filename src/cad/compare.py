@@ -144,6 +144,10 @@ def _volume_diff(old: cq.Shape, new: cq.Shape, v_old: float, v_new: float) -> di
     return res
 
 
+# 増えた・減った部分の三角形の角度の許容差の下限（度）。
+_DIFF_MIN_ANGLE_DEG = 20.0
+
+
 def _diff_meshes(vol: dict[str, Any], max_triangles: int, diag: float, options: Any) -> dict[str, Any]:
     out: dict[str, Any] = {}
     budget = max_triangles // 2 if max_triangles > 0 else 0
@@ -152,7 +156,11 @@ def _diff_meshes(vol: dict[str, Any], max_triangles: int, diag: float, options: 
         if shape is None:
             continue
         try:
-            verts, tris = shape.tessellate(diag * max(options.linear_deflection_ratio, 1e-4) * 2, math.radians(options.angular_deflection_deg))
+            # 増えた・減った部分は目印なので粗くてよい。表示の角度の許容差（既定 1°）は min_mesh_size と組で使う前提で、
+            # ここ（min_mesh_size の効かない tessellate）でそのまま使うと小さい穴・フィレットまで細かく分けて三角形が
+            # 予算を超え、差分が表示されなくなるため、以前の既定の 20° より細かくはしない。
+            ang = max(float(options.angular_deflection_deg), _DIFF_MIN_ANGLE_DEG)
+            verts, tris = shape.tessellate(diag * max(options.linear_deflection_ratio, 1e-4) * 2, math.radians(ang))
         except Exception:  # noqa: BLE001
             continue
         if not tris or (budget and len(tris) > budget):

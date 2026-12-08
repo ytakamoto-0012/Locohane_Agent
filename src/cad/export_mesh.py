@@ -71,8 +71,8 @@ class Part:
 
 @dataclass
 class Options:
-    linear_deflection_ratio: float = 0.001
-    angular_deflection_deg: float = 1.0
+    linear_deflection_ratio: float = 0.005
+    angular_deflection_deg: float = 20.0
     # 三角形の辺の最小の長さ（モデルの単位）。角度の許容差は面の大きさによらず効くので、細かくすると小さいフィレット・穴まで
     # 1 周 360°÷角度 に分けて三角形が爆発的に増える。これより短い辺は作らない。0 以下なら OCCT 任せ（linear の 1/10 程度）。
     min_mesh_size: float = 1.0
@@ -524,6 +524,8 @@ def _edge_info(edge_id: int, e: TopoDS_Shape) -> dict[str, Any]:
 
 # min_mesh_size で粗く分ける小さい円筒・球・トーラス・円錐の面の、角度の許容差の上限（度。以前の表示の既定と同じ）。
 SMALL_FACE_MAX_ANGLE_DEG = 20.0
+# min_mesh_size の上限（モデルの対角に対する比）。対角 5 mm の部品なら 0.05。
+MIN_MESH_DIAG_RATIO = 0.01
 
 
 def _mesh_params(lin: float, ang: float, min_size: float):
@@ -540,7 +542,7 @@ def _mesh_params(lin: float, ang: float, min_size: float):
 
 
 def _face_radius(face: TopoDS_Shape) -> float | None:
-    """円筒・球・トーラス（細い方）・円錐（基準の半径）の面の半径。ほかの面は None。"""
+    """円筒・球・トーラス（細い方）・円錐（面の範囲で一番大きい半径）の面の半径。ほかの面は None。"""
     try:
         adaptor = BRepAdaptor_Surface(TopoDS.Face_s(face))
         stype = adaptor.GetType()
@@ -551,7 +553,12 @@ def _face_radius(face: TopoDS_Shape) -> float | None:
         if stype == GeomAbs_SurfaceType.GeomAbs_Torus:
             return adaptor.Torus().MinorRadius()
         if stype == GeomAbs_SurfaceType.GeomAbs_Cone:
-            return adaptor.Cone().RefRadius()
+            # 基準の位置の半径ではなく、面の範囲で一番大きい半径（頂点の近くを基準にした大きく広がる円錐を
+            # 小さい面とみなして粗く分けないように）。半径は v に沿って RefRadius + v·sin(半頂角) で変わる。
+            cone = adaptor.Cone()
+            k = math.sin(cone.SemiAngle())
+            r0 = cone.RefRadius()
+            return max(abs(r0 + adaptor.FirstVParameter() * k), abs(r0 + adaptor.LastVParameter() * k))
     except Exception:  # noqa: BLE001 - 半径が求まらない面は細かい角度のまま
         return None
     return None
@@ -727,11 +734,15 @@ def shapes_to_viewer_data(parts: list[Part], *, source: dict[str, Any], units: s
     fine = options.analysis_angular_deflection_deg
     ang = math.radians(fine) if options.surface_analysis and 0 < fine < options.angular_deflection_deg else base_ang
 
+    # 三角形の辺の最小の長さはモデルの単位の絶対値なので、小さい部品（対角が数 mm）では穴・曲面がほとんど分かれなくなる。
+    # モデルの大きさの MIN_MESH_DIAG_RATIO 倍を上限にする。
+    min_size = min(options.min_mesh_size, diag * MIN_MESH_DIAG_RATIO) if options.min_mesh_size > 0 else options.min_mesh_size
+
     # 三角形が上限を超えたら、まずゼブラ用の細かさをやめ、それでも超えれば粗くして作り直す（3 回まで）。
     # 頂点の取り出し（_triangulate_face）は 1 頂点ずつの Python 呼び出しで遅いので、数が収まってから取り出す。
     attempt = 0
     while True:
-        mesh_shape(root, lin, ang, options.min_mesh_size)
+        mesh_shape(root, lin, ang, min_size)
         total = _count_triangles(face_map, n_faces)
         if options.max_triangles <= 0 or total <= options.max_triangles:
             break

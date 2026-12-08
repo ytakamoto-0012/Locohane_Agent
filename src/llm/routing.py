@@ -593,65 +593,24 @@ async def _select_endpoint_with_slots_probe(
         # 空き確認（GET /slots）は候補ごとに順に待つと、接続先が別PCで複数あるとその往復の合計だけ待たされる
         # （チャットを開く・切り替えるたびのグラフ構築で効く）ため、確認が要る候補を先にまとめて同時に問い合わせ、
         # 選び方（並び順の先頭から、確認できなければその候補・空きがあればその候補）は従来どおり順に判定する。
+        # 結果は並び順の先頭から 1 つずつ待ち、選べた時点で残りの問い合わせは取り消す（後ろの候補が停止中で
+        # タイムアウトまでかかっても、先頭が空いていればそれを待たずに選ぶ）。
         # 確認の要らない候補（llama_cpp 以外）より後ろは選ばれることが無いため問い合わせない。
-        probe_targets: list[int] = []
+        probe_tasks: dict[int, asyncio.Task] = {}
         for index in order:
             if endpoints[index].provider != "llama_cpp":
                 break
-            probe_targets.append(index)
-        probe_results = await asyncio.gather(
-            *(_probe_llama_cpp_slots_available(endpoints[index].base_url, probe_timeout_seconds) for index in probe_targets)
-        )
-        probed = dict(zip(probe_targets, probe_results))
-        for index in order:
-            endpoint = endpoints[index]
-            if endpoint.provider != "llama_cpp":
-                logger.info(
-                    "Endpoint selection [%s]: role=%s order=%s -> index=%d (reason: chosen without a free-slot check because provider=%s)",
-                    strategy,
-                    role,
-                    order,
-                    index,
-                    endpoint.provider,
-                )
-                return index
-            counts = probed[index]
-            if counts is None:
-                logger.info(
-                    "Endpoint selection [%s]: role=%s order=%s -> index=%d base_url=%s (reason: chosen as a fail-safe because GET /slots could not be checked)",
-                    strategy,
-                    role,
-                    order,
-                    index,
-                    endpoint.base_url,
-                )
-                return index
-            # 予約数は probe の await 後に読む（同時に選択中の他の build_model() が
-            # その間に入れた予約を反映するため）。
-            reserved = _active_reservations(_server_key(endpoint.base_url) or "")
-            if counts.free - reserved > 0:
-                logger.info(
-                    "Endpoint selection [%s]: role=%s order=%s -> index=%d base_url=%s (reason: GET /slots free=%d/%d, unsent reservations in this process=%d)",
-                    strategy,
-                    role,
-                    order,
-                    index,
-                    endpoint.base_url,
-                    counts.free,
-                    counts.total,
-                    reserved,
-                )
-                return index
-            logger.info(
-                "Endpoint selection [%s]: role=%s index=%d base_url=%s skipped because it has no free slot (free=%d/%d, unsent reservations in this process=%d)",
-                strategy,
-                role,
-                index,
-                endpoint.base_url,
-                counts.free,
-                counts.total,
-                reserved,
+            probe_tasks[index] = asyncio.ensure_future(
+                _probe_llama_cpp_slots_available(endpoints[index].base_url, probe_timeout_seconds)
             )
+        try:
+            chosen = await _choose_from_probes(role, endpoints, strategy, order, probe_tasks)
+        finally:
+            for task in probe_tasks.values():
+                if not task.done():
+                    task.cancel()
+        if chosen is not None:
+            return chosen
         attempt += 1
         if not wait_when_busy:
             index = order[0]
@@ -673,6 +632,70 @@ async def _select_endpoint_with_slots_probe(
         )
         notify_llm_wait(True)
         await asyncio.sleep(busy_poll_interval_seconds)
+
+
+async def _choose_from_probes(
+    role: str,
+    endpoints: tuple[LLMEndpoint, ...],
+    strategy: str,
+    order: list[int],
+    probe_tasks: dict[int, "asyncio.Task"],
+) -> int | None:
+    """並び順 order の先頭から、空き確認（probe_tasks）の結果を 1 つずつ待って接続先を選ぶ。
+
+    確認の要らない接続先（llama_cpp 以外）・確認できなかった接続先・空きのある接続先に着いたらその index を返す。
+    どれも空いていなければ None（呼び出し側が待機・フェイルセーフを決める）。
+    """
+    for index in order:
+        endpoint = endpoints[index]
+        if endpoint.provider != "llama_cpp":
+            logger.info(
+                "Endpoint selection [%s]: role=%s order=%s -> index=%d (reason: chosen without a free-slot check because provider=%s)",
+                strategy,
+                role,
+                order,
+                index,
+                endpoint.provider,
+            )
+            return index
+        counts = await probe_tasks[index]
+        if counts is None:
+            logger.info(
+                "Endpoint selection [%s]: role=%s order=%s -> index=%d base_url=%s (reason: chosen as a fail-safe because GET /slots could not be checked)",
+                strategy,
+                role,
+                order,
+                index,
+                endpoint.base_url,
+            )
+            return index
+        # 予約数は probe の await 後に読む（同時に選択中の他の build_model() が
+        # その間に入れた予約を反映するため）。
+        reserved = _active_reservations(_server_key(endpoint.base_url) or "")
+        if counts.free - reserved > 0:
+            logger.info(
+                "Endpoint selection [%s]: role=%s order=%s -> index=%d base_url=%s (reason: GET /slots free=%d/%d, unsent reservations in this process=%d)",
+                strategy,
+                role,
+                order,
+                index,
+                endpoint.base_url,
+                counts.free,
+                counts.total,
+                reserved,
+            )
+            return index
+        logger.info(
+            "Endpoint selection [%s]: role=%s index=%d base_url=%s skipped because it has no free slot (free=%d/%d, unsent reservations in this process=%d)",
+            strategy,
+            role,
+            index,
+            endpoint.base_url,
+            counts.free,
+            counts.total,
+            reserved,
+        )
+    return None
 
 
 async def _select_endpoint(

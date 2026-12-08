@@ -1520,7 +1520,8 @@ DESCRIPTIONS: dict[str, str] = {
     'cad_viewer.min_mesh_size': (
         'Minimum edge length of the triangles (model units, mm) when splitting a CAD file (STEP, IGES, ...) into triangles. No edge shorter than this is made.\n'
         'It keeps a fine angular tolerance from multiplying the triangles of small holes and fillets, while large curved surfaces are still split at that angle.\n'
-        'Larger makes fewer triangles and is faster; holes and fillets about this size become angular. 0 or less does not use it (left to OCCT).'
+        'Larger makes fewer triangles and is faster; holes and fillets about this size become angular. 0 or less does not use it (left to OCCT).\n'
+        'So that the holes of a small part are not flattened, at most 1% of the model diagonal is actually used (0.05 for a part with a 5 mm diagonal).'
     ),
     'cad_viewer.stl_region_angle_deg': (
         'Upper limit of the angle (degrees) between normals when grouping the triangles of an STL file into one "face" (planar region).\n'
