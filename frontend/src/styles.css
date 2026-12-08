@@ -894,6 +894,12 @@
   color: #0b7285;
 }
 
+/* 位置合わせで拘束できなかったデータム（CadScene.ts の FIXTURE_FAILED_COLOR）。 */
+.cad-viewer-measure-label.cad-viewer-datum-label.failed {
+  color: #e03131;
+  font-weight: 600;
+}
+
 /* 穴の法線の角度差の欄・座標系の切り替え（チップの中に入力欄を置く）。 */
 .cad-viewer-num,
 .cad-viewer-hole-angle,

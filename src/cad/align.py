@@ -72,11 +72,24 @@ DATUM_D_WEIGHT = 0.3
 # 点のデータムの当て面の半径の既定（基準の対角線に対する割合。pad_radius が 0 以下のとき）。
 PAD_RADIUS_RATIO = 1 / 50
 PAD_POINTS = 4000
-# 基準モデルに基準穴に当たる穴が見つからないとき（穴の中心の近く＝穴の半径の 2.5 倍以内に壁・開口が無い）。
+# 比較モデルに基準穴に当たる穴が見つからないとき（ピンを立てる位置から探す範囲の中に、同じ大きさ・形の穴が無い）。
+# その穴は使わずに残りのデータムで合わせる（GOM Inspect と同じく、優先順にできる限り合わせる）。どのデータムも使えないときだけ
+# このエラーにする。
 _NO_HOLE = (
-    "no hole was found on the reference model near datum hole {name} (the compared model must already overlap the base "
-    "model within about the hole radius: run best fit first, or check that the same hole exists on both models)"
+    "datum hole {name}: no hole of the same size and shape was found on the compared model within {search:.3g} of where "
+    "the hole should be (run best fit first so that the models overlap within that distance, or check that the hole "
+    "exists on the compared model)"
 )
+# 優先のとき、段ごとに使う向きの下限（その段の行だけで見た一番強い向きに対する、先の段で決めた向きを除いた後の強さの比）。
+# 先の段で決まった向きにほとんど重なる行（穴 2 本と A で決まった後の B、長穴の長い向きにピンが当たった行等）の残りかすを
+# 「決める向き」と取り違えると、ほぼ 0 の固有値で割って大きく回り、穴が探す範囲から外れていた。
+PRIORITY_MIN_SHARE = 1e-2
+# データムで合わせるときの 1 回の繰り返しで動かす量の上限（回転 rad と、基準の対角線に対する移動の割合）。線形化した一歩が
+# 大きく外れて穴が探す範囲から出ないように。
+DATUM_MAX_STEP_ROT = 0.05
+DATUM_MAX_STEP_MOVE = 0.02
+# ベストフィット（ICP）の減衰（一番強い向きの強さに対する割合）。
+ICP_DAMPING = 1e-4
 # 基準穴は 2 本まで（H1・H2）。
 MAX_HOLES = len(HOLE_DATUMS)
 METHODS = ("none", "bestfit", "faces", "datum")
@@ -576,11 +589,16 @@ def describe_transform(T: np.ndarray) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def _solve_prioritized(rows: list[tuple[np.ndarray, np.ndarray, int]], scale: float) -> np.ndarray:
+def _solve_prioritized(
+    rows: list[tuple[np.ndarray, np.ndarray, int]], scale: float, min_share: float = 0.0, damping: float = 0.0
+) -> np.ndarray:
     """優先度付きの最小二乗。rows は段ごとの (ヤコビアン (n,6), 残差 (n,), 決める自由度の上限)。
 
     先の段で決めた向き（6 次元の変化の向き）は後の段で動かさない。戻り値は [ω (rad), t]（6,）。
     ヤコビアンの回転の列は scale（モデルの大きさ）で割って単位をそろえてある（未知数は ω·scale）。
+    min_share > 0 なら、段の行だけで見た一番強い向きの強さ（JᵀJ の最大固有値）の min_share 倍に満たない向きは決めない
+    （先の段で決まった向きに重なる行の残りかすで動かさない）。damping > 0 なら、各段の一番強い向きの強さの damping 倍を
+    固有値に足す（Levenberg-Marquardt。決まりにくい向きはゆっくりしか動かさない）。
     """
     Q = np.eye(6)
     x = np.zeros(6)
@@ -595,15 +613,25 @@ def _solve_prioritized(rows: list[tuple[np.ndarray, np.ndarray, int]], scale: fl
         lam, V = lam[order], V[:, order]
         if lam[0] <= 0:
             continue
-        k = int(min(cap, Q.shape[1], np.sum(lam > lam[0] * 1e-6)))
+        floor = lam[0] * 1e-6
+        if min_share > 0:
+            floor = max(floor, float(np.linalg.eigvalsh(J.T @ J)[-1]) * min_share)
+        k = int(min(cap, Q.shape[1], np.sum(lam > floor)))
         if k <= 0:
             continue
         Vk = V[:, :k]
-        y = Vk @ ((Vk.T @ (M.T @ res)) / lam[:k])
+        y = Vk @ ((Vk.T @ (M.T @ res)) / (lam[:k] + damping * lam[0]))
         x = x + Q @ y
         Q = Q @ V[:, k:]
     omega = x[:3] / scale
     return np.concatenate([omega, x[3:]])
+
+
+def _clamp_step(step: np.ndarray, diag: float) -> np.ndarray:
+    """1 回の繰り返しで動かす量（回転 DATUM_MAX_STEP_ROT rad・移動 diag·DATUM_MAX_STEP_MOVE）を超えないよう縮めた step。"""
+    rot, move = float(np.linalg.norm(step[:3])), float(np.linalg.norm(step[3:]))
+    f = min(1.0, DATUM_MAX_STEP_ROT / rot if rot > 0 else 1.0, diag * DATUM_MAX_STEP_MOVE / move if move > 0 else 1.0)
+    return step * f
 
 
 def _trim(d: np.ndarray, floor: float) -> np.ndarray:
@@ -645,7 +673,9 @@ def icp(
             rows.append((J, -d * w, cap))
         if not rows:
             raise AlignError("too few points correspond to the reference surface")
-        step = _solve_prioritized(rows, scale)
+        # 形によっては決まりにくい向き（断面が一定の部品の長さの向き等）があり、そのほぼ 0 の固有値で割ると桁違いに飛んでいた。
+        # 減衰を入れ、1 回に動かす量にも上限を付ける（決まりにくい向きは今の位置の近くに留まる）。
+        step = _clamp_step(_solve_prioritized(rows, scale, damping=ICP_DAMPING), index.diag)
         T = _increment(step[:3], step[3:], center) @ T
         if float(np.linalg.norm(step[:3])) * scale + float(np.linalg.norm(step[3:])) < index.diag * 1e-8:
             break
@@ -1062,7 +1092,7 @@ def _profile_rows(datum: HoleDatum, T: np.ndarray, center: np.ndarray, scale: fl
     q, a, x, y = datum.frame(T)
     c0 = fit_reference_profile(index, q, a, x, datum.profile)
     if c0 is None:
-        raise AlignError(_NO_HOLE.format(name=datum.name))
+        raise _HoleMissing(datum.name)
     p = c0 - q
     xy = np.array([[p @ x, p @ y]])
     inr = profile_inradius(datum.profile)
@@ -1081,25 +1111,59 @@ def _profile_rows(datum: HoleDatum, T: np.ndarray, center: np.ndarray, scale: fl
     return J, -np.array([max(val, 0.0)])
 
 
-def _datum_rows(
-    datum: PadDatum | HoleDatum, T: np.ndarray, center: np.ndarray, scale: float, index: SurfaceIndex, floor: float
+class _HoleMissing(Exception):
+    """比較モデルに基準穴に当たる穴が見つからない（その繰り返しではその穴を使わない）。"""
+
+
+# 当て面の行の種類。"all": 当て面の点ごとの行（平均のとき・D）、"push": 当て面の中心を法線の向きに押す 1 行（1 自由度）、
+# "tilt": 当て面の傾き（法線に直交する 2 つの軸まわりの回転。押す向きと切り離した行）。
+PAD_PARTS = ("all", "push", "tilt")
+
+
+def _pad_rows(
+    datum: PadDatum, T: np.ndarray, center: np.ndarray, scale: float, index: SurfaceIndex, floor: float, part: str
 ) -> tuple[np.ndarray, np.ndarray] | None:
-    """データム 1 つの、今の変換 T での (ヤコビアン (n,6), 残差 (n,))。拘束しない（穴がピンとの隙間の中）なら None。"""
-    if isinstance(datum, PadDatum):
-        q = apply(T, datum.points)
-        d, _near, n = index.closest(q)
-        w = _trim(d, floor)
-        if w.sum() < 3:
-            return None
+    q = apply(T, datum.points)
+    d, _near, n = index.closest(q)
+    w = _trim(d, floor)
+    if w.sum() < 3:
+        return None
+    if part == "all":
         J = np.hstack([np.cross(q - center, n) / scale, n]) * w[:, None]
         return J, -d * w
+    # 当て面を平面とみて、押す向き（中心・平均の法線・平均の距離）と傾き（中心からの距離の差）に分ける。
+    # 検査具の当て面（クランプ）は 1 点で法線の向きに押すので、まず押す向きだけを決め、傾きは自由度が余ったときだけ使う。
+    ws = float(w.sum())
+    pc = (q * w[:, None]).sum(axis=0) / ws
+    nm = (n * w[:, None]).sum(axis=0)
+    ln = float(np.linalg.norm(nm))
+    if ln < 1e-12:
+        return None
+    nm = nm / ln
+    dm = float((d * w).sum() / ws)
+    if part == "push":
+        J = np.concatenate([np.cross(pc - center, nm) / scale, nm])[None]
+        return J, np.array([-dm])
+    J = np.hstack([np.cross(q - pc, nm) / scale, np.zeros((len(q), 3))]) * w[:, None]
+    return J, -(d - dm) * w
+
+
+def _datum_rows(
+    datum: PadDatum | HoleDatum, T: np.ndarray, center: np.ndarray, scale: float, index: SurfaceIndex, floor: float, part: str = "all"
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """データム 1 つの、今の変換 T での (ヤコビアン (n,6), 残差 (n,))。拘束しない（穴がピンとの隙間の中）なら None。
+
+    比較モデルに対応する穴が見つからなければ _HoleMissing を投げる。part は当て面の行の種類（PAD_PARTS）。
+    """
+    if isinstance(datum, PadDatum):
+        return _pad_rows(datum, T, center, scale, index, floor, part)
     if datum.profile is not None:
         return _profile_rows(datum, T, center, scale, index)
     q = apply(T, datum.center[None])[0]
     a = T[:3, :3] @ datum.axis
     fit = fit_reference_hole(index, q, a, datum.diameter / 2)
     if fit is None:
-        raise AlignError(_NO_HOLE.format(name=datum.name))
+        raise _HoleMissing(datum.name)
     c0, _r = fit
     a = a / np.linalg.norm(a)
     e = (q - c0) - ((q - c0) @ a) * a
@@ -1120,31 +1184,53 @@ def _datum_rows(
     return J, -res
 
 
+def hole_search_radius(datum: HoleDatum, index: SurfaceIndex) -> float:
+    """比較モデルで基準穴に当たる穴を探す範囲（ピンを立てる位置からの距離。fit_reference_hole・fit_reference_profile と同じ）。"""
+    if datum.profile is not None:
+        inr = max(profile_inradius(datum.profile), index.diag * 1e-4)
+        return max(HOLE_SEARCH_RADII * inr, profile_circumradius(datum.profile), inr, index.diag * HOLE_SEARCH_DIAG)
+    return max(HOLE_SEARCH_RADII * max(datum.diameter / 2, index.diag * 1e-4), index.diag * HOLE_SEARCH_DIAG)
+
+
+# 段の並び: 段ごとの ((データム, 重み, 当て面の行の種類) の並び, 決める自由度)。
+Stages = list[tuple[list[tuple[PadDatum | HoleDatum, float, str]], int]]
+
+
 def datum_icp(
     index: SurfaceIndex,
-    stages: list[tuple[list[tuple[PadDatum | HoleDatum, float]], int]],
+    stages: Stages,
     T0: np.ndarray,
     iterations: int = ICP_ITERATIONS,
     progress: Progress | None = None,
-) -> tuple[np.ndarray, int]:
-    """段ごとの（(データム, 重み) の並び, 決める自由度）でデータムに合わせる変換と、繰り返した回数。
+    min_share: float = 0.0,
+) -> tuple[np.ndarray, int, set[str]]:
+    """段ごとの（(データム, 重み, 行の種類) の並び, 決める自由度）でデータムに合わせる変換と、繰り返した回数と、
+    最後の繰り返しで比較モデルに対応する穴が見つからなかった基準穴の名前。
 
     1 つの段に複数のデータムがあるとき、各データムの行は 重み / √(行の数) を掛けて、点の数によらず重みどおりに効かせる。
+    対応する穴が見つからない基準穴は、その繰り返しでは使わずに残りのデータムで合わせる（優先順にできる限り合わせる）。
+    1 回めの繰り返しでどのデータムも使えないとき（すべて対応する穴が見つからない）は AlignError。
     """
     T = T0.copy()
     scale = index.diag / 2
     floor = index.diag * 1e-4
-    anchors = [d.points if isinstance(d, PadDatum) else d.center[None] for st, _cap in stages for d, _w in st]
+    anchors = [d.points if isinstance(d, PadDatum) else d.center[None] for st, _cap in stages for d, _w, _part in st]
     it = 0
+    missing: set[str] = set()
     for it in range(1, iterations + 1):
         if progress is not None:
             progress((it - 1) / iterations)
         center = np.concatenate([apply(T, p) for p in anchors]).mean(axis=0)
         rows = []
+        missing = set()
         for members, cap in stages:
             Js, rs = [], []
-            for datum, weight in members:
-                got = _datum_rows(datum, T, center, scale, index, floor)
+            for datum, weight, part in members:
+                try:
+                    got = _datum_rows(datum, T, center, scale, index, floor, part)
+                except _HoleMissing:
+                    missing.add(datum.name)
+                    continue
                 if got is None:
                     continue
                 J, r = got
@@ -1154,12 +1240,17 @@ def datum_icp(
             if Js:
                 rows.append((np.vstack(Js), np.concatenate(rs), cap))
         if not rows:
+            if it == 1 and missing:
+                holes = {d.name: d for st, _cap in stages for d, _w, _p in st if isinstance(d, HoleDatum)}
+                raise AlignError(
+                    " / ".join(_NO_HOLE.format(name=n, search=hole_search_radius(holes[n], index)) for n in sorted(missing))
+                )
             break
-        step = _solve_prioritized(rows, scale)
+        step = _clamp_step(_solve_prioritized(rows, scale, min_share), index.diag)
         T = _increment(step[:3], step[3:], center) @ T
         if float(np.linalg.norm(step[:3])) * scale + float(np.linalg.norm(step[3:])) < index.diag * 1e-8:
             break
-    return T, it
+    return T, it, missing
 
 
 def _datum_report(datum: PadDatum | HoleDatum, T: np.ndarray, index: SurfaceIndex) -> dict[str, Any]:
@@ -1185,15 +1276,18 @@ def _datum_report(datum: PadDatum | HoleDatum, T: np.ndarray, index: SurfaceInde
     }
     if datum.pin > datum.diameter:
         out["pin_larger_than_hole"] = True
+    out["search"] = rnd(hole_search_radius(datum, index), 6)
     if datum.profile is not None:
         out["shape"] = datum.profile["shape"]
         q, a, x, _y = datum.frame(T)
         c0 = fit_reference_profile(index, q, a, x, datum.profile)
+        out["found"] = c0 is not None
         if c0 is not None:
             e = (q - c0) - ((q - c0) @ a) * a
             out.update(nominal_center=[rnd(v, 6) for v in c0], offset=rnd(float(np.linalg.norm(e)), 6))
         return out
     fit = fit_reference_hole(index, q, a, datum.diameter / 2)
+    out["found"] = fit is not None
     if fit is not None:
         c0, r0 = fit
         a = a / np.linalg.norm(a)
@@ -1369,32 +1463,50 @@ def align(
         given = {n: d for n, d in parsed.items() if d is not None}
         if not given:
             raise AlignError("pick the datums (A, and B / C / D or the datum holes H1 / H2 if needed) before aligning by datums")
-        stages: list[tuple[list[tuple[PadDatum | HoleDatum, float]], int]] = []
+        stages: Stages = []
         used: dict[str, Any] = {}
         if datum_mode == "average":
-            stages.append(([(d, 1.0) for d in given.values()], 6))
+            stages.append(([(d, 1.0, "all") for d in given.values()], 6))
             for n in given:
                 used[n] = {"weight": 1.0}
         else:
+            # 検査具と同じ順: 穴（ピン）で面内の位置と向きを決めてから、当て面 A・B・C を優先順にそれぞれ 1 点で法線の向きに
+            # 押す（穴 2 本と 3 点のクランプなら、3 点が同じ高さになるよう載る）。当て面の傾き（A の残りの 2・B の残りの 1）は、
+            # その後で自由度が余ったときだけ使う（穴が無く A・B・C が別の面にあれば A の面・B の線・C の点の 3-2-1 になる）。
+            tilts: Stages = []
             for n in PRIORITY_ORDER:
                 cap = int(max(0, min(6, dof.get(n, 0))))
-                if n in given and cap > 0:
-                    stages.append(([(given[n], 1.0)], cap))
-                    used[n] = {"dof": cap}
+                if n not in given or cap <= 0:
+                    continue
+                d = given[n]
+                if isinstance(d, HoleDatum):
+                    stages.append(([(d, 1.0, "all")], cap))
+                else:
+                    stages.append(([(d, 1.0, "push")], 1))
+                    if cap > 1:
+                        tilts.append(([(d, 1.0, "tilt")], cap - 1))
+                used[n] = {"dof": cap}
+            stages += tilts
             if "D" in given:
                 w = float(max(d_weight, 0.0))
                 if stages:
                     # D は最後の段に低い重みで加わる（先の段で決めた向きは動かさない）。
                     members, cap = stages[-1]
-                    stages[-1] = ([*members, (given["D"], w)], cap)
+                    stages[-1] = ([*members, (given["D"], w, "all")], cap)
                 else:
-                    stages.append(([(given["D"], 1.0)], 6))
+                    stages.append(([(given["D"], 1.0, "all")], 6))
                 used["D"] = {"weight": w}
-        T, it = datum_icp(index, stages, T0, progress=part(0.1, 1.0))
+        T, it, missing = datum_icp(
+            index, stages, T0, progress=part(0.1, 1.0), min_share=PRIORITY_MIN_SHARE if datum_mode == "priority" else 0.0
+        )
         for n in used:
             used[n].update(_datum_report(given[n], T, index))
         pts = np.concatenate([apply(T, d.points) for d in given.values() if isinstance(d, PadDatum)] or [np.zeros((0, 3))])
         info: dict[str, Any] = {"method": "datum", "datum_mode": datum_mode, "datums": used, "iterations": it}
+        unused = [n for n in used if n in missing or used[n].get("found") is False]
+        if unused:
+            # 比較モデルに対応する穴が見つからず、使わずに合わせた基準穴（エラーにはしない）。
+            info["unused_datums"] = unused
         if len(pts):
             d, _near, _n = index.closest(pts)
             info["rms"] = rnd(float(np.sqrt(np.mean(d**2))), 6)

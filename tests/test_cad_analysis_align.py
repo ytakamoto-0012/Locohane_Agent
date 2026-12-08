@@ -487,3 +487,69 @@ def test_datum_holes_align_a_scan_with_nearby_openings() -> None:
     T, info = A.align(target, index, "datum", start=np.eye(4), datums=datums, pad_radius=10)
     assert info["datums"]["H1"]["offset"] < 0.05 and info["datums"]["H2"]["offset"] < 0.05
     assert np.allclose(T[:3, :3], T_true[:3, :3], atol=2e-3) and np.allclose(T[:3, 3], T_true[:3, 3], atol=0.1)
+
+
+def _warped_scan(holes: list[tuple[float, float, float]], warp: float, noise: float, seed: int = 0) -> tuple[np.ndarray, np.ndarray]:
+    """_scan_sheet を反らせ（y = 40 からの距離の 2 乗で、y = 100 で warp）、表面にノイズを足したもの（クランプしたスキャンのつもり）。"""
+    pos, tris = _scan_sheet(holes, jitter=0.1, seed=seed)
+    rng = np.random.default_rng(seed + 1)
+    pos[:, 2] = warp * ((pos[:, 1] - 40) / 60) ** 2 + rng.normal(0, noise, len(pos))
+    return pos, tris
+
+
+def test_holes_and_three_clamp_points_seat_on_all_three_points() -> None:
+    # 実際に 3 点でクランプしたスキャンを、穴 2 本と A・B・C で合わせる（GOM Inspect の RPS と同じ）。以前は A の当て面の局所的な
+    # 傾きで 3 自由度を決めて B・C が浮き、穴 2 本と A で 6 自由度が決まった後の B の段がノイズの向きで大きく回って、
+    # 穴が探す範囲から外れ「穴が見つからない」エラーになっていた。
+    pos, tris = _warped_scan([(30, 40, 5.0), (80, 40, 5.0)], warp=0.4, noise=0.01)
+    index = A.SurfaceIndex(pos, tris)
+    flat, ftris = _scan_sheet([(30, 40, 5.0), (80, 40, 5.0)], seed=3)
+    T_true = np.eye(4)
+    T_true[:3, :3] = A.rotation(np.radians([0.3, -0.2, 1.0]))
+    T_true[:3, 3] = [3.0, -2.0, 0.5]
+    target = A.TargetMesh(_moved(T_true, flat), ftris, [[0, len(ftris)]])
+    datums = {
+        "H1": _hole(T_true, (30, 40), 10.0, 9.8),
+        "H2": _hole(T_true, (80, 40), 10.0, 9.8),
+        "A": _pt(T_true, [55, 90, 0]),
+        "B": _pt(T_true, [10, 10, 0]),
+        "C": _pt(T_true, [90, 10, 0]),
+    }
+    T, info = A.align(target, index, "datum", start=np.eye(4), datums=datums, pad_radius=5)
+    assert "unused_datums" not in info
+    for n in ("H1", "H2"):
+        assert info["datums"][n]["found"] and info["datums"][n]["offset"] <= 0.1 + 0.02
+    for n in ("A", "B", "C"):
+        assert abs(info["datums"][n]["mean"]) < 0.01, (n, info["datums"][n]["mean"])
+    # A だけなら（3 点目が無い）A の当て面の傾きで残りを決める（従来と同じ）。
+    T, info = A.align(target, index, "datum", start=np.eye(4), datums={k: datums[k] for k in ("H1", "H2", "A")}, pad_radius=5)
+    assert abs(info["datums"]["A"]["mean"]) < 0.01 and info["datums"]["H1"]["offset"] <= 0.12
+
+
+def test_a_datum_hole_without_a_matching_hole_is_skipped_not_an_error() -> None:
+    # 比較モデルに対応する穴が無い基準穴は使わずに、残りのデータムで合わせる（優先順にできる限り）。どれも使えないときだけエラー。
+    pos, tris = _scan_sheet([(80, 40, 5.0)], seed=2)
+    index = A.SurfaceIndex(pos, tris)
+    T_true = np.eye(4)
+    T_true[:3, 3] = [0.5, 0.3, 0.2]
+    target = A.TargetMesh(_moved(T_true, pos), tris, [[0, len(tris)]])
+    datums = {"H1": _hole(T_true, (30, 40), 10.0, 10.0), "H2": _hole(T_true, (80, 40), 10.0, 10.0), "A": _pt(T_true, [55, 80, 0])}
+    T, info = A.align(target, index, "datum", start=np.eye(4), datums=datums, pad_radius=10)
+    assert info["unused_datums"] == ["H1"] and info["datums"]["H1"]["found"] is False
+    assert info["datums"]["H1"]["search"] > 0 and info["datums"]["H2"]["found"] is True
+    # H2（1 自由度）と A で決まる分（高さ・傾き）は合う。面内の残りは決まらないので今の位置のまま。
+    assert abs(T[2, 3] - T_true[2, 3]) < 0.02 and np.allclose(T[2, :3], [0, 0, 1], atol=1e-3)
+    with pytest.raises(A.AlignError, match="datum hole H1: no hole of the same size"):
+        A.align(target, index, "datum", start=np.eye(4), datums={"H1": datums["H1"]})
+
+
+def test_bestfit_does_not_fly_off_along_a_direction_the_shape_barely_fixes() -> None:
+    # 平らな板のスキャン（ノイズ）では面内の移動・回転がほとんど決まらない。以前はそのほぼ 0 の固有値で割って、桁違いに飛んでいた。
+    pos, tris = _warped_scan([], warp=0.0, noise=0.02, seed=4)
+    index = A.SurfaceIndex(pos, tris)
+    T_true = np.eye(4)
+    T_true[:3, 3] = [0.0, 0.0, 0.4]
+    target = A.TargetMesh(_moved(T_true, pos), tris, [[0, len(tris)]])
+    T, info = A.align(target, index, "bestfit")
+    assert np.all(np.isfinite(T)) and info["rms"] < 0.05
+    assert float(np.linalg.norm(T[:2, 3])) < 10 and abs(T[2, 3] - 0.4) < 0.05

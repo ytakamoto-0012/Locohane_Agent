@@ -2420,10 +2420,26 @@ each other. Unlike `compare_with` (B-rep booleans with the previous version), it
     straight sides (not an ellipse) is taken as a rounded rectangle whose corner radius is half its width; a round pin as thick as the width fixes only
     the width direction and can slide along the slot (with a round hole and a slot, the slot pin fixes only the rotation about z). The marks draw the pin
     circle and the hole outline.
-  - "Priority" (default): Hole 1 (round pin) fixes 2, Hole 2 (second pin) 1, A (pad) 3, B 2 and C 1 degrees of freedom, in this order (like a checking
-    fixture, the pins locate the part before it rests on the pads; prioritized least squares: directions fixed by an earlier stage do not move later).
-    When two holes and A fix all 6, B and C have no effect; without holes it is the 3-2-1
-    of A, B and C. D joins the last stage with a lower weight (`[cad_viewer] datum_d_weight`, default 0.3) and does not move what earlier stages fixed.
+  - "Priority" (default): Hole 1 (round pin) fixes 2 and Hole 2 (second pin) 1 degree of freedom; then the pads A, B and C, in this order, each push
+    at one point along their normal (1 each; like a checking fixture or the RPS of GOM Inspect, the pins locate the part before it rests on the clamps).
+    Degrees of freedom still free after that are fixed by the tilt of the pad of A (2) and of B (1) (so A fixes up to 3, B 2 and C 1). Prioritized least
+    squares: directions fixed by an earlier stage do not move later. Two holes and three clamps seat the part on all three points (before, A fixed 3 by
+    the local tilt of its pad, so B and C floated on a warped part); without holes and with A, B and C on different faces it is the 3-2-1 (plane, line,
+    point); with A, B and C on one face and no holes the rest stays where it is. D joins the last stage with a lower weight
+    (`[cad_viewer] datum_d_weight`, default 0.3) and does not move what earlier stages fixed. In each stage, directions weaker than 1% of the strongest
+    direction of that stage alone (leftovers of rows that nearly repeat directions already fixed, such as B after two holes and A, or a pin touching
+    the end of a slot) are not fixed (`PRIORITY_MIN_SHARE`; before, they were divided by nearly zero eigenvalues, the part turned far, and the holes
+    left the search range with a "no hole was found" error). One iteration moves at most 0.05 rad and 2% of the diagonal.
+  - A datum hole without a matching hole on the compared model is not an error: the alignment goes on with the other datums (as far as the priority
+    allows) and the result says the hole was not found within N of the pin (`unused_datums`, `found` and `search` of each hole). Only when no datum can
+    be used is it an error (which hole was not found within which distance of the pin).
+  - **Pins & clamps** (on by default, remembered per set of models): draws the round pins in the datum holes (a cylinder of the pin diameter with a
+    collar) and the clamps of the datums (a disc of the pad radius and a stem along the outward normal of ①) as shapes in the coordinates of ①.
+    Those the alignment could not hold are red (a hole without a match, or a hole center farther from the pin axis than the clearance plus the
+    deviation tolerance; a point whose mean pad deviation exceeds the tolerance; `datumFailed` in `cadData.ts`). In split view each pane shows the
+    result of its model (no color on the pane of ①); in a single view one is red if any compared model failed it, and its name shows which models
+    (✕②③) (`CadScene.buildFixtures`: per-model sets on layers 0–3, the single-view set on layer 7). The result list shows those datums in red too.
+    Pressing the button of a datum that is already set removes only that datum.
     "Average": all datums get the same weight in one 6-DOF least squares (averaging). The weight of a datum does not depend on its number of points.
   The computation is app.py's action_callback `cad_viewer_align` (`align_viewer_model`; `models` in the payload chooses the models; numpy and scipy's
   cKDTree in a thread of the app). The deviation values of each model are written to `_tmp_` as float32 and the browser fetches them by

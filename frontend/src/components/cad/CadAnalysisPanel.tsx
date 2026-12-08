@@ -9,6 +9,7 @@ import {
   HOLE_DATUM_NAMES,
   POINT_DATUM_NAMES,
   isHoleDatum,
+  datumFailed,
   featureSizeLabel,
   type CadAlignmentInfo,
   type CadDeviationStats,
@@ -828,6 +829,13 @@ interface AlignProps {
   padRadius: number;
   onPadRadius: (v: number) => void;
   onClearDatums: () => void;
+  /** 設定したデータムを 1 つだけ外す（設定済みのデータムのボタンを押したとき）。 */
+  onClearDatum: (name: DatumName) => void;
+  /** 基準穴のピン・データムのクランプを形で出すか。 */
+  fixturesOn: boolean;
+  onFixtures: (on: boolean) => void;
+  /** 偏差の公差（±）。データムが理想の位置から公差を超えて離れたら「拘束できなかった」とする。 */
+  tolerance: number;
   onAlign: (method: 'bestfit' | 'faces' | 'datum' | 'reset' | 'initial') => void;
   /** 計算中の位置合わせを止める。 */
   onCancel: () => void;
@@ -913,8 +921,8 @@ export function AlignRow(p: AlignProps) {
                 className={`cad-viewer-chip${d ? ' active' : ''}${picking ? ' picking' : ''}`}
                 aria-pressed={picking}
                 disabled={busy}
-                title={n === 'D' ? t('cad.align.setDatumDTitle') : t('cad.align.setDatumTitle', { name: n, dof: DATUM_DOF[n] })}
-                onClick={() => p.onPickDatum(picking ? null : n)}
+                title={d && !picking ? t('cad.align.clearDatumTitle', { name: n === 'D' ? t('cad.align.datumD') : n }) : n === 'D' ? t('cad.align.setDatumDTitle') : t('cad.align.setDatumTitle', { name: n, dof: DATUM_DOF[n] })}
+                onClick={() => (d && !picking ? p.onClearDatum(n) : p.onPickDatum(picking ? null : n))}
               >
                 {n === 'D' ? t('cad.align.datumD') : n}
                 {d ? ' ●' : ''}
@@ -935,8 +943,8 @@ export function AlignRow(p: AlignProps) {
                   className={`cad-viewer-chip${d ? ' active' : ''}${picking ? ' picking' : ''}`}
                   aria-pressed={picking}
                   disabled={busy}
-                  title={t('cad.align.setHoleTitle', { name: datumLabel(n, t), dof: DATUM_DOF[n] })}
-                  onClick={() => p.onPickDatum(picking ? null : n)}
+                  title={d && !picking ? t('cad.align.clearDatumTitle', { name: datumLabel(n, t) }) : t('cad.align.setHoleTitle', { name: datumLabel(n, t), dof: DATUM_DOF[n] })}
+                  onClick={() => (d && !picking ? p.onClearDatum(n) : p.onPickDatum(picking ? null : n))}
                 >
                   {datumLabel(n, t)}
                   {d?.type === 'hole' ? ` ${d.profile ? featureSizeLabel(d.profile) : `⌀${fmtNum(d.diameter)}`}` : ''}
@@ -981,6 +989,16 @@ export function AlignRow(p: AlignProps) {
           <button type="button" className="cad-viewer-chip" disabled={busy || !hasDatum} title={t('cad.align.clearDatumsTitle')} onClick={p.onClearDatums}>
             {t('cad.align.clearDatums')}
           </button>
+          <span className="cad-viewer-sep" />
+          <button
+            type="button"
+            className={`cad-viewer-chip${p.fixturesOn ? ' active' : ''}`}
+            aria-pressed={p.fixturesOn}
+            title={t('cad.align.fixturesTitle')}
+            onClick={() => p.onFixtures(!p.fixturesOn)}
+          >
+            {t('cad.align.fixtures')}
+          </button>
         </div>
       )}
       <div className="cad-viewer-align-result" role="status">
@@ -1013,10 +1031,24 @@ export function AlignRow(p: AlignProps) {
                   )}
                   {DATUM_NAMES.map((n) => {
                     const r = reports[n];
-                    if (r?.type !== 'hole') return null;
+                    if (!r) return null;
                     const name = datumLabel(n, t);
+                    if (r.type === 'hole' && r.found === false)
+                      return (
+                        <span key={`hole-${n}`} className="cad-viewer-align-error">
+                          {t('cad.align.holeNotFound', { name, search: fmtNum(r.search ?? NaN) })}
+                        </span>
+                      );
+                    if (r.type !== 'hole') {
+                      if (!datumFailed(r, p.tolerance)) return null;
+                      return (
+                        <span key={`pad-${n}`} className="cad-viewer-align-error">
+                          {t('cad.align.padFailed', { name, mean: fmtNum(r.mean ?? NaN), tolerance: fmtNum(p.tolerance) })}
+                        </span>
+                      );
+                    }
                     return (
-                      <span key={`hole-${n}`} className={r.pin_larger_than_hole ? 'cad-viewer-align-error' : undefined}>
+                      <span key={`hole-${n}`} className={r.pin_larger_than_hole || datumFailed(r, p.tolerance) ? 'cad-viewer-align-error' : undefined}>
                         {r.pin_larger_than_hole
                           ? t('cad.align.holePinLarger', { name, pin: fmtNum(r.pin ?? NaN), hole: fmtNum(r.diameter ?? NaN) })
                           : r.shape

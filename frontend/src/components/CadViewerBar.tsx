@@ -44,6 +44,7 @@ import {
   type CadViewerProps,
   DATUM_NAMES,
   isHoleDatum,
+  datumFailed,
   type DatumMode,
   type DatumName,
   type Datums,
@@ -923,6 +924,8 @@ function CadViewerPanel({
   const datumKind = datumPicking && isHoleDatum(datumPicking) ? 'hole' : 'point';
   const [datumMode, setDatumMode] = useState<DatumMode>('priority');
   const [padRadius, setPadRadius] = useState(datumPadRadiusDefault);
+  // 基準穴のピン・データムのクランプを形で出すか（位置合わせの欄の「ピン・クランプ」）。
+  const [fixturesOn, setFixturesOn] = useState(true);
   const loadedCurvature = useMemo(() => {
     if (!data.analysis?.k1 || !data.analysis.k2) return null;
     return { k1: decodeFloat32(data.analysis.k1), k2: decodeFloat32(data.analysis.k2) };
@@ -1651,9 +1654,24 @@ function CadViewerPanel({
   useEffect(() => {
     sceneRef.current?.setDatumPicking(datumPickingOn ? datumKind : null);
   }, [datumPickingOn, datumKind, status]);
+  // データムごとの、位置合わせで拘束できなかった比較モデル（1〜3 = ② ③ ④）。偏差の公差（±）を理想の位置からの許容にする。
+  const datumFailures = useMemo(() => {
+    const out: Partial<Record<DatumName, number[]>> = {};
+    alignInfos.forEach((info, i) => {
+      if (info?.method !== 'datum' || !info.datums) return;
+      for (const n of DATUM_NAMES) {
+        const r = info.datums[n];
+        if (r && datumFailed(r, tolerance)) (out[n] ??= []).push(i + 1);
+      }
+    });
+    return out;
+  }, [alignInfos, tolerance]);
   useEffect(() => {
-    sceneRef.current?.setDatumOverlay(alignOpen ? DATUM_NAMES.flatMap((n) => (datums[n] ? [{ name: datumLabel(n, t), datum: datums[n]! }] : [])) : []);
-  }, [alignOpen, datums, status, t]);
+    sceneRef.current?.setDatumOverlay(
+      alignOpen ? DATUM_NAMES.flatMap((n) => (datums[n] ? [{ name: datumLabel(n, t), datum: datums[n]!, failed: datumFailures[n] }] : [])) : [],
+      { fixtures: fixturesOn, padRadius }
+    );
+  }, [alignOpen, datums, datumFailures, fixturesOn, padRadius, status, t]);
   useEffect(() => {
     sceneRef.current?.setOriginAxesVisible(originAxes);
   }, [originAxes, status]);
@@ -2455,6 +2473,7 @@ function CadViewerPanel({
     alignTarget,
     datumMode,
     padRadius,
+    fixturesOn,
     holeAngle,
     holeSizeOn,
     holeSize,
@@ -2552,6 +2571,7 @@ function CadViewerPanel({
     if (typeof ui.alignTarget === 'number' && ui.alignTarget >= -1 && ui.alignTarget < comparisons.length) setAlignTarget(ui.alignTarget);
     if (ui.datumMode === 'priority' || ui.datumMode === 'average') setDatumMode(ui.datumMode);
     setPadRadius((x) => sameKind(ui.padRadius, x));
+    setFixturesOn((x) => sameKind(ui.fixturesOn, x));
     setHoleAngle((x) => sameKind(ui.holeAngle, x));
     setHoleSizeOn((x) => sameKind(ui.holeSizeOn, x));
     setHoleSize((x) => sameKind(ui.holeSize, x));
@@ -4613,6 +4633,16 @@ function CadViewerPanel({
                     setDatums({});
                     setDatumPicking(null);
                   }}
+                  onClearDatum={(n) =>
+                    setDatums((cur) => {
+                      const next = { ...cur };
+                      delete next[n];
+                      return next;
+                    })
+                  }
+                  fixturesOn={fixturesOn}
+                  onFixtures={setFixturesOn}
+                  tolerance={tolerance}
                   onAlign={(m) => void runAlign(m)}
                   onCancel={cancelAlign}
                 />

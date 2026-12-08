@@ -447,6 +447,8 @@ export interface CadAlignmentInfo {
   datum_mode?: DatumMode;
   /** データムで合わせたときの、データムごとの様子（src/cad/align.py の _datum_report）。 */
   datums?: Partial<Record<DatumName, CadDatumReport>>;
+  /** 比較モデルに対応する穴が見つからず、使わずに合わせた基準穴。 */
+  unused_datums?: DatumName[];
   [key: string]: unknown;
 }
 
@@ -466,6 +468,23 @@ export interface CadDatumReport {
   pin_larger_than_hole?: boolean;
   /** 丸以外の基準穴の形（このときは nominal_diameter が無い）。 */
   shape?: CadHoleShape;
+  /** 穴: 比較モデルに対応する穴が見つかったか（false なら使わずに合わせた）と、探した範囲（ピンの位置からの距離）。 */
+  found?: boolean;
+  search?: number;
+}
+
+/**
+ * 位置合わせの後、そのデータムが理想の位置に来なかった（拘束できなかった）か。tolerance はビューアの偏差の公差（±）。
+ * 穴: 比較モデルに対応する穴が見つからない、またはピンの軸からの穴の中心のずれが隙間より公差を超えて大きい。
+ * 点: 当て面の偏差の平均が公差を超える（クランプが面から浮いている・めり込んでいる）。
+ */
+export function datumFailed(r: CadDatumReport, tolerance: number): boolean {
+  const tol = Math.max(tolerance, 0);
+  if (r.type === 'hole') {
+    if (r.found === false) return true;
+    return typeof r.offset === 'number' && r.offset - (r.clearance ?? 0) > tol;
+  }
+  return typeof r.mean === 'number' && Math.abs(r.mean) > tol;
 }
 
 /**
@@ -487,7 +506,8 @@ export type DatumMode = 'priority' | 'average';
  * profile に形を持ち、diameter は中心に置ける一番大きい円の直径（ピンの太さの上限）。
  */
 export type DatumScenePick =
-  | { type: 'point'; point: [number, number, number] }
+  /** normal はクリックした ① の面の外向きの法線（クランプの向き。前の版で設定したものには無い）。 */
+  | { type: 'point'; point: [number, number, number]; normal?: [number, number, number] }
   | { type: 'hole'; center: [number, number, number]; axis: [number, number, number]; diameter: number; profile?: CadHoleProfile };
 
 /** 設定したデータム。穴にはピンの直径が付く（初めは穴の径）。 */

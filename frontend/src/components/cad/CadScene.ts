@@ -34,6 +34,7 @@ import {
   type CadSelection,
   type CadVisibility,
   type DatumPick,
+  MODEL_MARKS,
   type DatumScenePick,
   type SplitLayout
 } from './cadData';
@@ -216,6 +217,14 @@ const VALUE_LAYOUT_TRIES = 8;
 export interface DatumMark {
   name: string;
   datum: DatumPick;
+  /** 位置合わせで拘束できなかった比較モデル（1〜3 = ② ③ ④）。そのモデルの画面ではピン・クランプを赤で描く。 */
+  failed?: number[];
+}
+
+/** データムの印の出し方。fixtures: ピン・クランプを形で描くか。padRadius: クランプの当て面の半径（0 以下なら形の対角線の 1/50）。 */
+export interface DatumOverlayOptions {
+  fixtures?: boolean;
+  padRadius?: number;
 }
 
 /** PMI の 3D ラベル（寸法・幾何公差・データム）。targets はそれが指す要素。 */
@@ -270,6 +279,13 @@ const MEASURE_LINE_WIDTH = 2;
 // 位置合わせのデータムの印・ピンの円の色と、円の分割数。
 const DATUM_COLOR = '#0b7285';
 const DATUM_CIRCLE_SEGMENTS = 48;
+// ピン・クランプの形の色（拘束できたもの・まだ合わせていないもの / 拘束できなかったもの）。
+const FIXTURE_COLOR = '#0b7285';
+const FIXTURE_FAILED_COLOR = '#e03131';
+// 1 画面で表示しているときのピン・クランプのレイヤー（モデルのレイヤー 0〜3 と別。画面分割ではモデルごとの組を出す）。
+const FIXTURE_SUMMARY_LAYER = 7;
+// クランプの当て面の半径の既定（形の対角線に対する割合。src/cad/align.py の PAD_RADIUS_RATIO と同じ）。
+const FIXTURE_PAD_RATIO = 1 / 50;
 const fmtLabel = (v: number): string => String(Number(v.toFixed(3)));
 
 /** 視点。'xy+' は XY 平面を +Z 側から見る（X が右・Y が上）。'-' は裏側から見る（上の向きは同じ）。 */
@@ -434,6 +450,9 @@ export class CadScene {
   private datumLines: LineSegments2 | null = null;
   private datumPoints: THREE.Points | null = null;
   private datumLabels: { el: HTMLDivElement; at: THREE.Vector3; text: string; color?: string }[] = [];
+  // ピン・クランプの形。[0〜3] はモデルのレイヤーごと（画面分割でその画面のモデルの結果の色）、[4] は 1 画面のとき
+  // （どれかの比較モデルで拘束できなければ赤）。
+  private fixtureGroups: THREE.Group[] = [];
   // PMI（寸法・幾何公差・データム）の 3D ラベル。指す要素の上の点（anchor）から引き出し線を引き、少し離して文字を出す。
   private readonly pmiLayer: HTMLDivElement;
   private readonly pmiSvg: SVGSVGElement;
@@ -2032,11 +2051,12 @@ export class CadScene {
   }
 
   /** 設定したデータムの印（点・穴の中心と、穴にはピンの直径の円）と名前を重ねて描く。 */
-  setDatumOverlay(marks: DatumMark[]): void {
+  setDatumOverlay(marks: DatumMark[], opts: DatumOverlayOptions = {}): void {
     const segs: number[] = [];
     const pts: number[] = [];
     for (const l of this.datumLabels) l.el.remove();
     this.datumLabels = [];
+    this.buildFixtures(opts.fixtures ? marks : [], opts.padRadius ?? 0);
     for (const m of marks) {
       const d = m.datum;
       let at: Vec3;
@@ -2076,6 +2096,12 @@ export class CadScene {
       pts.push(...at);
       const el = document.createElement('div');
       el.className = 'cad-viewer-measure-label cad-viewer-datum-label';
+      // 拘束できなかった比較モデルを「✕②③」のように添える（1 画面ではピン・クランプの色だけではどのモデルか分からないので）。
+      const failed = (m.failed ?? []).filter((k) => k >= 1 && k <= 3);
+      if (failed.length) {
+        text += ` ✕${failed.map((k) => MODEL_MARKS[k]).join('')}`;
+        el.classList.add('failed');
+      }
       el.textContent = text;
       this.labelLayer.appendChild(el);
       this.datumLabels.push({ el, at: new THREE.Vector3(...at), text, color: DATUM_COLOR });
@@ -2098,6 +2124,100 @@ export class CadScene {
   }
 
   /**
+   * ピン・クランプを形で描く（marks が空なら消す）。座標は ① の座標（比較モデルは ① の座標へ合わせて描くので、
+   * どの画面でも同じ所に出る）。レイヤー 0〜3 にモデルごとの組（その画面のモデルで拘束できなかったものを赤）、
+   * FIXTURE_SUMMARY_LAYER に 1 画面のときの組（どれかの比較モデルで拘束できなかったものを赤）を作る。当たり判定はしない。
+   */
+  private buildFixtures(marks: DatumMark[], padRadius: number): void {
+    for (const g of this.fixtureGroups) {
+      this.scene.remove(g);
+      g.traverse((o) => {
+        const mesh = o as THREE.Mesh;
+        if (mesh.isMesh) {
+          mesh.geometry.dispose();
+          (mesh.material as THREE.Material).dispose();
+        }
+      });
+    }
+    this.fixtureGroups = [];
+    if (!marks.length) return;
+    const R = padRadius > 0 ? padRadius : 2 * this.radius * FIXTURE_PAD_RATIO;
+    const up = new THREE.Vector3(0, 1, 0);
+    const layers = [0, 1, 2, 3, FIXTURE_SUMMARY_LAYER];
+    for (const layer of layers) {
+      const group = new THREE.Group();
+      for (const m of marks) {
+        const failed = (m.failed ?? []).filter((k) => k >= 1 && k <= 3);
+        const red = layer === FIXTURE_SUMMARY_LAYER ? failed.length > 0 : failed.includes(layer);
+        const material = new THREE.MeshStandardMaterial({
+          color: red ? FIXTURE_FAILED_COLOR : FIXTURE_COLOR,
+          roughness: 0.45,
+          metalness: 0.2,
+          transparent: true,
+          opacity: 0.85
+        });
+        const add = (geometry: THREE.BufferGeometry, at: THREE.Vector3, dir: THREE.Vector3) => {
+          const mesh = new THREE.Mesh(geometry, material.clone());
+          mesh.quaternion.setFromUnitVectors(up, dir);
+          mesh.position.copy(at);
+          mesh.raycast = () => {};
+          mesh.renderOrder = 4;
+          mesh.layers.set(layer);
+          group.add(mesh);
+        };
+        const d = m.datum;
+        if (d.type === 'hole') {
+          // 丸ピン: 穴の軸に沿って穴の中心を通る円柱と、片側のつば。
+          const a = new THREE.Vector3(...d.axis).normalize();
+          const c = new THREE.Vector3(...d.center);
+          const r = Math.max(d.pin / 2, this.radius * 1e-4);
+          const len = Math.max(6 * r, R * 1.5);
+          add(new THREE.CylinderGeometry(r, r, len, 32), c, a);
+          add(new THREE.CylinderGeometry(r * 1.8, r * 1.8, r * 0.5, 32), c.clone().addScaledVector(a, -len / 2), a);
+        } else {
+          // クランプ: 当て面（半径 R の円盤）を面の外側に置き、外へ向かう軸を付ける。
+          const p = new THREE.Vector3(...d.point);
+          const n = this.datumNormal(d.point, d.normal);
+          const t = R * 0.15;
+          add(new THREE.CylinderGeometry(R, R, t, 40), p.clone().addScaledVector(n, t / 2), n);
+          add(new THREE.CylinderGeometry(R * 0.3, R * 0.3, R * 2, 24), p.clone().addScaledVector(n, t + R), n);
+        }
+        material.dispose();
+      }
+      group.visible = false;
+      this.scene.add(group);
+      this.fixtureGroups.push(group);
+    }
+  }
+
+  /** 点のデータムのクランプの向き（① の面の外向きの法線）。拾ったときの法線が無ければ、いちばん近い頂点の法線。 */
+  private datumNormal(point: Vec3, normal?: Vec3): THREE.Vector3 {
+    if (normal && Math.hypot(...normal) > 0) return new THREE.Vector3(...normal).normalize();
+    const g = this.mesh?.geometry as THREE.BufferGeometry | undefined;
+    const pos = g?.getAttribute('position') as THREE.BufferAttribute | undefined;
+    const nor = g?.getAttribute('normal') as THREE.BufferAttribute | undefined;
+    if (pos && nor) {
+      let best = -1;
+      let bd = Infinity;
+      for (let i = 0; i < pos.count; i++) {
+        const dx = pos.getX(i) - point[0];
+        const dy = pos.getY(i) - point[1];
+        const dz = pos.getZ(i) - point[2];
+        const dd = dx * dx + dy * dy + dz * dz;
+        if (dd < bd) {
+          bd = dd;
+          best = i;
+        }
+      }
+      if (best >= 0) {
+        const v = new THREE.Vector3(nor.getX(best), nor.getY(best), nor.getZ(best));
+        if (v.lengthSq() > 0) return v.normalize();
+      }
+    }
+    return new THREE.Vector3(0, 0, 1);
+  }
+
+  /**
    * データムを拾うモードで、今の位置で拾うもの。点はクリックした面・エッジ・頂点の上の点。穴は、穴の縁（開いた形の
    * holeList）・円のエッジ・円筒面の順に探し、中心・軸・径を返す（円筒面の中心はクリックした点を軸へ写した点）。
    */
@@ -2105,7 +2225,17 @@ export class CadScene {
     if (this.datumPicking === 'point') {
       // データムは ① の上の点（呼ぶ側が withPick(0) で ① を入れている）。pointAt は重ねた ②③④ の点も返すので使わない。
       const p = this.basePointAt(clientX, clientY);
-      return p ? { type: 'point', point: [p.x, p.y, p.z] } : null;
+      if (!p) return null;
+      // クランプの向き: クリックした面の法線（basePointAt が光線を置いたまま。面に当たらなければ近い頂点の法線を後で使う）。
+      const hit = this.mesh ? this.raycaster.intersectObject(this.mesh, false).find((x) => x.face) : undefined;
+      let normal: Vec3 | undefined;
+      if (hit?.face && this.mesh) {
+        const n = hit.face.normal.clone().transformDirection(this.mesh.matrixWorld);
+        // 裏から見た面なら向きを返す（クランプは見ている側に出す）。
+        if (n.dot(this.raycaster.ray.direction) > 0) n.negate();
+        normal = [n.x, n.y, n.z];
+      }
+      return { type: 'point', point: [p.x, p.y, p.z], ...(normal ? { normal } : {}) };
     }
     const hole = this.data.holeList?.length ? this.pickAt(clientX, clientY, 'hole') : null;
     if (hole) {
@@ -4179,6 +4309,8 @@ export class CadScene {
       if (m && (st?.mesh as THREE.Mesh | null)?.material === m) updateSurfaceUniforms(m, this.camera, displayZebra(disp), this.zebraFrozenQ);
     });
     const baseLines = this.baseLinesSource();
+    // ピン・クランプ: 1 画面では全モデルの結果をまとめた組、画面分割ではモデルごとの組（レイヤーで画面ごとに描き分ける）。
+    this.fixtureGroups.forEach((g, i) => (g.visible = this.split === 'single' ? i === 4 : i < 4));
     if (this.split === 'single') {
       // 偏差の色で比較モデルを重ねているときは、① の面を描かない（① の内側に入った部分 = 負の偏差が隠れないように。
       // エッジは描く。当たり判定は面を描かなくても効く）。
