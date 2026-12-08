@@ -567,7 +567,7 @@ export function Composer({
               hidden
               onChange={(e) => onAttach(e.target.files)}
             />
-            <WorkDirButton disabled={!workDirEditable} />
+            <WorkDirButton disabled={!workDirEditable} blocked={inputBlocked} />
             {/* askUser の応答待ち（Plan承認等）も loading は false になるが、ターンの途中なので変更させない */}
             <ReasoningEffortButton disabled={loading || Boolean(askUser) || Boolean(remoteGenerating)} />
           </div>

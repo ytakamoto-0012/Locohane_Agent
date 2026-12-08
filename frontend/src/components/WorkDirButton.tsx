@@ -35,9 +35,12 @@ interface WorkDirButtonProps {
   // true: このチャットは既に1回以上送信済み（または再開したスレッド）。
   // 作業ディレクトリの変更はUI上ブロックし、理由をツールチップで説明する。
   disabled?: boolean;
+  // true: 読み込み中・未接続等で入力欄が止まっている間。ボタンだけ止め、ツールチップは変えない
+  // （上の「送信済みのため変更不可」の説明は当てはまらないため）。
+  blocked?: boolean;
 }
 
-export function WorkDirButton({ disabled = false }: WorkDirButtonProps) {
+export function WorkDirButton({ disabled = false, blocked = false }: WorkDirButtonProps) {
   const client = useContext(ChainlitContext);
   const sessionId = useRecoilValue(sessionIdState);
   const { t } = useI18n();
@@ -170,12 +173,12 @@ export function WorkDirButton({ disabled = false }: WorkDirButtonProps) {
               ? t('workdir.setRemoteTitle')
               : t('workdir.setTitle')
         }
-        disabled={disabled}
+        disabled={disabled || blocked}
         onClick={() => setOpen((v) => !v)}
       >
         <Icon name="folder" />
       </button>
-      {!disabled && open && (
+      {!disabled && !blocked && open && (
         <div className="work-dir-popover">
           {remote && (
             <>
