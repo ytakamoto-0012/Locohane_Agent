@@ -308,7 +308,17 @@
   <div class="view-memories">
     <p class="hint">このインスタンスの永続メモリー（スレッドをまたいで引き継ぐ記憶）です。メモリーはユーザー別で、AI は自分のメモリー・共通のメモリー・他のユーザーの「共有」のメモリーを検索します（他のユーザーの「個人用」は検索されません）。変更は次の会話から反映されます。書き換え・削除の前の内容は instances/&lt;インスタンス名&gt;/backups/memory/ に残ります。</p>
     <p class="hint">保存先: <code id="memory-dir"></code></p>
-    <p class="warn-box" id="memory-reference" hidden></p>
+    <details class="memory-reference-panel" id="memory-reference-panel">
+      <summary>別のインスタンスのメモリーを参照（テスト用）</summary>
+      <p class="hint">テスト用のインスタンスで、本番などのインスタンスのメモリーを使って試すための設定です。会話スレッドごとに、そのスレッドで最初にメモリーを使った時点の参照元の内容を写し、そのスレッドでの保存・更新は写しにだけ入ります（参照元と、このインスタンス自身のメモリーは変わりません）。写しはスレッドを削除すると消えます。設定はすぐ効き、本体の再起動はいりません。</p>
+      <div class="inline-form">
+        <label>参照元 <select id="memory-reference-select"><option value="">参照しない</option></select></label>
+        <button type="button" id="memory-reference-save">設定</button>
+        <button type="button" id="memory-reference-clear">スレッドの写しをすべて削除</button>
+      </div>
+      <p class="warn-box" id="memory-reference-info" hidden></p>
+      <div class="error" id="memory-reference-error"></div>
+    </details>
     <div class="inline-form">
       <select id="memory-owner-filter"><option value="*">すべての所有者</option><option value="">共通</option></select>
       <select id="memory-type-filter"><option value="">すべての種類</option></select>

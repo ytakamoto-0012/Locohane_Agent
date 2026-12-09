@@ -930,19 +930,26 @@ async def cleanup_old_threads(
 
 async def run_cleanup_loop(
     conn: aiosqlite.Connection,
-    retention_days: int,
+    retention_days: int | Callable[[], int],
     interval_hours: float,
     elements_dir: Path | None = None,
     on_deleted: OnThreadsDeleted | None = None,
 ) -> None:
-    """src/cleanup.py の run_cleanup_loop と同じ形の常駐タスク。0以下なら即return。"""
-    if retention_days <= 0:
+    """src/cleanup.py の run_cleanup_loop と同じ形の常駐タスク。
+
+    retention_days に関数を渡すと、削除のたびに呼んで日数を決める（設定ダッシュボードで別のインスタンスのメモリーを
+    参照すると 1 日になる等、再起動せずに変わるもの。src/memory_reference.py）。そのときは 0 以下でも止めず、
+    その回の削除だけを飛ばす。日数を数で渡して 0 以下なら即 return。
+    """
+    if not callable(retention_days) and retention_days <= 0:
         return
     interval_seconds = interval_hours * 3600
     while True:
         await asyncio.sleep(interval_seconds)
         try:
-            await cleanup_old_threads(conn, retention_days, elements_dir, on_deleted)
+            days = retention_days() if callable(retention_days) else retention_days
+            if days > 0:
+                await cleanup_old_threads(conn, days, elements_dir, on_deleted)
         except Exception:  # noqa: BLE001 - 1回の失敗（ロック待ちの超過等）で以後の定期削除を止めない
             logger.warning("Failed to delete expired threads", exc_info=True)
 

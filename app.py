@@ -34,6 +34,7 @@ import asyncio
 import hmac
 import json
 import contextvars
+import dataclasses
 import functools
 import logging
 import os
@@ -99,7 +100,7 @@ from src.chat_log import (
     find_existing_log_path,
     resolve_log_username,
 )
-from src.memory_reference import sync_reference_snapshot as sync_memory_reference
+from src import memory_reference
 from src.cleanup import cleanup_old_dirs, cleanup_old_files, cleanup_old_files_in_subdirs
 from src.cleanup import run_cleanup_dirs_loop as cleanup_run_cleanup_dirs_loop
 from src.cleanup import run_cleanup_files_in_subdirs_loop as cleanup_run_cleanup_files_in_subdirs_loop
@@ -225,9 +226,6 @@ def _tool_step_label(event: dict) -> str:
 # そのため config 読み込みと認証コールバックの登録はモジュールのトップレベル
 # （_setup() 内の遅延初期化より前）で行う必要がある。
 _config = load_config()
-# 別のインスタンスのメモリーを参照するインスタンス（[memory] reference_instance）は、起動のたびに参照元のメモリーを
-# 写し直す（このインスタンスでの保存・更新は写しにだけ入り、ここで消える。src/memory_reference.py）。
-sync_memory_reference(_config)
 i18n.set_default_language(_config.ui_default_language)
 # 設定ダッシュボードの「ユーザー」タブで変えたランクを、再起動せずに次の送信から使う（src/live_settings.py）。
 _memory_ranks = MemoryRanksReloader(_config)
@@ -667,6 +665,34 @@ async def _delete_thread_checkpoints_later(thread_ids: list[str]) -> None:
     task.add_done_callback(_background_tasks.discard)
 
 
+def _thread_retention_days() -> int:
+    """スレッドの保持期間（日）。設定ダッシュボードで別のインスタンスのメモリーを参照している間は 1 日。"""
+    return memory_reference.effective_thread_retention_days(_config)
+
+
+def _prepare_memory_in_background() -> None:
+    """起動時に裏で: 残ったメモリーの写しを片付け、メモリーの一覧（src/memory.py のカタログ）を読み込んでおく。"""
+    log = logging.getLogger(__name__)
+    try:
+        removed = memory_reference.cleanup_sandboxes(_config)
+        if removed:
+            log.info("memory reference: removed %d leftover thread memory copies", removed)
+    except Exception:  # noqa: BLE001 - 片付けは次の起動でもできる
+        log.warning("Could not clean up the thread memory copies", exc_info=True)
+    try:
+        started = time.monotonic()
+        roots = [_config.memory_dir]
+        source = memory_reference.active_source(_config)
+        if source is not None:
+            roots.append(source[1])
+        for root in roots:
+            # 検索の手がかり（語・文字の組）も作っておく（最初の自動検索が速くなる）。
+            memory_store.relevant_memories(Path(root), "warm up", viewer=None, limit=1)
+        log.info("Loaded the memory catalog in %.2fs", time.monotonic() - started)
+    except Exception:  # noqa: BLE001 - 最初の検索で読み込むので、ここで失敗しても困らない
+        log.warning("Could not load the memory catalog in the background", exc_info=True)
+
+
 async def _delete_thread_checkpoints(thread_ids: list[str]) -> None:
     """削除したスレッドの会話状態を checkpoints.sqlite からも消す（スレッドDBの削除の後に呼ぶ）。
 
@@ -677,9 +703,14 @@ async def _delete_thread_checkpoints(thread_ids: list[str]) -> None:
 
     起動時の期限切れ削除（_on_app_startup）は checkpointer を作る前（_setup() は最初のチャットで走る）に
     呼ばれるため、そのときは削除のためだけに接続を開いて閉じる。
+    別のインスタンスのメモリーを参照しているときの、そのスレッドのメモリーの写し（src/memory_reference.py）も消す。
     """
     if not thread_ids:
         return
+    try:
+        await asyncio.to_thread(memory_reference.remove_sandboxes, _config, [str(t) for t in thread_ids])
+    except Exception:  # noqa: BLE001 - 写しは起動時の片付けでも消える
+        logging.getLogger(__name__).warning("Could not remove the memory copies of the deleted threads", exc_info=True)
     saver = _checkpointer
     temporary = None
     if saver is None:
@@ -1674,22 +1705,26 @@ async def _on_app_startup() -> None:
         # elements_dirも渡し、削除したスレッドの添付・画像ファイルを孤児化させない。
         # 同じスレッドの会話状態（checkpoints.sqlite）も消す（起動時は件数が多いことがあるので裏で。
         # _delete_thread_checkpoints_later）。失敗しても（ロック待ちの超過等）下のパッチは必ず当てる。
+        # 保持期間は設定ダッシュボードで別のインスタンスのメモリーを参照すると 1 日になる（src/memory_reference.py。
+        # 再起動せずに変わるので、削除のたびに日数を求める）。
         try:
             await thread_store.cleanup_old_threads(
-                _thread_store_conn, _config.thread_store_retention_days, _config.elements_dir, _delete_thread_checkpoints_later
+                _thread_store_conn, _thread_retention_days(), _config.elements_dir, _delete_thread_checkpoints_later
             )
         except Exception:  # noqa: BLE001 - 期限切れの削除は次の定期削除でやり直せる
             logging.getLogger(__name__).warning("Failed to delete expired threads at startup", exc_info=True)
-        if _config.thread_store_retention_days > 0:
-            asyncio.create_task(
-                thread_store.run_cleanup_loop(
-                    _thread_store_conn,
-                    _config.thread_store_retention_days,
-                    _config.thread_store_cleanup_interval_hours,
-                    _config.elements_dir,
-                    _delete_thread_checkpoints,
-                )
+        asyncio.create_task(
+            thread_store.run_cleanup_loop(
+                _thread_store_conn,
+                _thread_retention_days,
+                _config.thread_store_cleanup_interval_hours,
+                _config.elements_dir,
+                _delete_thread_checkpoints,
             )
+        )
+        # 残ったメモリーの写し（参照をやめた後・本体が止まっている間に消えたスレッドの分）を片付け、
+        # メモリーの一覧（カタログ）を裏で読み込んでおく（最初の会話を待たせないため）。
+        _background_tasks.add(asyncio.create_task(asyncio.to_thread(_prepare_memory_in_background)))
         # 匿名モードではこのパッチが無いとスレッド再開が発火しない（関数docstring参照）。
         if not _config.auth_enabled:
             _patch_chainlit_anonymous_resume()
@@ -2879,6 +2914,32 @@ async def _build_session_graph(thread_id: str, *, wait_when_busy: bool = True):
     return graph
 
 
+def _bind_memory_root() -> None:
+    """この会話のメモリーのルートを決め、今の文脈（と、そこから始めるタスク・ツール）に設定する。
+
+    設定ダッシュボードの「メモリー」で別のインスタンスのメモリーを参照しているときは、このスレッドの写し
+    （src/memory_reference.py。無ければ参照元のその時点の一覧で作る）。そうでなければ [paths] memory_dir のまま。
+    """
+    thread_id = cl.user_session.get("thread_id")
+    if not thread_id:
+        try:
+            thread_id = cl.context.session.thread_id
+        except Exception:  # noqa: BLE001 - セッションの外（テスト等）
+            thread_id = None
+    try:
+        root = memory_reference.memory_root_for_thread(_config, thread_id)
+    except Exception:  # noqa: BLE001 - 写しを作れなくても会話は続ける（自分のメモリーで）
+        logging.getLogger(__name__).warning("Could not prepare the memory copy of this thread", exc_info=True)
+        root = _config.memory_dir
+    memory_reference.bind_thread_root(None if Path(root) == Path(_config.memory_dir) else Path(root))
+
+
+def _memory_config():
+    """この会話のメモリーのルート（_bind_memory_root）を memory_dir にした設定（自動検索・記録の見直し・システムプロンプト用）。"""
+    root = memory_reference.current_root()
+    return _config if root is None else dataclasses.replace(_config, memory_dir=root)
+
+
 def _apply_session_draft_skills() -> str:
     """このセッションのユーザーに見えるドラフトスキルを反映したシステムプロンプトを返す。
 
@@ -2899,7 +2960,8 @@ def _apply_session_draft_skills() -> str:
     cl.user_session.set("visible_draft_names", [d.skill.name for d in drafts if d.readable])
     cl.user_session.set("drafts_signature", skill_drafts.drafts_signature(drafts))
     # ナレッジのコレクション一覧もここで差し込む（src/system_prompt_builder.py。評価と共通）。
-    return fill_session_parts(_system_prompt, _config, drafts=drafts, memory_viewer=draft_user)
+    _bind_memory_root()
+    return fill_session_parts(_system_prompt, _memory_config(), drafts=drafts, memory_viewer=draft_user)
 
 
 @cl.on_stop
@@ -5019,7 +5081,7 @@ async def _memory_recall_messages(text: str) -> list:
     """
     viewer = cl.user_session.get(skill_drafts.SESSION_USER_KEY)
     try:
-        messages, _count = await abuild_recall_messages(_config, text, viewer)
+        messages, _count = await abuild_recall_messages(_memory_config(), text, viewer)
     except Exception:  # noqa: BLE001 - 検索できなくても依頼の処理は続ける
         logging.getLogger(__name__).warning("Automatic memory search failed", exc_info=True)
         return []
@@ -5091,7 +5153,7 @@ async def _run_memory_review_visible(turn: list) -> None:
         notice = cl.Message(content=i18n.t("notice.memory_review_start"), type="system_message")
         await notice.send()
         viewer = cl.user_session.get(skill_drafts.SESSION_USER_KEY)
-        result = await run_memory_review(_config, turn, viewer=viewer, language_directive=i18n.response_language_directive())
+        result = await run_memory_review(_memory_config(), turn, viewer=viewer, language_directive=i18n.response_language_directive())
         if result.saved:
             outcome = i18n.t("notice.memory_review_saved", names=", ".join(result.saved))
         elif result.error:
@@ -6257,6 +6319,14 @@ async def on_message(message: cl.Message) -> None:
     except Exception:  # noqa: BLE001 - 読み直せなくても送信は続ける
         logging.getLogger(__name__).warning("Failed to reload the user ranks", exc_info=True)
     thread_id = cl.user_session.get("thread_id")
+    # このターンのメモリーのルート（別のインスタンスのメモリーを参照しているときは、このスレッドの写し。初回は参照元の
+    # 一覧を固定するので、イベントループを止めないよう別スレッドで用意してから、この文脈に設定する）。
+    try:
+        memory_root = await asyncio.to_thread(memory_reference.memory_root_for_thread, _config, thread_id)
+    except Exception:  # noqa: BLE001 - 写しを作れなくても会話は続ける（自分のメモリーで）
+        logging.getLogger(__name__).warning("Could not prepare the memory copy of this thread", exc_info=True)
+        memory_root = _config.memory_dir
+    memory_reference.bind_thread_root(None if Path(memory_root) == Path(_config.memory_dir) else Path(memory_root))
     session = cl.context.session if thread_id is not None else None
     owner = thread_store.resolve_owner(session.user) if session is not None else None
 

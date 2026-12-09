@@ -1,15 +1,19 @@
-"""別のインスタンスのメモリーの参照（[memory] reference_instance、src/config.py・src/memory_reference.py）のテスト。"""
+"""別のインスタンスのメモリーの参照（テスト用。src/memory_reference.py）のテスト。
+
+参照中は会話スレッドごとに参照元の写し（スナップショット）を使い、スレッドでの保存・更新は写しにだけ入る。
+"""
 
 from __future__ import annotations
 
 import json
+import os
+import time
 from pathlib import Path
 
 import pytest
 
-from src import memory
+from src import memory, memory_reference
 from src.config import load_config
-from src.memory_reference import REFERENCE_MARKER, reference_info, sync_reference_snapshot
 
 
 @pytest.fixture
@@ -22,66 +26,122 @@ def instances(tmp_path, monkeypatch):
     monkeypatch.setenv("INSTANCES_DIR", str(root))
     monkeypatch.setenv("COMMON_DATA_DIR", str(tmp_path / "data" / "${instance}"))
     monkeypatch.delenv("MEMORY_DIR", raising=False)
-    monkeypatch.delenv("MEMORY_REFERENCE_INSTANCE", raising=False)
     return root
 
 
-def _load(root: Path, name: str, overrides: dict | None = None):
-    ov = root / name / "config_overrides.json"
-    if overrides is not None:
-        ov.write_text(json.dumps(overrides), encoding="utf-8")
-    return load_config(overrides_path=ov, instance_name=name)
+def _load(root: Path, name: str):
+    return load_config(overrides_path=root / name / "config_overrides.json", instance_name=name)
 
 
-def test_without_reference_uses_own_memory_dir(instances, tmp_path):
+def test_without_reference_uses_own_memory_dir(instances):
     cfg = _load(instances, "test")
-    assert cfg.memory_reference_instance == ""
-    assert cfg.memory_reference_source is None
-    assert cfg.memory_dir == (tmp_path / "data" / "test" / "memory").resolve()
-    assert sync_reference_snapshot(cfg) is None
-    assert reference_info(cfg) is None
+    assert memory_reference.read_setting(cfg) == ""
+    assert memory_reference.active_source(cfg) is None
+    assert memory_reference.memory_root_for_thread(cfg, "t1") == Path(cfg.memory_dir)
+    assert memory_reference.effective_thread_retention_days(cfg) == cfg.thread_store_retention_days
+    info = memory_reference.reference_info(cfg)
+    assert info["instance"] == "" and info["sandboxes"] == 0
 
 
-def test_reference_copies_source_and_discards_local_changes(instances, tmp_path):
+def test_setting_errors(instances):
+    cfg = _load(instances, "test")
+    with pytest.raises(ValueError, match="does not exist"):
+        memory_reference.write_setting(cfg, "nope")
+    with pytest.raises(ValueError, match="own memory"):
+        memory_reference.write_setting(cfg, "test")
+    with pytest.raises(ValueError, match="not an instance name"):
+        memory_reference.write_setting(cfg, "../prod")
+    assert memory_reference.read_setting(cfg) == ""
+
+
+def test_thread_copy_isolates_writes_and_is_fixed_at_first_use(instances):
     prod = _load(instances, "prod")
     memory.create_memory(prod.memory_dir, "deploy-steps", "how to deploy", "feedback", "run the script")
-    cfg = _load(instances, "test", {"memory": {"reference_instance": "prod"}})
-    assert cfg.memory_reference_instance == "prod"
-    assert cfg.memory_reference_source == prod.memory_dir
-    assert cfg.memory_dir == (tmp_path / "data" / "test" / "memory_reference").resolve()
+    cfg = _load(instances, "test")
+    memory_reference.write_setting(cfg, "prod")
+    # 設定はすぐ効く（再起動不要）。参照中はスレッドの保持期間を 1 日にする。
+    assert memory_reference.read_setting(cfg) == "prod"
+    assert memory_reference.effective_thread_retention_days(cfg) == memory_reference.FORCED_RETENTION_DAYS
 
-    marker = sync_reference_snapshot(cfg)
-    assert marker is not None and marker["instance"] == "prod" and marker["memories"] == 1
-    assert memory.find_memory(cfg.memory_dir, "deploy-steps", None) is not None
-    info = reference_info(cfg)
-    assert info is not None and info["memories"] == 1 and info["copied_at"]
+    root_a = memory_reference.memory_root_for_thread(cfg, "thread-a")
+    root_b = memory_reference.memory_root_for_thread(cfg, "thread-b")
+    assert root_a != root_b
+    assert root_a.parent == memory_reference.sandbox_base(cfg)
+    assert memory.find_memory(root_a, "deploy-steps", None) is not None
 
-    # テストのインスタンスでの保存は写しにだけ入り、参照元には入らない。
-    memory.create_memory(cfg.memory_dir, "test-only", "made during a test", "project", "x")
+    # スレッド a での保存・削除は a の写しにだけ入る（参照元・スレッド b・自分のメモリーは変わらない）。
+    memory.create_memory(root_a, "test-only", "made during a test", "project", "x")
+    memory.delete_memory(root_a, "deploy-steps", None)
+    assert memory.find_memory(root_a, "test-only", None) is not None
+    assert memory.find_memory(root_a, "deploy-steps", None) is None
     assert memory.find_memory(prod.memory_dir, "test-only", None) is None
-    # 次の起動で写し直すと、テストでの保存は消え、参照元の今の内容になる。
-    memory.create_memory(prod.memory_dir, "new-in-prod", "added in production", "reference", "y")
-    sync_reference_snapshot(cfg)
-    assert memory.find_memory(cfg.memory_dir, "test-only", None) is None
-    assert memory.find_memory(cfg.memory_dir, "new-in-prod", None) is not None
-    assert (cfg.memory_dir / REFERENCE_MARKER).is_file()
-    # 自分の本来のメモリーの置き場には触れない。
-    own = (tmp_path / "data" / "test" / "memory").resolve()
-    assert not own.exists() or not any(own.rglob("*.md"))
+    assert memory.find_memory(prod.memory_dir, "deploy-steps", None) is not None
+    assert memory.find_memory(root_b, "test-only", None) is None
+    assert memory.find_memory(root_b, "deploy-steps", None) is not None
+    assert not any(Path(cfg.memory_dir).rglob("*.md")) if Path(cfg.memory_dir).exists() else True
+
+    # 参照元のあとからの変更は、作り済みの写しには入らない（最初に使った時点で固定）。新しいスレッドには入る。
+    memory.create_memory(prod.memory_dir, "new-in-prod", "added later", "reference", "y")
+    again = memory_reference.memory_root_for_thread(cfg, "thread-a")
+    assert again == root_a
+    assert memory.find_memory(root_a, "test-only", None) is not None
+    assert memory.find_memory(root_a, "new-in-prod", None) is None
+    root_c = memory_reference.memory_root_for_thread(cfg, "thread-c")
+    assert memory.find_memory(root_c, "new-in-prod", None) is not None
+
+    # 写しはスレッドの削除で消える。
+    assert memory_reference.remove_sandboxes(cfg, ["thread-a"]) == 1
+    assert not root_a.exists()
+    assert memory_reference.reference_info(cfg)["sandboxes"] == 2
 
 
-def test_reference_to_missing_or_self_instance_is_an_error(instances):
-    with pytest.raises(ValueError, match="does not exist"):
-        _load(instances, "test", {"memory": {"reference_instance": "nope"}})
-    with pytest.raises(ValueError, match="itself"):
-        _load(instances, "test", {"memory": {"reference_instance": "test"}})
+def test_changing_or_clearing_the_source_removes_copies(instances):
+    cfg = _load(instances, "test")
+    memory_reference.write_setting(cfg, "prod")
+    root = memory_reference.memory_root_for_thread(cfg, "t1")
+    assert root.is_dir()
+    memory_reference.write_setting(cfg, "prod")  # 同じ値なら消さない
+    assert root.is_dir()
+    memory_reference.write_setting(cfg, "")
+    assert not root.exists()
+    assert memory_reference.read_setting(cfg) == ""
+    assert memory_reference.memory_root_for_thread(cfg, "t1") == Path(cfg.memory_dir)
+    assert memory_reference.effective_thread_retention_days(cfg) == cfg.thread_store_retention_days
 
 
-def test_source_reference_is_not_followed(instances):
-    # 参照元がさらに参照していても、参照元自身の memory_dir を写す（参照をたどらない・循環しない）。
-    _load(instances, "prod", {"memory": {"reference_instance": "test"}})
-    prod_own = load_config(
-        overrides_path=instances / "prod" / "config_overrides.json", instance_name="prod", resolve_memory_reference=False
-    ).memory_dir
-    cfg = _load(instances, "test", {"memory": {"reference_instance": "prod"}})
-    assert cfg.memory_reference_source == prod_own
+def test_cleanup_removes_stale_copies(instances):
+    cfg = _load(instances, "test")
+    memory_reference.write_setting(cfg, "prod")
+    old = memory_reference.memory_root_for_thread(cfg, "old")
+    fresh = memory_reference.memory_root_for_thread(cfg, "fresh")
+    past = time.time() - (memory_reference.FORCED_RETENTION_DAYS + 2) * 86400
+    os.utime(old / memory_reference.SANDBOX_META_FILENAME, (past, past))
+    assert memory_reference.cleanup_sandboxes(cfg) == 1
+    assert not old.exists() and fresh.is_dir()
+    # 参照をやめたあとに残っていたものはすべて消す。
+    memory_reference.setting_path(cfg).unlink()
+    memory_reference._SETTING_CACHE.clear()
+    assert memory_reference.cleanup_sandboxes(cfg) == 1
+    assert not fresh.exists()
+
+
+def test_protected_dirs_cover_copies_and_source(instances):
+    prod = _load(instances, "prod")
+    cfg = _load(instances, "test")
+    assert memory_reference.protected_dirs(cfg) == [memory_reference.sandbox_base(cfg).resolve()]
+    memory_reference.write_setting(cfg, "prod")
+    dirs = memory_reference.protected_dirs(cfg)
+    assert Path(prod.memory_dir).resolve() in dirs
+
+
+def test_bind_thread_root_is_used_by_memory_tools(instances):
+    from src.tools import memory_tools
+
+    cfg = _load(instances, "test")
+    memory_reference.write_setting(cfg, "prod")
+    root = memory_reference.memory_root_for_thread(cfg, "t1")
+    memory_reference.bind_thread_root(root)
+    try:
+        assert memory_tools._require_memory_root() == root
+    finally:
+        memory_reference.bind_thread_root(None)

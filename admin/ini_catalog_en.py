@@ -854,12 +854,6 @@ DESCRIPTIONS: dict[str, str] = {
     'memory.review_timeout_seconds': (
         'The time limit of the whole review (seconds). It stops when exceeded (what was saved by then is kept). 0 or less means no limit.'
     ),
-    'memory.reference_instance': (
-        'Refer to the memory of another instance (an instance name; empty means no reference). For a test instance that uses the current memory of a production instance as it is, without keeping what the tests save.\n'
-        'Each time the app starts, the memory of the source (everything in its [paths] memory_dir) is copied again to ${common_data_dir}/memory_reference, and this instance uses that copy.\n'
-        'Memories saved or updated in this instance (create_memory by the AI, the recorder\'s review, edits in the settings dashboard) go only into the copy and are discarded at the next start. The source memory is never changed.\n'
-        'This instance\'s own memory ([paths] memory_dir) is not touched, so emptying this setting brings it back. If the source refers to yet another instance, the source\'s own memory_dir is copied (references are not followed). Takes effect after a restart.'
-    ),
     'memory.system_prompt_max_chars': (
         'The total limit (characters) of the bodies of memories set to "Show in the system prompt" on the "Memories" screen of the settings dashboard that are put in the system prompt.\n'
         'Memories beyond it are only named, and the AI reads them with read_memory.'
@@ -1623,17 +1617,13 @@ DESCRIPTIONS: dict[str, str] = {
         'Not used by "Average" (all datums get the same weight).'
     ),
     'cad_viewer.datum_hole_edge_fit': (
-        'When a datum hole is measured on the hole edge of the compared model, the hole shape is fitted to the edge (the jagged edge of a scan, the polygon of a CAE mesh),
-'
-        'and this chooses which edge the pin meets (0 to 1): 0 = the points that stick out furthest into the hole (the tips; like the maximum inscribed element, the ISO 5459 default for a datum hole,
-'
-        'and what decides whether a pin goes in), 0.5 = the fitted shape itself (least squares, like Gauss best-fit), 1 = the deepest points (like the minimum circumscribed element). Linear in between.
-'
+        'When a datum hole is measured on the hole edge of the compared model, the hole shape is fitted to the edge (the jagged edge of a scan, the polygon of a CAE mesh),\n'
+        'and this chooses which edge the pin meets (0 to 1): 0 = the points that stick out furthest into the hole (the tips; like the maximum inscribed element, the ISO 5459 default for a datum hole,\n'
+        'and what decides whether a pin goes in), 0.5 = the fitted shape itself (least squares, like Gauss best-fit), 1 = the deepest points (like the minimum circumscribed element). Linear in between.\n'
         'It can be changed in the viewer ("Edge"; this is the value when it opens).'
     ),
     'cad_viewer.datum_hole_edge_sigma': (
-        'The edge points used for that fit: points within this many standard deviations of the fit (like "used points 3σ / 2σ / 1σ" in GOM). 0 uses all points.
-'
+        'The edge points used for that fit: points within this many standard deviations of the fit (like "used points 3σ / 2σ / 1σ" in GOM). 0 uses all points.\n'
         'The tips and the deepest points are taken among the used points, so a smaller value ignores more spikes and deep gaps. It can be changed in the viewer.'
     ),
     'cad_viewer.align_prewarm': (

@@ -17,12 +17,15 @@ ClaudeCode 相当の「スレッド／セッションをまたいで共有され
 4. システムプロンプトの {{memory}} には、設定ダッシュボードで「システムプロンプトに表示」を選んだメモリー
    （frontmatter の in_system_prompt）の本文だけを、会話のユーザーごとに組み立てて差し込む
    （render_system_prompt_memories）。メモリーが増えてもプロンプトが膨らまないよう、索引そのものは載せない。
-   どれに印があるかは、索引と同じ場所の SYSTEM_PROMPT_PINS.json（印のあるファイルの一覧）で引き、
-   チャットを開くたびに全メモリーを読まない（数万件あると読み込みが遅くなるため）。
+   どれに印があるかは、メモリーの一覧（カタログ。下の 6.）で引き、チャットを開くたびに全メモリーを読まない。
    それ以外のメモリーは、ターンの始めにハーネスが依頼文で探して見せる（relevant_memories、src/memory_recall.py）。
 5. ファイルから読んだ内容を記録するメモリーには、元ファイルの sha256 を
    frontmatter の sources に残し、読むときに今の sha256 と照合する
    （一致すれば元ファイルを開き直さずに内容を使える）。
+6. 読み込んだメモリーはルートごとにプロセスの中の一覧（カタログ、_Catalog）に持ち、呼ばれるたびにファイルの
+   更新時刻と大きさだけを見て変わったものを読み直す（数万件でも検索・一覧のたびに全ファイルを読まない）。
+   スレッドごとのテスト用の写し（src/memory_reference.py）も、参照元の一覧を固定したものの上に
+   そのスレッドで書いたものだけを重ねる形で扱う。
 
 Chainlit には依存しない。ツール層（tools/memory_tools.py）の @tool 関数がこのモジュールの
 関数を呼び、例外を "Error: ..." 形式の文字列へ変換して LLM に返す。
@@ -39,13 +42,15 @@ import json
 import logging
 import math
 import os
+import pickle
 import re
 import tempfile
 import threading
 import time
 import unicodedata
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field, fields as dataclass_fields, replace as dc_replace
 from datetime import datetime, timezone
 from typing import Literal
 from pathlib import Path
@@ -190,8 +195,18 @@ DEFAULT_POLICY = MemoryPolicy()
 _POLICIES: dict[str, MemoryPolicy] = {}
 
 
+# 規則を別のルートのものと同じにするルート（スレッドごとのテスト用の写し → そのインスタンスの memory_dir）。
+_POLICY_ALIASES: dict[str, str] = {}
+
+
 def _policy_key(memory_root: Path) -> str:
-    return str(Path(memory_root).resolve())
+    key = str(Path(memory_root).resolve())
+    return _POLICY_ALIASES.get(key, key)
+
+
+def alias_policy(memory_root: Path, base_root: Path) -> None:
+    """memory_root の規則を base_root のもの（あとでランクを変えたときも同じもの）にする。"""
+    _POLICY_ALIASES[str(Path(memory_root).resolve())] = str(Path(base_root).resolve())
 
 
 def set_policy(memory_root: Path, policy: MemoryPolicy) -> None:
@@ -285,6 +300,7 @@ class Memory:
             （人が隠したものを AI の更新で共有へ戻さないため）。人が共有にすると外れる。
         in_system_prompt: 人が設定ダッシュボードで「システムプロンプトに表示」を選んだもの（frontmatter の
             in_system_prompt）。見えるユーザーの会話では、本文がシステムプロンプトに載る。AI の更新・種類の変更でも残る。
+        created / updated: frontmatter の作成・更新日時（無ければ None）。
     """
 
     name: str
@@ -299,6 +315,9 @@ class Memory:
     updated_by: str | None = None
     visibility_pinned: bool = False
     in_system_prompt: bool = False
+    # frontmatter の created / updated（YAML が読んだそのままの値。書き直すときに created を残すため）。
+    created: object = None
+    updated: object = None
 
 
 def ensure_dirs(memory_root: Path, owner: str | None = None) -> None:
@@ -332,7 +351,8 @@ def _validate_type(memory_type: str) -> None:
 
 def _validate_owner(owner: str) -> None:
     """owner がフォルダ名として安全かを検証する。不正なら ValueError。"""
-    if not owner or len(owner) > _OWNER_MAX or owner in (".", "..") or _OWNER_FORBIDDEN_RE.search(owner):
+    # "_catalog" は users/ の下のメモリーの一覧（カタログ）の置き場なので、ユーザー名にしない。
+    if not owner or len(owner) > _OWNER_MAX or owner in (".", "..", "_catalog") or _OWNER_FORBIDDEN_RE.search(owner):
         raise ValueError(f"invalid memory owner: {owner!r}")
 
 
@@ -484,7 +504,7 @@ def _parse_sources(raw: object, path: Path) -> tuple[SourceFile, ...]:
 _RACY_NS = 3_000_000_000
 _LOAD_CACHE: dict[tuple[str, str | None], tuple[tuple[int, int], Memory]] = {}
 _LOAD_CACHE_LOCK = threading.Lock()
-_LOAD_CACHE_MAX = 20000
+_LOAD_CACHE_MAX = 200_000
 
 
 def _load(path: Path, owner: str | None = None) -> Memory | None:
@@ -557,6 +577,8 @@ def _load_uncached(path: Path, owner: str | None = None) -> Memory | None:
         updated_by=updated_by if isinstance(updated_by, str) and updated_by else None,
         visibility_pinned=pinned,
         in_system_prompt=frontmatter.get("in_system_prompt") is True,
+        created=frontmatter.get("created"),
+        updated=frontmatter.get("updated"),
     )
 
 
@@ -688,20 +710,382 @@ def resolve_visibility(
     return ("private", reasons) if reasons else ("shared", [])
 
 
+# --- メモリーの一覧（カタログ） -----------------------------------------------------------------------
+#
+# 検索・一覧のたびに全ファイルを読むと、数万件（3 万件で 1 回 17 秒）では使えない。メモリーのルートごとに、読み込んだ
+# メモリーをプロセスの中に持ち（_Catalog）、呼ばれるたびに os.scandir でファイルの (更新時刻, 大きさ) だけを見て
+# （3 万件で約 0.03 秒）、変わったファイルだけを読み直す。手でファイルを書き換えた・別のプロセス（設定ダッシュボード）が
+# 書いた場合も、次の呼び出しで反映される。読み込んだ内容は users/_catalog/catalog.pickle にも残し、本体の起動直後でも
+# 全ファイルを読み直さない（変わったものだけ読む）。users/_catalog/ は Read/Grep の対象外（他のユーザーのメモリーの
+# フォルダと同じ扱い。src/skill_drafts.py）。
+#
+# スレッドごとのテスト用の写し（src/memory_reference.py）もここで扱う: 写しのルートには参照元のその時点の一覧
+# （users/_catalog/snapshot.pickle）だけを置き、そのスレッドで保存・更新したものだけをファイルとして書く。
+# 写しの中で消したもの（参照元から来たもの）は users/_catalog/tombstones.json に残して隠す。
+
+CATALOG_DIRNAME = "_catalog"
+_CATALOG_FILENAME = "catalog.pickle"
+SNAPSHOT_FILENAME = "snapshot.pickle"
+_TOMBSTONES_FILENAME = "tombstones.json"
+# 版。Memory の項目が変わったら古い一覧を読まないよう、項目名も含める。
+_CATALOG_VERSION = (1, tuple(f.name for f in dataclass_fields(Memory)))
+# 同じルートを続けて呼んだとき、この秒数の間はファイルを見直さない。見直しは 3 万件で約 0.03 秒と軽く、
+# 手で書き換えた・別のプロセスが書いたものをすぐ反映させたいので、既定では毎回見直す。
+_CATALOG_SWEEP_SECONDS = 0.0
+# 読み込んだ内容をファイルへ残す間隔（変わったものが _CATALOG_SAVE_BATCH 件たまれば、すぐ残す）。
+_CATALOG_SAVE_SECONDS = 30.0
+_CATALOG_SAVE_BATCH = 500
+# 写しのカタログをプロセスに持っておく数（超えたら使っていないものから手放す。次はファイルから読む）。
+_SANDBOX_CATALOGS_MAX = 32
+
+
+def catalog_dir(memory_root: Path) -> Path:
+    """カタログ・写しの一覧を置くフォルダ（memory_root/users/_catalog）。"""
+    return memory_root / USERS_DIRNAME / CATALOG_DIRNAME
+
+
+def _rel_key(root: Path, path: Path) -> str | None:
+    try:
+        return path.relative_to(root).as_posix()
+    except ValueError:
+        return None
+
+
+def _scan_root(root: Path) -> dict[str, tuple[str, str | None, int, tuple[int, int]]]:
+    """root の全メモリーファイル: {相対パス: (絶対パス, 所有者, type の順番, (mtime_ns, size))}。"""
+    found: dict[str, tuple[str, str | None, int, tuple[int, int]]] = {}
+    scopes: list[tuple[str | None, str, str]] = [(None, str(root), "")]
+    try:
+        with os.scandir(root / USERS_DIRNAME) as it:
+            for e in it:
+                if e.name != CATALOG_DIRNAME and e.is_dir() and not _OWNER_FORBIDDEN_RE.search(e.name):
+                    scopes.append((e.name, e.path, f"{USERS_DIRNAME}/{e.name}/"))
+    except OSError:
+        pass
+    for owner, scope, prefix in scopes:
+        for order, memory_type in enumerate(MEMORY_TYPES):
+            try:
+                it = os.scandir(os.path.join(scope, memory_type))
+            except OSError:
+                continue
+            with it:
+                for e in it:
+                    if not e.name.endswith(".md"):
+                        continue
+                    try:
+                        if not e.is_file():
+                            continue
+                        st = e.stat()
+                    except OSError:
+                        continue
+                    found[f"{prefix}{memory_type}/{e.name}"] = (e.path, owner, order, (st.st_mtime_ns, st.st_size))
+    return found
+
+
+def _catalog_sort_key(mem: Memory) -> tuple:
+    # _iter_memories と同じ並び: 共通 → ユーザー（名前順）、その中は type の順 → ファイル名の順。
+    type_dir = mem.path.parent.name
+    order = MEMORY_TYPES.index(type_dir) if type_dir in MEMORY_TYPES else len(MEMORY_TYPES)
+    return (mem.owner is not None, mem.owner or "", order, mem.path.name)
+
+
+class _Catalog:
+    """1 つのメモリーのルートの全メモリー（プロセスの中の一覧）。"""
+
+    def __init__(self, root: Path):
+        self.root = root
+        self.lock = threading.RLock()
+        self.files: dict[str, tuple[tuple[int, int] | None, Memory]] = {}
+        self.snapshot: dict[str, Memory] = {}
+        self.tombstones: set[str] = set()
+        self.is_sandbox = (catalog_dir(root) / SNAPSHOT_FILENAME).is_file()
+        self.loaded = False
+        self.swept_at = 0.0
+        self.saved_at = time.monotonic()
+        self.unsaved = 0
+        self.ordered: list[Memory] = []
+        self.by_name: dict[tuple[str | None, str], Memory] = {}
+        self.used_at = time.monotonic()
+
+    # -- 読み込み・保存 --
+    def _load_persisted(self) -> None:
+        cdir = catalog_dir(self.root)
+        if self.is_sandbox:
+            try:
+                with open(cdir / SNAPSHOT_FILENAME, "rb") as f:
+                    data = pickle.load(f)
+                if data.get("version") == _CATALOG_VERSION and data.get("root") == str(self.root):
+                    self.snapshot = dict(data["memories"])
+            except (OSError, pickle.UnpicklingError, EOFError, AttributeError, KeyError, TypeError, ValueError):
+                logger.warning("Could not read the memory snapshot of %s", self.root, exc_info=True)
+            try:
+                raw = json.loads((cdir / _TOMBSTONES_FILENAME).read_text(encoding="utf-8"))
+                self.tombstones = {t for t in raw if isinstance(t, str)} if isinstance(raw, list) else set()
+            except (OSError, ValueError):
+                self.tombstones = set()
+            return
+        try:
+            with open(cdir / _CATALOG_FILENAME, "rb") as f:
+                data = pickle.load(f)
+            if data.get("version") == _CATALOG_VERSION and data.get("root") == str(self.root):
+                self.files = dict(data["files"])
+        except FileNotFoundError:
+            pass
+        except (OSError, pickle.UnpicklingError, EOFError, AttributeError, KeyError, TypeError, ValueError):
+            logger.warning("Could not read the memory catalog of %s; reading the files again", self.root, exc_info=True)
+
+    def _save(self) -> None:
+        if self.is_sandbox:
+            return
+        cdir = catalog_dir(self.root)
+        try:
+            cdir.mkdir(parents=True, exist_ok=True)
+            data = {"version": _CATALOG_VERSION, "root": str(self.root), "files": self.files}
+            fd, tmp = tempfile.mkstemp(dir=cdir, prefix=".catalog-", suffix=".tmp")
+            try:
+                with os.fdopen(fd, "wb") as f:
+                    pickle.dump(data, f, protocol=pickle.HIGHEST_PROTOCOL)
+                os.replace(tmp, cdir / _CATALOG_FILENAME)
+            except BaseException:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
+        except OSError:
+            logger.warning("Could not save the memory catalog of %s", self.root, exc_info=True)
+            return
+        self.saved_at = time.monotonic()
+        self.unsaved = 0
+
+    def save_tombstones(self) -> None:
+        cdir = catalog_dir(self.root)
+        cdir.mkdir(parents=True, exist_ok=True)
+        text = json.dumps(sorted(self.tombstones), ensure_ascii=False)
+        fd, tmp = tempfile.mkstemp(dir=cdir, prefix=".tombstones-", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(text)
+            os.replace(tmp, cdir / _TOMBSTONES_FILENAME)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+
+    # -- 見直し --
+    def refresh(self, force: bool = False) -> None:
+        with self.lock:
+            now = time.monotonic()
+            self.used_at = now
+            if self.loaded and not force and now - self.swept_at < _CATALOG_SWEEP_SECONDS:
+                return
+            if not self.loaded:
+                self._load_persisted()
+            found = _scan_root(self.root)
+            changed = [
+                (key, info) for key, info in found.items() if (hit := self.files.get(key)) is None or hit[0] is None or hit[0] != info[3]
+            ]
+            removed = [key for key in self.files if key not in found]
+            for key in removed:
+                del self.files[key]
+            if changed:
+                self._read(changed)
+            if changed or removed or not self.loaded:
+                self._rebuild_order()
+                self.unsaved += len(changed) + len(removed)
+            self.loaded = True
+            self.swept_at = time.monotonic()
+            if self.unsaved and (self.unsaved >= _CATALOG_SAVE_BATCH or self.swept_at - self.saved_at >= _CATALOG_SAVE_SECONDS):
+                self._save()
+
+    def _read(self, changed: list[tuple[str, tuple[str, str | None, int, tuple[int, int]]]]) -> None:
+        def one(item):
+            key, (path, owner, _order, stamp) = item
+            try:
+                mem = _load_uncached(Path(path), owner)
+            except (OSError, UnicodeDecodeError):
+                return key, None, None
+            # 書いたばかりのファイルは、同じ時刻の刻みで同じ大きさに書き直されると気付けないので、次も読み直す。
+            racy = time.time_ns() - stamp[0] < _RACY_NS
+            return key, (None if racy else stamp), mem
+
+        if len(changed) > 64:
+            with ThreadPoolExecutor(max_workers=8, thread_name_prefix="memory-catalog") as pool:
+                results = list(pool.map(one, changed))
+        else:
+            results = [one(item) for item in changed]
+        for key, stamp, mem in results:
+            if mem is None:
+                self.files.pop(key, None)
+            else:
+                # 読み直しても中身が同じなら前の Memory を使い続ける（検索・一覧のキャッシュを同一性で引くため）。
+                old = self.files.get(key)
+                if old is not None and old[1] == mem:
+                    mem = old[1]
+                self.files[key] = (stamp, mem)
+
+    def _rebuild_order(self) -> None:
+        mems = [mem for _stamp, mem in self.files.values()]
+        if self.snapshot:
+            mems += [m for key, m in self.snapshot.items() if key not in self.files and key not in self.tombstones]
+        mems.sort(key=_catalog_sort_key)
+        by_name: dict[tuple[str | None, str], Memory] = {}
+        for mem in mems:
+            by_name.setdefault((mem.owner, mem.path.stem), mem)
+        self.ordered = mems
+        self.by_name = by_name
+
+    # -- 写し（スレッドごとのテスト用） --
+    def in_snapshot(self, path: Path) -> bool:
+        key = _rel_key(self.root, path)
+        return key is not None and key in self.snapshot
+
+    def hide(self, path: Path) -> None:
+        """写しの中で消したもの（参照元から来たもの）を隠す。"""
+        key = _rel_key(self.root, path)
+        if key is None:
+            return
+        with self.lock:
+            self.tombstones.add(key)
+            self.save_tombstones()
+            self.swept_at = 0.0
+
+
+_CATALOGS: dict[str, _Catalog] = {}
+_CATALOGS_LOCK = threading.Lock()
+
+
+def _catalog(memory_root: Path) -> _Catalog:
+    root = Path(memory_root).resolve()
+    key = str(root)
+    with _CATALOGS_LOCK:
+        cat = _CATALOGS.get(key)
+        if cat is None:
+            cat = _CATALOGS[key] = _Catalog(root)
+            sandboxes = [c for c in _CATALOGS.values() if c.is_sandbox]
+            if len(sandboxes) > _SANDBOX_CATALOGS_MAX:
+                for old in sorted(sandboxes, key=lambda c: c.used_at)[: len(sandboxes) - _SANDBOX_CATALOGS_MAX]:
+                    if old is not cat:
+                        _CATALOGS.pop(str(old.root), None)
+    return cat
+
+
+def _catalog_touch(memory_root: Path) -> None:
+    """このプロセスで書いた・消した後に呼ぶ（次の呼び出しでファイルを見直す）。"""
+    _catalog(memory_root).swept_at = 0.0
+
+
+def forget_catalog(memory_root: Path) -> None:
+    """カタログをプロセスから手放す（写しのフォルダを消した後など）。"""
+    with _CATALOGS_LOCK:
+        _CATALOGS.pop(str(Path(memory_root).resolve()), None)
+
+
+def catalog_memories(memory_root: Path) -> list[Memory]:
+    """memory_root の全メモリー（共通 → ユーザー、type の順 → 名前の順。公開範囲は見ない）。"""
+    if not Path(memory_root).is_dir():
+        return []
+    cat = _catalog(memory_root)
+    cat.refresh()
+    return cat.ordered
+
+
+def memory_stamps(memory_root: Path) -> dict[Path, float]:
+    """ファイルのあるメモリーの更新時刻（秒）。設定ダッシュボードの一覧用（ファイルごとに stat しない）。"""
+    cat = _catalog(memory_root)
+    cat.refresh()
+    with cat.lock:
+        items = list(cat.files.values())
+    result: dict[Path, float] = {}
+    for stamp, mem in items:
+        if stamp is None:
+            # 書いたばかりで時刻を確定していないもの（数件）だけ、実際の更新時刻を見る。
+            try:
+                result[mem.path] = mem.path.stat().st_mtime
+            except OSError:
+                result[mem.path] = time.time()
+        else:
+            result[mem.path] = stamp[0] / 1e9
+    return result
+
+
+def _remove_file(memory_root: Path, path: Path) -> None:
+    """メモリーのファイルを消す（写しでは、参照元から来たものも隠す）。無ければ FileNotFoundError。"""
+    cat = _catalog(memory_root)
+    if cat.is_sandbox:
+        cat.refresh()
+        existed = path.exists()
+        if existed:
+            path.unlink()
+        elif not cat.in_snapshot(path):
+            raise FileNotFoundError(str(path))
+        cat.hide(path)
+    else:
+        path.unlink()
+    _catalog_touch(memory_root)
+
+
+def _memory_text(memory_root: Path, mem: Memory) -> str:
+    """メモリーのファイルの全文（写しの中の参照元から来たものは、読んだ内容から組み立てる）。"""
+    try:
+        return mem.path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        cat = _catalog(memory_root)
+        if not cat.is_sandbox or not cat.in_snapshot(mem.path):
+            raise
+    return _serialize(
+        mem.name,
+        mem.description,
+        mem.memory_type,
+        mem.content,
+        created=mem.created or _now(),
+        updated=mem.updated or _now(),
+        sources=mem.sources,
+        visibility=None if mem.owner is None else mem.visibility,
+        author=mem.author,
+        updated_by=mem.updated_by,
+        visibility_pinned=mem.visibility_pinned,
+        in_system_prompt=mem.in_system_prompt,
+    )
+
+
+def create_snapshot(source_root: Path, dest_root: Path, meta: dict | None = None) -> int:
+    """source_root の今の全メモリーを、dest_root の写し（スレッドごとのテスト用）の元として固定する。件数を返す。
+
+    ファイルは写さず、読み込んだ一覧（パスを dest_root に置き換えたもの）を users/_catalog/snapshot.pickle に残す。
+    """
+    source = Path(source_root).resolve()
+    dest = Path(dest_root).resolve()
+    memories: dict[str, Memory] = {}
+    for mem in catalog_memories(source):
+        key = _rel_key(source, mem.path)
+        if key is not None:
+            memories[key] = dc_replace(mem, path=dest / key)
+    cdir = catalog_dir(dest)
+    cdir.mkdir(parents=True, exist_ok=True)
+    data = {"version": _CATALOG_VERSION, "root": str(dest), "memories": memories, "meta": meta or {}}
+    fd, tmp = tempfile.mkstemp(dir=cdir, prefix=".snapshot-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            pickle.dump(data, f, protocol=pickle.HIGHEST_PROTOCOL)
+        os.replace(tmp, cdir / SNAPSHOT_FILENAME)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    forget_catalog(dest)
+    return len(memories)
+
+
 def _iter_memories(memory_root: Path, memory_type: str | None = None, owner: str | None = None) -> list[Memory]:
-    """owner のフォルダ（None なら共通）の対象type配下（省略時は全type）の *.md を走査する。"""
-    types = (memory_type,) if memory_type else MEMORY_TYPES
-    root = scope_root(memory_root, owner)
-    results: list[Memory] = []
-    for t in types:
-        type_dir = root / t
-        if not type_dir.is_dir():
-            continue
-        for entry in sorted(type_dir.glob("*.md")):
-            mem = _load(entry, owner)
-            if mem is not None:
-                results.append(mem)
-    return results
+    """owner（None なら共通）の、対象 type（省略時は全 type）のメモリー（type の順 → 名前の順）。"""
+    if owner is not None:
+        _validate_owner(owner)
+    return [m for m in catalog_memories(memory_root) if m.owner == owner and (memory_type is None or m.path.parent.name == memory_type)]
 
 
 # このターンの処理（メインエージェント・その配下のサブエージェントやツールのスレッド）がメモリーを書いたかの記録。
@@ -756,9 +1140,10 @@ def written_since(memory_root: Path, owner: str | None, since: float) -> bool:
 def list_owners(memory_root: Path) -> list[str]:
     """メモリーのフォルダを持つユーザー（フォルダ名）の一覧（名前順）。"""
     users_dir = memory_root / USERS_DIRNAME
-    if not users_dir.is_dir():
-        return []
-    return sorted(p.name for p in users_dir.iterdir() if p.is_dir() and not _OWNER_FORBIDDEN_RE.search(p.name))
+    owners = {m.owner for m in catalog_memories(memory_root) if m.owner is not None}
+    if users_dir.is_dir():
+        owners |= {p.name for p in users_dir.iterdir() if p.is_dir() and p.name != CATALOG_DIRNAME and not _OWNER_FORBIDDEN_RE.search(p.name)}
+    return sorted(owners)
 
 
 def all_memories(memory_root: Path, memory_type: str | None = None) -> list[Memory]:
@@ -769,10 +1154,8 @@ def all_memories(memory_root: Path, memory_type: str | None = None) -> list[Memo
     """
     if memory_type is not None:
         _validate_type(memory_type)
-    result = _iter_memories(memory_root, memory_type)
-    for owner in list_owners(memory_root):
-        result += _iter_memories(memory_root, memory_type, owner)
-    return result
+    mems = catalog_memories(memory_root)
+    return list(mems) if memory_type is None else [m for m in mems if m.path.parent.name == memory_type]
 
 
 def is_visible_to(mem: Memory, viewer: str | None, policy: MemoryPolicy = DEFAULT_POLICY) -> bool:
@@ -787,7 +1170,25 @@ def is_visible_to(mem: Memory, viewer: str | None, policy: MemoryPolicy = DEFAUL
     if mem.visibility != "shared" or mem.memory_type in policy.private_types():
         return False
     checks = policy.checks_for(mem.memory_type)
-    return not checks or not detect_sensitive(_sensitive_text(mem.description, mem.content, mem.sources), checks)
+    return not checks or not _has_sensitive(mem, checks)
+
+
+# 個人情報・機密の目印の照合結果（メモリーごと・目印の組ごと）。検索のたびに数万件の本文を正規表現で見直さないため
+# （Memory はカタログで同じオブジェクトが返るので、id で引いて同一性を確かめる）。
+_SENSITIVE_CACHE: dict[tuple[int, frozenset[str]], tuple["Memory", bool]] = {}
+_SENSITIVE_CACHE_MAX = 400_000
+
+
+def _has_sensitive(mem: Memory, checks: frozenset[str]) -> bool:
+    key = (id(mem), checks)
+    hit = _SENSITIVE_CACHE.get(key)
+    if hit is not None and hit[0] is mem:
+        return hit[1]
+    found = bool(detect_sensitive(_sensitive_text(mem.description, mem.content, mem.sources), checks))
+    if len(_SENSITIVE_CACHE) >= _SENSITIVE_CACHE_MAX:
+        _SENSITIVE_CACHE.clear()
+    _SENSITIVE_CACHE[key] = (mem, found)
+    return found
 
 
 def is_private_to_owner(mem: Memory, policy: MemoryPolicy = DEFAULT_POLICY) -> bool:
@@ -817,11 +1218,13 @@ def _sorted_for(memories: list[Memory], viewer: str | None, policy: MemoryPolicy
 def _find_memory(memory_root: Path, name: str, owner: str | None = None) -> Memory | None:
     """owner のフォルダ（None なら共通）の中で、name だけを手がかりに4type横断でメモリーを探す。"""
     _validate_name(name)
-    for memory_type in MEMORY_TYPES:
-        candidate = _safe_memory_path(memory_root, memory_type, name, owner)
-        if candidate.is_file():
-            return _load(candidate, owner)
-    return None
+    if owner is not None:
+        _validate_owner(owner)
+    if not Path(memory_root).is_dir():
+        return None
+    cat = _catalog(memory_root)
+    cat.refresh()
+    return cat.by_name.get((owner, name))
 
 
 def find_memory(memory_root: Path, name: str, owner: str | None = None) -> Memory | None:
@@ -830,6 +1233,7 @@ def find_memory(memory_root: Path, name: str, owner: str | None = None) -> Memor
 
 
 def _rebuild_scope_index(memory_root: Path, owner: str | None) -> None:
+    _catalog_touch(memory_root)
     root = scope_root(memory_root, owner)
     memories = sorted(_iter_memories(memory_root, owner=owner), key=lambda m: (m.memory_type, m.name))
     lines = [
@@ -847,109 +1251,14 @@ def _rebuild_scope_index(memory_root: Path, owner: str | None) -> None:
             lines.append(entry[:_INDEX_ENTRY_MAX_CHARS])
     root.mkdir(parents=True, exist_ok=True)
     (root / _INDEX_FILENAME).write_text("\n".join(lines) + "\n", encoding="utf-8")
-    _write_pins(root, [m.path for m in memories if m.in_system_prompt])
-
-
-# 「システムプロンプトに表示」の印（frontmatter の in_system_prompt）があるメモリーのファイルの一覧。索引 MEMORY.md と
-# 同じ場所（共通は memory_dir 直下、ユーザーの分は users/<ユーザー>/ 直下）に置く。印は各ファイルの frontmatter にしか
-# 無いため、一覧が無いとチャットを開くたびに全メモリー（数万件になりうる）を確かめることになる。
-# 索引を作り直すとき（保存・更新・削除・種類の変更・コピー）と印の付け外しで書き直す。ファイルを手で書き換えて
-# 印を付けた場合は、次にそのフォルダの索引を作り直すまで（または rebuild_all_indexes で）載らない。
-_PINS_FILENAME = "SYSTEM_PROMPT_PINS.json"
-# 一覧の読み込みから書き戻しまでを 1 つにまとめるため再入可能にする（set_in_system_prompt が中で _write_pins を呼ぶ）。
-_PINS_LOCK = threading.RLock()
-
-
-def _pin_entry(root: Path, path: Path) -> str | None:
-    """一覧に書く形（"<type>/<name>.md"）。root/<type>/ の直下でなければ None。"""
-    try:
-        rel = path.relative_to(root)
-    except ValueError:
-        return None
-    parts = rel.parts
-    if len(parts) != 2 or parts[0] not in MEMORY_TYPES or not parts[1].endswith(".md"):
-        return None
-    return f"{parts[0]}/{parts[1]}"
-
-
-def _write_pins(root: Path, paths: list[Path]) -> None:
-    """root（共通または1ユーザーのフォルダ）の印の一覧を paths で置き換える（中身が同じなら書かない）。"""
-    entries = sorted({e for e in (_pin_entry(root, p) for p in paths) if e is not None})
-    text = json.dumps({"version": 1, "paths": entries}, ensure_ascii=False, indent=1) + "\n"
-    target = root / _PINS_FILENAME
-    with _PINS_LOCK:
-        try:
-            if target.read_text(encoding="utf-8") == text:
-                return
-        except (OSError, UnicodeDecodeError):
-            pass
-        root.mkdir(parents=True, exist_ok=True)
-        # 読む側（別のプロセスのチャット）が書きかけを読まないよう、同じフォルダに書いてから置き換える。
-        fd, tmp = tempfile.mkstemp(dir=root, prefix=".pins-", suffix=".tmp")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.write(text)
-            os.replace(tmp, target)
-        except BaseException:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            raise
-
-
-def _read_pins(root: Path) -> list[Path] | None:
-    """root の印の一覧（ファイルのパス）。一覧が無い・壊れているなら None。"""
-    try:
-        data = json.loads((root / _PINS_FILENAME).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    raw = data.get("paths") if isinstance(data, dict) else None
-    if not isinstance(raw, list):
-        return None
-    paths: list[Path] = []
-    for item in raw:
-        if not isinstance(item, str):
-            continue
-        parts = item.split("/")
-        # 一覧を手で書き換えられても、root/<type>/<name>.md 以外は読まない。
-        if len(parts) != 2 or parts[0] not in MEMORY_TYPES or not parts[1].endswith(".md") or "\\" in parts[1]:
-            continue
-        paths.append(root / parts[0] / parts[1])
-    return paths
-
-
-def _scope_pins(memory_root: Path, owner: str | None) -> list[Path]:
-    """共通（owner=None）または1ユーザーの、印のあるファイルのパス。一覧が無ければそのフォルダを1回だけ走査して作る。"""
-    root = scope_root(memory_root, owner)
-    paths = _read_pins(root)
-    if paths is None:
-        if not root.is_dir():
-            return []
-        found = [m.path for m in _iter_memories(memory_root, owner=owner) if m.in_system_prompt]
-        _write_pins(root, found)
-        logger.info("Rebuilt %s for %s (%d pinned)", _PINS_FILENAME, root, len(found))
-        return found
-    return paths
 
 
 def pinned_memories(memory_root: Path) -> list[Memory]:
     """「システムプロンプトに表示」の印のあるメモリー（共通と全ユーザー。公開範囲は見ない）。
 
-    印の一覧（SYSTEM_PROMPT_PINS.json）にあるファイルだけを読む。一覧にあっても消えた・印が外れたものは除く。
+    カタログ（catalog_memories）から引く（チャットを開くたびに全ファイルを読まない）。
     """
-    if not memory_root.is_dir():
-        return []
-    result: list[Memory] = []
-    for owner in (None, *list_owners(memory_root)):
-        for path in _scope_pins(memory_root, owner):
-            try:
-                mem = _load(path, owner)
-            except OSError:
-                continue
-            if mem is not None and mem.in_system_prompt:
-                result.append(mem)
-    return result
+    return [m for m in catalog_memories(memory_root) if m.in_system_prompt]
 
 
 def rebuild_index(memory_root: Path, owner: str | None = None) -> None:
@@ -1200,8 +1509,10 @@ def _rewrite(
         if mem.owner is None
         else resolve_visibility(memory_type, visibility, description, content, sources, policy_for(memory_root))[0]
     )
-    frontmatter, _ = _split_frontmatter(mem.path.read_text(encoding="utf-8"))
-    created = frontmatter.get("created") if frontmatter else None
+    created = mem.created
+    if created is None:
+        frontmatter, _ = _split_frontmatter(_memory_text(memory_root, mem))
+        created = frontmatter.get("created") if frontmatter else None
     path = _safe_memory_path(memory_root, memory_type, mem.name, mem.owner)
     ensure_dirs(memory_root, mem.owner)
     path.write_text(
@@ -1222,7 +1533,8 @@ def _rewrite(
         encoding="utf-8",
     )
     if path != mem.path:
-        mem.path.unlink()
+        _remove_file(memory_root, mem.path)
+    _catalog_touch(memory_root)
     if rebuild:
         rebuild_index(memory_root, mem.owner)
     _note_write(mem.name)
@@ -1254,7 +1566,7 @@ def delete_memories(memory_root: Path, mems: list[Memory]) -> BulkResult:
     owners: set[str | None] = set()
     for mem in mems:
         try:
-            mem.path.unlink()
+            _remove_file(memory_root, mem.path)
         except FileNotFoundError:
             failed.append((mem.owner, mem.name, "not found"))
             continue
@@ -1327,14 +1639,13 @@ def set_in_system_prompt(memory_root: Path, mems: list[Memory], value: bool) -> 
     """メモリーの「システムプロンプトに表示」（frontmatter の in_system_prompt）をまとめて付け外しする。
 
     設定ダッシュボード用。説明・本文・公開範囲・更新日時は変えない（frontmatter のこのキーだけを書き換える）。
-    索引 MEMORY.md には載せない情報のため、索引は作り直さず、印の一覧（SYSTEM_PROMPT_PINS.json）だけを直す。
+    索引 MEMORY.md には載せない情報のため、索引は作り直さない。
     """
     done: list[Memory] = []
     failed: list[tuple[str | None, str, str]] = []
-    changed: dict[str | None, list[Path]] = {}
     for mem in mems:
         try:
-            text = mem.path.read_text(encoding="utf-8")
+            text = _memory_text(memory_root, mem)
             frontmatter, body = _split_frontmatter(text)
             if frontmatter is None:
                 raise ValueError("the frontmatter cannot be read")
@@ -1343,6 +1654,7 @@ def set_in_system_prompt(memory_root: Path, mems: list[Memory], value: bool) -> 
             else:
                 frontmatter.pop("in_system_prompt", None)
             header = yaml.safe_dump(frontmatter, allow_unicode=True, sort_keys=False)
+            mem.path.parent.mkdir(parents=True, exist_ok=True)
             mem.path.write_text(f"---\n{header}---\n\n{body.rstrip()}\n", encoding="utf-8")
         except FileNotFoundError:
             failed.append((mem.owner, mem.name, "not found"))
@@ -1351,18 +1663,7 @@ def set_in_system_prompt(memory_root: Path, mems: list[Memory], value: bool) -> 
             failed.append((mem.owner, mem.name, str(e)))
             continue
         done.append(mem)
-        changed.setdefault(mem.owner, []).append(mem.path)
-    # 印の一覧（SYSTEM_PROMPT_PINS.json）も合わせる（チャットを開くときはこの一覧だけを見る）。
-    for owner, paths in changed.items():
-        root = scope_root(memory_root, owner)
-        # 読んでから書き戻すまでの間に別の付け外しが入ると、その変更を上書きして消してしまうのでロックの中で行う。
-        with _PINS_LOCK:
-            current = _scope_pins(memory_root, owner)
-            if value:
-                _write_pins(root, [*current, *paths])
-            else:
-                removed = set(paths)
-                _write_pins(root, [p for p in current if p not in removed])
+    _catalog_touch(memory_root)
     logger.info("set_in_system_prompt: value=%s changed=%d failed=%d", value, len(done), len(failed))
     return BulkResult(tuple(done), tuple(failed))
 
@@ -1370,7 +1671,9 @@ def set_in_system_prompt(memory_root: Path, mems: list[Memory], value: bool) -> 
 def _find_memory_other_type(memory_root: Path, mem: Memory, memory_type: str) -> bool:
     """mem を memory_type へ移す先に、同じ名前の別のファイルがあるか（壊れた重複を上書きしないため）。"""
     target = _safe_memory_path(memory_root, memory_type, mem.name, mem.owner)
-    return target != mem.path and target.exists()
+    if target == mem.path:
+        return False
+    return target.exists() or any(m.path == target for m in catalog_memories(memory_root))
 
 
 def copy_memory(
@@ -1432,6 +1735,7 @@ def copy_memory(
         ),
         encoding="utf-8",
     )
+    _catalog_touch(memory_root)
     if rebuild:
         rebuild_index(memory_root, owner)
     logger.info("copy_memory: name=%s type=%s owner=%s", mem.name, mem.memory_type, owner)
@@ -1455,7 +1759,7 @@ def delete_memory(memory_root: Path, name: str, owner: str | None = None) -> Pat
     mem = _find_memory(memory_root, name, owner)
     if mem is None:
         raise ValueError(f"Memory not found: {name}")
-    mem.path.unlink()
+    _remove_file(memory_root, mem.path)
     rebuild_index(memory_root, owner)
     _note_write(name)
     logger.info("delete_memory: name=%s owner=%s", name, owner)
@@ -1515,20 +1819,21 @@ def _normalize_text(text: str) -> str:
     return unicodedata.normalize("NFKC", text).lower()
 
 
-# 部分一致検索用に正規化した name/description/content のキャッシュ（_TOKEN_CACHE と同じく id で引いて同一性を確かめる。
-# Memory は _LOAD_CACHE で同じオブジェクトが返るため、ファイルが変わらない限り正規化し直さない）。
-_HAYSTACK_CACHE: dict[int, tuple["Memory", str]] = {}
-_HAYSTACK_CACHE_MAX = 20000
+# 部分一致検索用に正規化した name/description/content のキャッシュ（キーは (名前, 説明, 本文)。同じ内容なら、
+# 参照元とスレッドごとの写しのように別の Memory でも正規化し直さない）。
+_HAYSTACK_CACHE: dict[tuple[str, str, str], str] = {}
+_HAYSTACK_CACHE_MAX = 200_000
 
 
 def _haystack(mem: Memory) -> str:
-    hit = _HAYSTACK_CACHE.get(id(mem))
-    if hit is not None and hit[0] is mem:
-        return hit[1]
+    key = (mem.name, mem.description, mem.content)
+    hit = _HAYSTACK_CACHE.get(key)
+    if hit is not None:
+        return hit
     text = _normalize_text(f"{mem.name}\n{mem.description}\n{mem.content}")
     if len(_HAYSTACK_CACHE) >= _HAYSTACK_CACHE_MAX:
         _HAYSTACK_CACHE.clear()
-    _HAYSTACK_CACHE[id(mem)] = (mem, text)
+    _HAYSTACK_CACHE[key] = text
     return text
 
 
@@ -1570,9 +1875,9 @@ _ASCII_WORD_RE = re.compile(r"[a-z0-9][a-z0-9_.\-]*")
 _NON_ASCII_RUN_RE = re.compile(r"[^\x00-\x7f\s、。，．・「」『』（）【】［］〔〕！？：；…〜“”‘’]+")
 # 本文から手がかりを取る文字数（長い本文で検索が遅くならないように）。
 _RELEVANCE_BODY_CHARS = 4000
-# 1件のメモリーの手がかりのキャッシュ（Memory は _LOAD_CACHE で同じオブジェクトが返るため、id で引いて同一性を確かめる）。
-_TOKEN_CACHE: dict[int, tuple[Memory, frozenset[str], frozenset[str]]] = {}
-_TOKEN_CACHE_MAX = 20000
+# 1件のメモリーの手がかりのキャッシュ（キーは (名前, 説明, 本文)。参照元と写しで同じ内容なら作り直さない）。
+_TOKEN_CACHE: dict[tuple[str, str, str], tuple[frozenset[str], frozenset[str]]] = {}
+_TOKEN_CACHE_MAX = 200_000
 # ひらがなだけの bigram（「くだ」「ださ」「しま」「ます」等）は文法の部分で、どの依頼文にも現れるため手がかりにしない
 # （手がかりにすると、関係の無い依頼でも「ください」を含むメモリーが毎回当たっていた）。
 _HIRAGANA_ONLY_RE = re.compile(r"[\u3041-\u309f\u30fc]+")
@@ -1612,14 +1917,15 @@ def _text_tokens(text: str) -> set[str]:
 
 def _memory_tokens(mem: Memory) -> tuple[frozenset[str], frozenset[str]]:
     """(名前・説明の手がかり, 本文の手がかり)。"""
-    hit = _TOKEN_CACHE.get(id(mem))
-    if hit is not None and hit[0] is mem:
-        return hit[1], hit[2]
+    key = (mem.name, mem.description, mem.content)
+    hit = _TOKEN_CACHE.get(key)
+    if hit is not None:
+        return hit
     head = frozenset(_text_tokens(f"{mem.name}\n{mem.description}"))
     body = frozenset(_text_tokens(mem.content[:_RELEVANCE_BODY_CHARS]))
     if len(_TOKEN_CACHE) >= _TOKEN_CACHE_MAX:
         _TOKEN_CACHE.clear()
-    _TOKEN_CACHE[id(mem)] = (mem, head, body)
+    _TOKEN_CACHE[key] = (head, body)
     return head, body
 
 

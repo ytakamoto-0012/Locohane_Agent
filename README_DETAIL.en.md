@@ -593,7 +593,8 @@ and WAL cannot be used). Use "Data backup" (in the settings dashboard section) t
 | `data/checkpoints.sqlite` | LangGraph conversation state (the history of all threads) | When past conversation history is no longer needed | Delete the file (while the app is stopped) |
 | `data/chat_threads.sqlite` | Metadata for the conversation thread list (left sidebar) and resuming (thread names, owners, Chainlit Step history), and the ledger of monthly token usage per user (generation in `token_usage_monthly`, embeddings in `embedding_usage_monthly`; for "Usage & cost" in the settings dashboard). A separate file from `checkpoints.sqlite` (see `[thread_store]`) | When the list/resume feature is no longer needed | Delete the file (while the app is stopped; `checkpoints.sqlite` itself remains, so conversation state is not lost) |
 | `data/logs/app.log` | App operation log | Any time | Delete the file |
-| `data/memory/` | Persistent memory (common `user`/`feedback`/`project`/`reference` subfolders + the `MEMORY.md` index, and per-user `users/<user>/`) | When the accumulated memories are no longer needed | Delete the folder contents (`MEMORY.md` is regenerated on the next save). For one user only, delete `users/<user>/` |
+| `data/memory/` | Persistent memory (common `user`/`feedback`/`project`/`reference` subfolders + the `MEMORY.md` index, per-user `users/<user>/`, and the catalog of what was read `users/_catalog/`) | When the accumulated memories are no longer needed | Delete the folder contents (`MEMORY.md` is regenerated on the next save, `users/_catalog/` on the next use). For one user only, delete `users/<user>/` |
+| `data/<instance name>/memory_sandbox/` | Per-thread copies of memory while referring to another instance's memory (see "Persistent memory") | Normally not needed (removed with the thread and by the retention) | "Delete all thread copies" on the "Memories" screen of the settings dashboard, or stop the app and delete the folder |
 | `data/vector_db/` | The vector DB's `catalog.sqlite` (collection definitions, records of ingested files), the vectors `vectors.sqlite` with `backend = sqlite_vec`, the keyword index of the text `keywords/<collection name>.sqlite` (one file per collection), and the ingestion journal `ingest_journal.sqlite` that records files left half-written by a forced termination (`[vector_db] dir`). `catalog.sqlite` also holds references to collections of other instances (the `collection_refs` table). The source documents themselves are not copied | When a collection is no longer needed | Delete the collection on the Knowledge screen of the settings dashboard (to delete the whole folder, stop the app and the admin tool's ingestion first; with `backend = qdrant` the vectors remain on the Qdrant side) |
 | `data/plans/` | Detailed plan Markdown when `create_plan` is passed the `detail_markdown` argument (`[paths] plans_dir`) | When old plans are no longer needed | Delete the folder contents |
 | `data/skill_drafts/<username>/` | Per-user draft skills created by skill-creator (`<skill name>/`) and their evaluation results (`_workspace/`). `[skill_creator] draft_dir`. Rejected drafts also remain as records (not shown in the list) | When there are unneeded drafts | Delete the draft folder (the creator can also delete it with `delete_draft.py` of skill-creator). Not deleted automatically |
@@ -1268,9 +1269,16 @@ The logic is centralized in `src/memory.py`, and the 6 tools in `src/tools/memor
   always follows them (`render_system_prompt_memories` in `src/memory.py`; only for users who can see them; beyond
   `[memory] system_prompt_max_chars` (default 6000 characters) they are only named and read with `read_memory`). The mark is
   kept through AI updates, type changes and copies. It is assembled at the start of each conversation, so changes apply from
-  the next conversation.
-- Memory files are re-read only when their modification time or size changed (`_load` in `src/memory.py`), so the automatic
-  search on every turn does not re-read every file.
+  the next conversation. Which memories are marked is looked up in the catalog below (a mark added by hand-editing a file is
+  also picked up from the next conversation).
+- **Memory catalog** (`_Catalog` in `src/memory.py`): the app keeps every memory as read in its process, and on each use scans the
+  folders and re-reads only files whose modification time or size changed (hand edits and deletions show up immediately). The
+  catalog is also saved to `data/memory/users/_catalog/catalog.pickle` and used after a restart (if missing or broken, every file
+  is read again). It is loaded in the background right after the app starts. This keeps tens of thousands of memories usable: with
+  30,000 memories here, loading every memory after a restart takes about 0.4 s (about 10 s when reading every file without the
+  catalog), checking the folders on each use about 0.1 s, one automatic search about 0.3 s (about 1.3 s for the first one after a
+  restart, which prepares the search; it is done in the background right after startup), and building the system prompt when a
+  chat opens about 0.1 s.
 - **Memories with source files (`source_files`)**: when recording values, table rows or key points with page numbers
   read from files, pass those files (absolute paths or `@N`) in `source_files` of `create_memory`/`update_memory`.
   The tool records their current sha256 and size in `sources` of the frontmatter (at most 10 files; the body is
@@ -1308,15 +1316,21 @@ The logic is centralized in `src/memory.py`, and the 6 tools in `src/tools/memor
   before an edit or deletion is kept in `instances/<instance name>/backups/memory/<owner (_common for common)>/<memory name>/`
   up to `[admin] backup_keep` generations, and the change history records `memory_create`/`memory_update`/`memory_delete`.
   Changes take effect from the next conversation (no restart needed for a running instance).
-- **Referring to another instance's memory** (`[memory] reference_instance`, `src/memory_reference.py`): for a test instance that should use the current
-  memory of another instance (such as production) as is, without keeping what is saved during tests. When an instance name is set in the settings
-  dashboard, the app copies the source's whole `memory_dir` to `${common_data_dir}/memory_reference` at startup and uses it as this instance's memory
-  (including the index, the "Show in the system prompt" marks and per-user memories). Saves and updates in this instance (the AI's `create_memory`,
-  the recorder's review, edits on the settings dashboard) go only into the copy and are discarded at the next start. The source memory is only read,
-  never written. This instance's own `memory_dir` is not touched, so clearing the setting and restarting returns to it. If the source itself refers to
-  another instance, the source's own `memory_dir` is copied (references are not followed). A missing instance or the instance itself is an error when
-  the settings are loaded. While referring, the "Memory" screen of the settings dashboard shows the source, the copy time, the count and that changes
-  are discarded at the next start.
+- **Referring to another instance's memory** (`src/memory_reference.py`): for trying out a test instance with the memory of another instance (such as
+  production) without keeping what is saved during tests. Choose the source under "Refer to another instance's memory (for testing)" on the "Memories"
+  screen of the settings dashboard (stored in `${common_data_dir}/memory_reference.json`; it takes effect immediately, no restart needed).
+  - Each conversation thread uses a copy of the source fixed when that thread first used memory (later changes to the source do not reach that
+    thread; a new thread starts from the current contents). Copies are in `${common_data_dir}/memory_sandbox/<thread ID>/`. Files are not copied
+    one by one: only the list of the source's memories (`users/_catalog/snapshot.pickle`) is saved, and only memories saved or updated in that thread
+    are written as files (deleted ones are hidden by `tombstones.json`). Making a copy of 30,000 memories takes about a second.
+  - Saves, updates and deletions in that thread (the AI's `create_memory` etc., the recorder's review) go only into the copy; neither the source nor
+    this instance's own `memory_dir` changes. Reopening the same thread later continues with that thread's copy.
+  - A copy is deleted together with its thread. While referring, the thread retention (`[thread_store] retention_days`) is fixed to 1 day, so threads
+    older than a day and their copies are removed automatically (it returns to the setting when the reference is cleared). Changing the source or
+    clearing the reference deletes all existing copies; the "Delete all thread copies" button does too.
+  - Visibility and rank rules are this instance's. The source and the copies cannot be read by the AI's Read, Grep and so on (they contain other
+    users' private memories).
+  - The list and edits on the settings dashboard are this instance's own memory (not used in conversations while referring).
 
 - **Glossary (`save_glossary_term`)**: when asked to "learn" a dictionary file (xlsx/csv, etc.), the LLM used to put it
   into one `reference` memory with `create_memory` and only point to the file without writing the meanings, so terms are
@@ -2818,7 +2832,6 @@ The comments in config.ini are written in Japanese (authoritative). The settings
 | `[memory]` | `shared_criteria` / `private_criteria` | Criteria given to the LLM (any language, line breaks allowed; the default wording if empty; "Polish with AI" on the settings dashboard turns them into a bullet list in the display language) | `MEMORY_SHARED_CRITERIA` / `MEMORY_PRIVATE_CRITERIA` |
 | `[memory]` | `recall_enabled` / `recall_mode` / `recall_max_results` / `recall_excerpt_chars` | Automatic memory search at the start of a conversation (first message only) on/off (default true), how it goes in (default `explore` = delegated to the explore sub-agent, only the points that apply; `direct` = the search result as is), the maximum number of hits (default 8) and the length of the body excerpt (default 300; 0 shows only the description; direct only). See "Persistent memory" | `MEMORY_RECALL_ENABLED` / `MEMORY_RECALL_MODE` / `MEMORY_RECALL_MAX_RESULTS` / `MEMORY_RECALL_EXCERPT_CHARS` |
 | `[memory]` | `review_enabled` / `review_min_tool_calls` / `review_max_iterations` / `review_timeout_seconds` | Review of what to remember at the end of a task on/off (default true), the minimum number of tool calls to review (default 1; 0 reviews every turn), the maximum model calls of the recorder (default 4) and its time limit (default 300 seconds; 0 or less means no limit). See "Persistent memory" | `MEMORY_REVIEW_ENABLED` / `MEMORY_REVIEW_MIN_TOOL_CALLS` / `MEMORY_REVIEW_MAX_ITERATIONS` / `MEMORY_REVIEW_TIMEOUT_SECONDS` |
-| `[memory]` | `reference_instance` | Refer to another instance's memory (instance name; empty uses this instance's own memory). The source memory is copied at startup and used; saves and updates in this instance are discarded at the next start. The source is never written. For test instances. See "Persistent memory" | `MEMORY_REFERENCE_INSTANCE` |
 | `[memory]` | `system_prompt_max_chars` | The total limit of the bodies of memories set to "Show in the system prompt" on the settings dashboard (default 6000 characters) | `MEMORY_SYSTEM_PROMPT_MAX_CHARS` |
 | `[memory]` | `user_ranks` / `default_rank` | User ranks used to prioritize memories (`{"username": rank}`; an integer of 0 or more, larger is more senior; when memories disagree, the higher rank is followed; can also be set on the "Users" screen of the settings dashboard), and the rank of users without one and of common memories (default 1). See "Persistent memory" | `MEMORY_USER_RANKS` / `MEMORY_DEFAULT_RANK` |
 | `[memory]` | `force_private_checks` | List of checks that force `private` regardless of the type setting (`email` / `phone` / `card_id` / `credential` / `confidential_label` / `personal_path`; default `["card_id", "credential"]`) | `MEMORY_FORCE_PRIVATE_CHECKS` |

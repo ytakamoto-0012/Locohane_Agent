@@ -459,6 +459,9 @@ input.narrow { width: 80px; }
 .run-fail > summary, .run-error > summary { color: var(--danger); }
 .run-pass > summary { color: var(--ok); }
 .warn-box { border: 1px solid var(--warn); color: var(--warn); border-radius: var(--radius); padding: 6px 10px; }
+.memory-reference-panel { margin: 8px 0; }
+.memory-reference-panel > summary { cursor: pointer; font-weight: 600; }
+#memory-reference-info { white-space: pre-line; }
 .ok-text { color: var(--ok); }
 .placement { margin: 6px 0; font-size: 13px; }
 .promote-box { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 12px; }

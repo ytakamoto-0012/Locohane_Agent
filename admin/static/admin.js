@@ -2881,6 +2881,65 @@ function memoryOwnerLabel(owner) {
   return owner || _t("（共通）");
 }
 
+// 別のインスタンスのメモリーの参照（テスト用。src/memory_reference.py）の欄。
+// 参照中は会話スレッドごとの写し（data/<インスタンス>/memory_sandbox/<スレッド>/）を使い、スレッドの保持期間は 1 日になる。
+function renderMemoryReference(root, ref, candidates, container, open) {
+  const panel = $("#memory-reference-panel", root);
+  const select = $("#memory-reference-select", root);
+  const info = $("#memory-reference-info", root);
+  const error = $("#memory-reference-error", root);
+  const names = [...candidates];
+  if (ref.instance && !names.includes(ref.instance)) names.push(ref.instance); // 消えたインスタンスを参照したまま
+  for (const n of names) select.appendChild(el("option", { value: n, text: n }));
+  select.value = ref.instance || "";
+  if (ref.instance) {
+    panel.open = true;
+    const lines = [
+      _t("インスタンス {0} のメモリーを参照しています（参照元: {1}）。", ref.instance, ref.source || "?"),
+      _t("会話スレッドの保持期間は {0} 日に固定しています（設定は {1} 日）。{0} 日より前のスレッドは削除されます。", ref.forced_retention_days, ref.thread_retention_days),
+      _t("スレッドの写し: {0} 件。下の一覧はこのインスタンス自身のメモリーで、参照中の会話では使いません。", ref.sandboxes),
+    ];
+    info.textContent = lines.join("\n");
+    info.hidden = false;
+  }
+  if (ref.error) error.textContent = _t("参照元を使えません: {0}", ref.error);
+  const reload = async () => {
+    container.innerHTML = "";
+    await renderMemories(container, open);
+  };
+  $("#memory-reference-save", root).addEventListener("click", async () => {
+    const target = select.value;
+    if (target === (ref.instance || "")) return;
+    const msg = target
+      ? _t("インスタンス {0} のメモリーを参照します。会話スレッドの保持期間は {1} 日になり、{1} 日より前の会話スレッドは削除されます。今あるスレッドの写しも削除します。よろしいですか？", target, ref.forced_retention_days ?? 1)
+      : _t("参照をやめます。スレッドの写しはすべて削除され、会話スレッドの保持期間は元の設定に戻ります。よろしいですか？");
+    if (!confirm(msg)) {
+      select.value = ref.instance || "";
+      return;
+    }
+    error.textContent = "";
+    try {
+      await api(`/api/instances/${encodeURIComponent(currentInstanceName)}/memory-reference`, {
+        method: "PUT",
+        body: { instance: target },
+      });
+      await reload();
+    } catch (e) {
+      error.textContent = e.message;
+    }
+  });
+  $("#memory-reference-clear", root).addEventListener("click", async () => {
+    if (!confirm(_t("会話スレッドごとのメモリーの写しをすべて削除します。そのスレッドで保存・更新したメモリーは消え、次に使うときに参照元から写し直します。よろしいですか？"))) return;
+    error.textContent = "";
+    try {
+      await api(`/api/instances/${encodeURIComponent(currentInstanceName)}/memory-reference/clear-copies`, { method: "POST" });
+      await reload();
+    } catch (e) {
+      error.textContent = e.message;
+    }
+  });
+}
+
 // open: 描画後に編集欄で開くメモリー（{name, owner}。保存直後に開き直す用）。
 async function renderMemories(container, open) {
   container.appendChild(clone("tpl-memories"));
@@ -2888,15 +2947,7 @@ async function renderMemories(container, open) {
   const form = $("#memory-form", root);
   const data = await api(memoriesPath());
   $("#memory-dir", root).textContent = data.memory_dir;
-  if (data.reference) {
-    // 別のインスタンスのメモリーを参照している（[memory] reference_instance）。ここに出すのは起動時に写した写し。
-    const ref = data.reference;
-    const box = $("#memory-reference", root);
-    box.textContent =
-      _t("インスタンス {0} のメモリー（{1}）を参照しています。一覧は本体の起動時に写した写しで、このインスタンスでの保存・更新・ここでの編集は次の起動で消え、参照元は書き換えません。", ref.instance, ref.source) +
-      (ref.copied_at ? " " + _t("（写した時刻: {0}、{1} 件）", ref.copied_at, ref.memories ?? "?") : " " + _t("（まだ写していません。本体を起動すると写します）"));
-    box.hidden = false;
-  }
+  renderMemoryReference(root, data.reference || {}, data.reference_candidates || [], container, open);
   for (const type of data.types) {
     $("#memory-type-filter", root).appendChild(el("option", { value: type, text: type }));
     form.elements.type.appendChild(el("option", { value: type, text: type }));

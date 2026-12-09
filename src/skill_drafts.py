@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from .chat_log import resolve_log_username
+from .memory import CATALOG_DIRNAME as _MEMORY_CATALOG_DIRNAME
 from .memory import USERS_DIRNAME as _MEMORY_USERS_DIRNAME
 from .skills import Skill, _parse_frontmatter, _skill_has_scripts, _validate, read_definition_text
 
@@ -151,6 +152,8 @@ def access_error(path: Path, op: DraftOp, config: "Config | None", user: str | N
     モード（readable/full）のときだけ読める。draft_dir 配下以外は常に None。
     他ユーザーのメモリーフォルダ（<memory_dir>/users/<他のユーザー>/）は、どの操作も常にエラー。
     """
+    if _in_protected_memory_dir(path, config):
+        return "Error: this folder holds memories of other users; use the memory tools instead."
     memory_owner = _memory_owner_of(path, config)
     # セッションが無い（eval 等）とき、メモリーのツールは匿名ユーザー（draft_owner_name(None)）として
     # 自分のメモリーを扱う（src/tools/memory_tools.py）。ここでも同じ立場で判定し、自分のフォルダを拒否しない。
@@ -171,6 +174,25 @@ def access_error(path: Path, op: DraftOp, config: "Config | None", user: str | N
     if is_allowed(owner, user, mode, op):
         return None
     return f"Error: you cannot {_OP_LABELS[op]} another user's draft skills ({owner})."
+
+
+def _protected_memory_dirs(config: "Config | None") -> list[Path]:
+    """別のインスタンスのメモリーを参照しているときの、写しの置き場と参照元のメモリー（src/memory_reference.py）。"""
+    from . import memory_reference  # noqa: PLC0415 - memory_reference が config を読むため遅延 import
+
+    try:
+        return memory_reference.protected_dirs(config)
+    except Exception:  # noqa: BLE001 - 判定できなくてもほかのガードは効かせる
+        logger.warning("Could not determine the memory reference folders", exc_info=True)
+        return []
+
+
+def _in_protected_memory_dir(path: Path, config: "Config | None") -> bool:
+    try:
+        resolved = path.resolve()
+    except OSError:
+        return False
+    return any(resolved == d or resolved.is_relative_to(d) for d in _protected_memory_dirs(config))
 
 
 def _memory_users_dir(config: "Config | None") -> Path | None:
@@ -203,9 +225,15 @@ def _other_memory_dirs(config: "Config | None", user: str | None) -> list[Path]:
     try:
         entries = list(users_dir.iterdir())
     except OSError:
-        return []
+        entries = []
     memory_user = user if user is not None else draft_owner_name(None)
-    return [e.resolve() for e in entries if e.is_dir() and e.name != memory_user]
+    dirs = [e.resolve() for e in entries if e.is_dir() and e.name != memory_user]
+    # メモリーの一覧（users/_catalog/。src/memory.py が pickle で読み書きする）は、まだ無くても必ず含める
+    # （作られる前に Python の実行等で置かれたファイルを、本体が読み込まないように）。
+    catalog = (users_dir / _MEMORY_CATALOG_DIRNAME).resolve()
+    if catalog not in dirs:
+        dirs.append(catalog)
+    return dirs
 
 
 def _other_owner_dirs(config: "Config | None", user: str | None, op: DraftOp) -> list[Path]:
@@ -225,9 +253,10 @@ def unreadable_dirs(config: "Config | None", user: str | None) -> list[Path]:
     """user が読み取れない他ユーザーのドラフトフォルダの一覧を返す。
 
     Glob/Grep の再帰検索からの除外と、execute_python_code / run_script の
-    書き込みガード（読み取りも禁止するルート）に使う。
+    書き込みガード（読み取りも禁止するルート）に使う。別のインスタンスのメモリーを参照しているときの写しの置き場と
+    参照元のメモリーも含める（他のユーザーの個人用メモリーを含むため）。
     """
-    return _other_owner_dirs(config, user, "read")
+    return _other_owner_dirs(config, user, "read") + _protected_memory_dirs(config)
 
 
 def unlistable_dirs(config: "Config | None", user: str | None) -> list[Path]:

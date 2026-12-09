@@ -428,4 +428,5 @@ EN: dict[str, str] = {
     'このドラフトは研究テーマ {0} に取り込まれているため削除できません。先にそのテーマを削除してください。': 'This draft cannot be deleted because it is imported into the research theme {0}. Delete that theme first.',
     'ドラフトを移せませんでした（ファイルを開いていないか確かめてください）: {0}': 'Could not move the draft (check that none of its files are open): {0}',
     '変更する種類・公開範囲・「システムプロンプトに表示」のどれかを指定してください。': 'Specify the type, the visibility or "Show in the system prompt" to change.',
+    '参照元にできません: {0}': 'Cannot use as the source: {0}',
 }

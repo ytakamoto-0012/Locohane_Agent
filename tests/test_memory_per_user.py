@@ -343,8 +343,8 @@ def test_guard_blocks_other_users_memory_dirs(tmp_path):
     assert skill_drafts.access_error(alice_file, "read", config, "bob") is not None
     assert skill_drafts.access_error(alice_file, "read", config, "alice") is None
     assert skill_drafts.access_error(root / "feedback", "read", config, "bob") is None
-    assert skill_drafts.unreadable_dirs(config, "bob") == [(root / "users" / "alice").resolve()]
-    assert skill_drafts.unwritable_dirs(config, "bob") == [(root / "users" / "alice").resolve()]
+    assert sorted(skill_drafts.unreadable_dirs(config, "bob")) == sorted([(root / "users" / "alice").resolve(), (root / "users" / "_catalog").resolve()])
+    assert sorted(skill_drafts.unwritable_dirs(config, "bob")) == sorted([(root / "users" / "alice").resolve(), (root / "users" / "_catalog").resolve()])
 
 
 def test_ranks_order_and_label(tmp_path, set_policy):
@@ -423,8 +423,8 @@ def test_guard_treats_no_session_as_anonymous_owner(tmp_path):
     assert skill_drafts.access_error(root / "users" / anonymous / "feedback" / "a.md", "read", config, None) is None
     assert skill_drafts.access_error(root / "users" / "bob" / "feedback" / "b.md", "read", config, None) is not None
     # Grep・書き込みガードが使う除外一覧も同じ判断（自分のフォルダは除外しない）
-    assert skill_drafts.unreadable_dirs(config, None) == [(root / "users" / "bob").resolve()]
-    assert skill_drafts.unwritable_dirs(config, None) == [(root / "users" / "bob").resolve()]
+    assert sorted(skill_drafts.unreadable_dirs(config, None)) == sorted([(root / "users" / "bob").resolve(), (root / "users" / "_catalog").resolve()])
+    assert sorted(skill_drafts.unwritable_dirs(config, None)) == sorted([(root / "users" / "bob").resolve(), (root / "users" / "_catalog").resolve()])
 
 
 def test_read_memory_accepts_mine_as_owner(as_user):

@@ -601,7 +601,8 @@ Locohane/
 | `data/checkpoints.sqlite` | LangGraph の会話状態（全スレッドの履歴） | 過去の会話履歴が不要になったとき | ファイルを削除（アプリ停止中に） |
 | `data/chat_threads.sqlite` | 会話スレッド一覧（画面左サイドバー）・再開用のメタデータ（スレッド名・所有者・Chainlitの Step 履歴）と、月別・ユーザー別のトークン使用量の台帳（生成の `token_usage_monthly`・埋め込みの `embedding_usage_monthly`。設定ダッシュボードの「利用量・料金」用）。`checkpoints.sqlite` とは別ファイル（`[thread_store]`参照） | 一覧・再開機能が不要になったとき | ファイルを削除（アプリ停止中に。`checkpoints.sqlite` 自体は消えないため会話状態は失われない） |
 | `data/logs/app.log` | アプリの動作ログ | いつでも | ファイルを削除 |
-| `data/memory/` | 永続メモリー（共通の `user`/`feedback`/`project`/`reference` サブフォルダ＋`MEMORY.md`索引・`SYSTEM_PROMPT_PINS.json`（システムプロンプトに表示するものの一覧）、ユーザー別の `users/<ユーザー>/`） | 蓄積した記憶が不要になったとき | フォルダ内を削除（`MEMORY.md`は次回保存時、`SYSTEM_PROMPT_PINS.json`は次にチャットを開いたときに再生成される）。特定のユーザーの分だけなら `users/<ユーザー>/` を削除 |
+| `data/memory/` | 永続メモリー（共通の `user`/`feedback`/`project`/`reference` サブフォルダ＋`MEMORY.md`索引、ユーザー別の `users/<ユーザー>/`、読み込み結果のカタログ `users/_catalog/`） | 蓄積した記憶が不要になったとき | フォルダ内を削除（`MEMORY.md`は次回保存時、`users/_catalog/` は次に使うときに再生成される）。特定のユーザーの分だけなら `users/<ユーザー>/` を削除 |
+| `data/<インスタンス名>/memory_sandbox/` | 別のインスタンスのメモリーを参照しているときの、会話スレッドごとのメモリーの写し（「永続メモリー」参照） | 通常は不要（スレッドの削除・保持期間で自動で消える） | 設定ダッシュボードの「メモリー」の「スレッドの写しをすべて削除」、または本体を止めてフォルダごと削除 |
 | `data/vector_db/` | ベクターDB の `catalog.sqlite`（コレクション定義・取り込み済みファイルの記録）と、`backend = sqlite_vec` 時のベクター `vectors.sqlite`、本文のキーワード索引 `keywords/<コレクション名>.sqlite`（コレクションごとに1ファイル）、強制終了で書きかけになったファイルを記録する取り込みジャーナル `ingest_journal.sqlite`（`[vector_db] dir`）。`catalog.sqlite` には別のインスタンスのコレクションの参照（`collection_refs` 表）も入る。取り込み元の文書そのものは複製しない | コレクションが不要になったとき | 設定ダッシュボードのナレッジ画面でコレクションを削除する（フォルダごと消す場合はアプリと管理ツールの取り込みを止めてから。`backend = qdrant` のベクターは Qdrant 側に残る） |
 | `data/plans/` | `create_plan` が `detail_markdown` 引数を渡した場合の詳細計画Markdown（`[paths] plans_dir`） | 古い計画が不要になったとき | フォルダ内を削除 |
 | `data/skill_drafts/<ユーザー名>/` | skill-creator が作ったユーザー別ドラフトスキル（`<スキル名>/`）と、その評価結果（`_workspace/`）。`[skill_creator] draft_dir`。不採用のドラフトも記録として残る（一覧には出ない） | 不要なドラフトがあるとき | ドラフトのフォルダを削除（作成者は skill-creator の `delete_draft.py` でも消せる）。自動削除はされない |
@@ -1270,13 +1271,13 @@ YAML frontmatter 付き Markdown ファイルとして保存する。ロジッ�
   だけは、本文がシステムプロンプトの `{{memory}}` に毎回載り、AI が常に従う（`src/memory.py` の `render_system_prompt_memories`。
   見えるユーザーの会話だけ。合計 `[memory] system_prompt_max_chars`（既定6000文字）を超えた分は名前だけ挙げて `read_memory` させる）。
   AI の更新・種類の変更・コピーでも印は残る。会話の開始（グラフの組み立て）ごとに組み立てるため、変更は次の会話から。
-  どれに印があるかは、索引と同じ場所の `SYSTEM_PROMPT_PINS.json`（印のあるファイルの一覧。共通の分は `data/memory/`、ユーザーの分は
-  `data/memory/users/<ユーザー>/`）で引き、チャットを開くたびに全メモリーを読まない（3万件で約12秒 → 数ミリ秒）。一覧は索引の作り直し
-  （保存・更新・削除・種類の変更・コピー）と印の付け外しで書き直され、無ければ次にチャットを開いたときにそのフォルダを1回だけ走査して作る。
-  メモリーのファイルを手で書き換えて `in_system_prompt: true` を足した場合は、そのフォルダの索引が次に作り直されるまで載らない
-  （すぐ載せたいときは `SYSTEM_PROMPT_PINS.json` を消す）。
-- メモリーの読み込みは、ファイルの更新日時・サイズが変わっていなければ前回読んだ結果を使う（`src/memory.py` の `_load`。毎ターンの
-  自動検索で全件を読み直さないため）。
+  どれに印があるかは下のカタログから引く（手でファイルを書き換えて `in_system_prompt: true` を足しても、次の会話から載る）。
+- **メモリーのカタログ**（`src/memory.py` の `_Catalog`）: 全メモリーの読み込み結果を本体のプロセスに持ち、使うたびにフォルダを
+  走査して更新日時・サイズの変わったファイルだけを読み直す（手での書き換え・削除もすぐ反映される）。読み込み結果は
+  `data/memory/users/_catalog/catalog.pickle` にも保存し、再起動後はそれを使う（無い・壊れているときは全件を読み直して作る）。
+  本体の起動直後に裏で読み込んでおく。数万件でも快適に使うためのもので、手元の 3 万件で、再起動後の全メモリーの読み込みが約 0.4 秒
+  （カタログ無しで全件を読むと約 10 秒）、使うたびのフォルダの確かめが約 0.1 秒、自動検索 1 回が約 0.3 秒（再起動後の最初の 1 回は
+  検索の下ごしらえで約 1.3 秒。起動直後に裏で済ませる）、チャットを開くときのシステムプロンプトの組み立てが約 0.1 秒。
 - **元ファイル付きのメモリー（`source_files`）**: ファイルから読んだ値・表の行・ページ付きの要点を
   記録するときは、`create_memory`/`update_memory` の `source_files` に元ファイル（絶対パスまたは `@N`）を
   渡す。ツールがその時点の sha256 とサイズを frontmatter の `sources` に記録する（最大10ファイル、
@@ -1323,14 +1324,20 @@ YAML frontmatter 付き Markdown ファイルとして保存する。ロジッ�
   書き込めなかったものは理由を付けて失敗として報告し、残りのコピーは続ける。コピー元は変わらない。
   コピー先の変更履歴に `memory_copy`（`source_instance` 付き）で残り、
   コピー先は再起動しなくても次の会話から使える。
-- **別のインスタンスのメモリーを参照**（`[memory] reference_instance`、`src/memory_reference.py`）: テスト用のインスタンスで、別のインスタンス
-  （本番等）の今のメモリーをそのまま使い、テストでの保存は残さないための設定。設定ダッシュボードの設定でインスタンス名を入れると、本体の起動時に
-  参照元の `memory_dir` を丸ごと `${common_data_dir}/memory_reference` に写し直し、そのインスタンスのメモリーとして使う（索引・
-  「システムプロンプトに表示」の印・ユーザー別のメモリーも含む）。このインスタンスでの保存・更新（AI の `create_memory`・記録係の見直し・
-  設定ダッシュボードでの編集）は写しにだけ入り、次の起動で消える。参照元のメモリーは読むだけで書き換えない。自分の本来の `memory_dir` には
-  触れないので、空に戻して再起動すれば元のメモリーに戻る。参照元がさらに別のインスタンスを参照していても、参照元自身の `memory_dir` を写す
-  （参照はたどらない）。存在しないインスタンス・自分自身を指定すると設定の読み込みでエラーになる。参照中は設定ダッシュボードの「メモリー」に、
-  参照元・写した時刻・件数と「変更は次の起動で消える」旨を出す。
+- **別のインスタンスのメモリーを参照**（`src/memory_reference.py`）: テスト用のインスタンスで、別のインスタンス（本番等）のメモリーを使って試し、
+  テストでの保存は残さないための設定。設定ダッシュボードの「メモリー」の「別のインスタンスのメモリーを参照（テスト用）」で参照元を選ぶ
+  （設定は `${common_data_dir}/memory_reference.json`。すぐ効き、再起動はいらない）。
+  - 会話スレッドごとに、そのスレッドで最初にメモリーを使った時点の参照元の内容を固定した写しを使う（あとから参照元が変わっても、
+    そのスレッドの写しは変わらない。新しいスレッドは新しい内容から始まる）。写しは `${common_data_dir}/memory_sandbox/<スレッドID>/` に置く。
+    ファイルを丸ごと写すのではなく、参照元のメモリーの一覧（`users/_catalog/snapshot.pickle`）だけを保存し、そのスレッドで保存・更新した
+    メモリーだけをファイルとして書く（消したものは `tombstones.json` で隠す）。3万件でも写しを作るのは 1 秒前後。
+  - そのスレッドでの保存・更新・削除（AI の `create_memory` 等・記録係の見直し）は写しにだけ入り、参照元とこのインスタンス自身の
+    `memory_dir` は変わらない。あとから同じスレッドを開いて続けると、そのスレッドの写しを引き続き使う。
+  - 写しはスレッドを削除すると一緒に消える。参照中はスレッドの保持期間（`[thread_store] retention_days`）を 1 日に固定するので、
+    1 日より前のスレッドと写しは自動で消える（参照をやめると元の保持期間に戻る）。参照元を変える・参照をやめると、今ある写しはすべて消す。
+    「スレッドの写しをすべて削除」ボタンでも消せる。
+  - 公開範囲・ランクの規則はこのインスタンスのもの。参照元と写しの置き場は、AI の Read・Grep 等からは読めない（他のユーザーの個人用を含むため）。
+  - 設定ダッシュボードの一覧・編集は、このインスタンス自身のメモリー（参照中の会話では使わない）。
   編集画面の「AIで翻訳」は、説明と本文をダッシュボードの表示言語（日本語 / English）へ LLM に訳させて入力欄へ
   入れるだけで、保存はしない（確かめてから「保存」を押す）。LLM は「AIに相談」と同じく「管理者設定」の「回答に使う LLM」
   （空なら対象インスタンス自身）の `[llm]` 接続先を使う。編集・削除の前の内容は
@@ -2959,7 +2966,6 @@ Claude Code から `/tune-prompt system_prompt` のように実行する。
 | `[memory]` | `shared_criteria` / `private_criteria` | LLM に渡す「どの種類で保存するか」の基準（公開範囲は種類で決まり LLM は選ばない。言語は問わず、改行可。空欄なら既定の文言。設定ダッシュボードの「AIで清書」で表示言語の箇条書きに整えられる） | `MEMORY_SHARED_CRITERIA` / `MEMORY_PRIVATE_CRITERIA` |
 | `[memory]` | `recall_enabled` / `recall_mode` / `recall_max_results` / `recall_excerpt_chars` | 会話の始め（最初の発言だけ）の自動メモリー検索の有効/無効（既定 true）・入れ方（既定 `explore` = explore サブエージェントに委譲して要点だけ入れる、`direct` = 検索結果をそのまま入れる）・最大件数（既定8）・本文の抜粋の文字数（既定300、0で説明だけ。direct のみ）。「永続メモリー」参照 | `MEMORY_RECALL_ENABLED` / `MEMORY_RECALL_MODE` / `MEMORY_RECALL_MAX_RESULTS` / `MEMORY_RECALL_EXCERPT_CHARS` |
 | `[memory]` | `review_enabled` / `review_min_tool_calls` / `review_max_iterations` / `review_timeout_seconds` | タスクの終わりの記録の見直しの有効/無効（既定 true）・見直す最小のツール呼び出し回数（既定1、0で毎ターン）・記録係のモデル呼び出しの上限（既定4）・時間の上限（既定300秒、0以下で無制限）。「永続メモリー」参照 | `MEMORY_REVIEW_ENABLED` / `MEMORY_REVIEW_MIN_TOOL_CALLS` / `MEMORY_REVIEW_MAX_ITERATIONS` / `MEMORY_REVIEW_TIMEOUT_SECONDS` |
-| `[memory]` | `reference_instance` | 別のインスタンスのメモリーを参照する（インスタンス名。空欄なら自分のメモリー）。起動時に参照元のメモリーを写して使い、このインスタンスでの保存・更新は次の起動で消える。参照元は書き換えない。テスト用のインスタンス向け。「永続メモリー」参照 | `MEMORY_REFERENCE_INSTANCE` |
 | `[memory]` | `system_prompt_max_chars` | 設定ダッシュボードで「システムプロンプトに表示」にしたメモリーの本文を載せる合計の上限（既定6000文字）| `MEMORY_SYSTEM_PROMPT_MAX_CHARS` |
 | `[memory]` | `user_ranks` / `default_rank` | メモリーの優先順位に使うユーザーのランク（`{"ユーザー名": ランク}`。0以上の整数で大きいほど上位。食い違うメモリーはランクの高い方に従う。設定ダッシュボードの「ユーザー」画面でも設定できる）と、未設定のユーザー・共通のメモリーのランク（既定1）。「永続メモリー」参照 | `MEMORY_USER_RANKS` / `MEMORY_DEFAULT_RANK` |
 | `[memory]` | `force_private_checks` | 種類の設定に関係なく `private` にする目印のリスト（`email`／`phone`／`card_id`／`credential`／`confidential_label`／`personal_path`。既定 `["card_id", "credential"]`） | `MEMORY_FORCE_PRIVATE_CHECKS` |

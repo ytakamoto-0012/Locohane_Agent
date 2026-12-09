@@ -12,6 +12,7 @@ from pathlib import Path
 import logging
 
 from .. import memory
+from .. import memory_reference
 from .. import skill_drafts
 
 from . import _state
@@ -32,7 +33,14 @@ _GLOSSARY_TOOL_ERROR = (
 
 
 def _require_memory_root() -> Path:
-    """_state._MEMORY_ROOT を返す。init_tools() が未実行なら RuntimeError。"""
+    """この会話のメモリーのルート。
+
+    別のインスタンスのメモリーを参照しているテスト用のインスタンスでは、このスレッドの写し（src/memory_reference.py の
+    bind_thread_root で app.py が設定したもの）。それ以外は _state._MEMORY_ROOT。init_tools() が未実行なら RuntimeError。
+    """
+    bound = memory_reference.current_root()
+    if bound is not None:
+        return bound
     if _state._MEMORY_ROOT is None:
         raise RuntimeError("init_tools() has not been run")
     return _state._MEMORY_ROOT

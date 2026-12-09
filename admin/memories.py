@@ -115,6 +115,11 @@ class MemoriesDeleteBody(BaseModel):
     items: list[MemoryRef]
 
 
+class MemoryReferenceBody(BaseModel):
+    # 参照元のインスタンス名（空なら参照しない）。
+    instance: str = ""
+
+
 class MemoriesDeleteByTypeBody(BaseModel):
     type: str
     # 対象の所有者。"*" なら全員（共通を含む）、空文字なら共通だけ、それ以外ならそのユーザーだけ。
@@ -346,40 +351,27 @@ def _summary(m: mem_store.Memory, mtime: float | None = None) -> dict:
     }
 
 
-# 一覧用の要約キャッシュ。キー: メモリーのルート → {ファイルパス: ((mtime_ns, size), 要約)}。
-# 一覧を開くたびに全 *.md を読んでパースしていたのを、(mtime, size) が変わったファイルだけ読み直す形にする
-# （保存・削除はファイルを書き換える・消すので、次の一覧に必ず反映される）。
-_SUMMARY_CACHE: dict[str, dict[str, tuple[tuple[int, int], dict]]] = {}
+# 一覧用の要約キャッシュ。キー: メモリーのルート → {ファイルパス: (Memory, 更新時刻, 要約)}。
+# メモリーはカタログ（src/memory.py の catalog_memories）から引き、同じ Memory・同じ更新時刻なら要約を作り直さない
+# （数万件でも一覧を開くたびに全ファイルを読まない）。
+_SUMMARY_CACHE: dict[str, dict[Path, tuple[mem_store.Memory, float, dict]]] = {}
 
 
 def _memory_summaries(root: Path) -> list[dict]:
-    """mem_store.all_memories(root) と同じ順序で、各メモリーの要約（_summary）を返す（変化したファイルだけ読み直す）。"""
+    """mem_store.all_memories(root) と同じ順序で、各メモリーの要約（_summary）を返す（変わったものだけ作り直す）。"""
     cache = _SUMMARY_CACHE.get(str(root), {})
-    fresh: dict[str, tuple[tuple[int, int], dict]] = {}
+    fresh: dict[Path, tuple[mem_store.Memory, float, dict]] = {}
+    stamps = mem_store.memory_stamps(root)
     summaries: list[dict] = []
-    for owner in [None, *mem_store.list_owners(root)]:
-        scope = mem_store.scope_root(root, owner)
-        for memory_type in mem_store.MEMORY_TYPES:
-            type_dir = scope / memory_type
-            if not type_dir.is_dir():
-                continue
-            for entry in sorted(type_dir.glob("*.md")):
-                try:
-                    st = entry.stat()
-                except OSError:
-                    continue
-                key = str(entry)
-                stamp = (st.st_mtime_ns, st.st_size)
-                hit = cache.get(key)
-                if hit is not None and hit[0] == stamp:
-                    summary = hit[1]
-                else:
-                    mem = mem_store._load(entry, owner)
-                    if mem is None:
-                        continue
-                    summary = _summary(mem, st.st_mtime)
-                fresh[key] = (stamp, summary)
-                summaries.append(summary)
+    for mem in mem_store.all_memories(root):
+        mtime = stamps.get(mem.path, 0.0)
+        hit = cache.get(mem.path)
+        if hit is not None and hit[1] == mtime and (hit[0] is mem or hit[0] == mem):
+            summary = hit[2]
+        else:
+            summary = _summary(mem, mtime)
+        fresh[mem.path] = (mem, mtime, summary)
+        summaries.append(summary)
     _SUMMARY_CACHE[str(root)] = fresh
     return summaries
 
@@ -539,8 +531,9 @@ def build_router(
         root = cfg.memory_dir
         return {
             "memory_dir": str(root),
-            # 別のインスタンスのメモリーを参照しているとき（[memory] reference_instance）。画面に写しであることを出す。
+            # 別のインスタンスのメモリーの参照（テスト用。src/memory_reference.py）の設定と、参照元に選べるインスタンス。
             "reference": memory_reference.reference_info(cfg),
+            "reference_candidates": [n for n in inst.list_instance_names(instances_root) if n != name],
             "types": list(mem_store.MEMORY_TYPES),
             "visibilities": list(mem_store.VISIBILITIES),
             "owners": mem_store.list_owners(root),
@@ -792,6 +785,52 @@ def build_router(
             "visibility": mem_store.find_memory(root, body.name, owner).visibility,
             "private_reasons": _private_reasons(root, body.name, owner),
         }
+
+    @router.put("/api/instances/{name}/memory-reference")
+    def set_memory_reference(
+        name: str,
+        body: MemoryReferenceBody,
+        request: Request,
+        user: str = Depends(require_login),
+        _csrf: None = Depends(require_csrf),
+    ):
+        """別のインスタンスのメモリーを参照する（テスト用）。空で参照をやめる。本体の再起動は要らない（次の会話から効く）。
+
+        参照元を変えた・やめたときは、スレッドごとの写しをすべて消す。参照中はスレッドの保持期間が 1 日になる。
+        """
+        cfg = _config(name)
+        target = body.instance.strip()
+        try:
+            memory_reference.write_setting(cfg, target)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=_t("参照元にできません: {0}", exc)) from exc
+        audit.append(
+            audit_log_path,
+            {
+                "instance": name,
+                "actor": user,
+                "remote_addr": client_ip(request),
+                "action": "memory_reference_set",
+                "reference_instance": target or None,
+            },
+        )
+        return {"reference": memory_reference.reference_info(cfg)}
+
+    @router.post("/api/instances/{name}/memory-reference/clear-copies")
+    def clear_memory_reference_copies(
+        name: str,
+        request: Request,
+        user: str = Depends(require_login),
+        _csrf: None = Depends(require_csrf),
+    ):
+        """スレッドごとのメモリーの写しをすべて消す（そのスレッドで次にメモリーを使うと、参照元の今の内容で作り直す）。"""
+        cfg = _config(name)
+        removed = memory_reference.remove_all_sandboxes(cfg)
+        audit.append(
+            audit_log_path,
+            {"instance": name, "actor": user, "remote_addr": client_ip(request), "action": "memory_reference_clear_copies", "count": removed},
+        )
+        return {"removed": removed, "reference": memory_reference.reference_info(cfg)}
 
     @router.post("/api/instances/{name}/memories/delete")
     def delete_memories(
