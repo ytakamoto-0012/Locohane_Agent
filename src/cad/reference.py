@@ -63,6 +63,23 @@ def mesh_arrays(data: dict[str, Any]) -> tuple[np.ndarray, np.ndarray]:
     return pos, idx
 
 
+def hole_loop_segments(data: dict[str, Any]) -> list[np.ndarray] | None:
+    """ビューア用データの穴の縁（穴検知 src/cad/topology.py の holes。線分ごとに 2 点、穴 i は ranges[i] = [先頭の線分, 数]）を、
+    穴ごとの線分 (k,2,3) の並びにする。穴検知をしていない（holes が無い）なら None。"""
+    holes = data.get("holes")
+    if not isinstance(holes, dict) or "ranges" not in holes:
+        return None
+    raw = holes.get("positions")
+    seg = _decode(raw, "f4").reshape(-1, 2, 3).astype(np.float64) if raw else np.zeros((0, 2, 3))
+    out = []
+    for r in holes.get("ranges") or []:
+        if isinstance(r, (list, tuple)) and len(r) == 2:
+            start, count = int(r[0]), int(r[1])
+            if count > 0 and 0 <= start and start + count <= len(seg):
+                out.append(seg[start : start + count])
+    return out
+
+
 def target_mesh(data: dict[str, Any]) -> TargetMesh:
     pos, idx = mesh_arrays(data)
     return TargetMesh(pos, idx, (data.get("mesh") or {}).get("faceRanges") or [])

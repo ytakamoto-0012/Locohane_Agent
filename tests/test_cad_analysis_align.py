@@ -635,3 +635,146 @@ def test_faces_method_uses_given_triangles_instead_of_whole_faces() -> None:
     assert info["method"] == "faces" and info["triangle_count"] == 2 and info["face_count"] == 0
     # 上面だけで合わせるので、z の 0.3 のずれが戻る。
     assert abs(T[2, 3]) == pytest.approx(0.3, abs=1e-3)
+
+
+# ---------------------------------------------------------------------------
+# 基準穴を比較モデルの穴の一覧（穴検知の結果）の縁で測る
+# ---------------------------------------------------------------------------
+
+
+def _fem_shell(holes: list[tuple[float, float]], r: float = 5.0, step: float = 5.0, nseg: int = 16, refine: float = 8.0, squash: float = 1.0):
+    """シミュレーション（CAE）の STL のような厚さの無い板（400×300）。穴の周り（中心から refine 以内）の三角形だけを 4 つに分け、
+    隣は分けない（アダプティブメッシュのハンギングノード。継ぎ目の辺は 1 つの三角形にしか属さない）。squash は穴を x の向きに
+    縮める割合（スプリングバックで楕円になった穴）。三角形ごとに頂点を持つ（STL と同じ）頂点・三角形と、穴検知の穴の縁。"""
+    from scipy.spatial import Delaunay
+
+    from src.cad.mesh_data import b64
+    from src.cad.reference import hole_loop_segments
+    from src.cad.topology import find_boundary_holes
+
+    g, h = np.arange(0, 400.0001, step), np.arange(0, 300.0001, step)
+    xx, yy = np.meshgrid(g, h)
+    pts = np.stack([xx.ravel(), yy.ravel()], axis=1)
+    for cx, cy in holes:
+        pts = pts[np.hypot(pts[:, 0] - cx, pts[:, 1] - cy) > r + 0.6 * step]
+    for cx, cy in holes:
+        a = np.linspace(0, 2 * np.pi, nseg, endpoint=False)
+        pts = np.concatenate([pts, np.stack([cx + r * np.cos(a), cy + r * np.sin(a)], axis=1)])
+    tris = Delaunay(pts).simplices
+    for cx, cy in holes:
+        tris = tris[np.hypot(*(pts[tris].mean(axis=1) - [cx, cy]).T) > r * 0.999]
+    pos = [np.array([x, y, 0.0]) for x, y in pts]
+    for cx, cy in holes:
+        sel = np.hypot(*(np.array(pos)[tris].mean(axis=1)[:, :2] - [cx, cy]).T) < refine
+        out, cache = list(tris[~sel]), {}
+
+        def mid(i: int, j: int) -> int:
+            key = (min(i, j), max(i, j))
+            if key not in cache:
+                pos.append((pos[i] + pos[j]) / 2)
+                cache[key] = len(pos) - 1
+            return cache[key]
+
+        for i, j, k in tris[sel]:
+            ij, jk, ki = mid(i, j), mid(j, k), mid(k, i)
+            out += [[i, ij, ki], [j, jk, ij], [k, ki, jk], [ij, jk, ki]]
+        tris = np.array(out, dtype=np.int64)
+    pos = np.array(pos)
+    for cx, cy in holes:
+        near = np.hypot(pos[:, 0] - cx, pos[:, 1] - cy) < r + 0.01
+        pos[near, 0] = cx + (pos[near, 0] - cx) * squash
+    pos[:, 2] = 1.5 * ((pos[:, 0] - 200) / 200) ** 2 + 0.75 * (pos[:, 1] - 150) / 150  # スプリングバックの反り
+    p = pos[tris].reshape(-1, 3)
+    idx = np.arange(len(p), dtype=np.int64).reshape(-1, 3)
+    data = {
+        "mesh": {"positions": b64(p.astype(np.float32), "f4"), "indices": b64(idx.astype(np.uint32), "u4"), "faceRanges": [[0, len(idx)]]},
+        "faces": [{"id": 0}],
+        "source": {"format": "STL"},
+    }
+    data.update({k: v for k, v in (find_boundary_holes(data, 0.1) or {}).items() if k in ("holeList", "holes")})
+    return p, idx, hole_loop_segments(data)
+
+
+def _cad_plate_target() -> A.TargetMesh:
+    """① の CAD（板厚 1.2 の板に ⌀10 の穴が 2 つ。上面 z = 0.6）。位置合わせで動かす側。"""
+    pos = [[0, 0, 0.6], [400, 0, 0.6], [400, 300, 0.6], [0, 300, 0.6]]
+    tris = [[0, 1, 2], [0, 2, 3]]  # 上面（穴の上も覆う。試験用）
+    for cx, cy in ((60, 80), (340, 80)):
+        base = len(pos)
+        for i in range(64):
+            a = 2 * np.pi * i / 64
+            pos += [[cx + 5 * np.cos(a), cy + 5 * np.sin(a), 0.6], [cx + 5 * np.cos(a), cy + 5 * np.sin(a), -0.6]]
+        for i in range(64):
+            j = (i + 1) % 64
+            t0, b0, t1, b1 = base + 2 * i, base + 2 * i + 1, base + 2 * j, base + 2 * j + 1
+            tris += [[t0, b0, b1], [t0, b1, t1]]
+    pos_a, tris_a = np.array(pos, float), np.array(tris, dtype=np.int64)
+    return A.TargetMesh(pos_a, tris_a, [[0, len(tris_a)]])
+
+
+def _hole_datums(pin: float) -> dict:
+    out = {n: {"type": "hole", "center": [x, y, 0.6], "axis": [0, 0, 1], "diameter": 10.0, "pin": pin} for n, (x, y) in (("H1", (60, 80)), ("H2", (340, 80)))}
+    out["A"] = {"type": "point", "point": [200, 250, 0.6]}
+    return out
+
+
+def test_datum_holes_are_measured_on_the_hole_list_edges_across_mesh_seams() -> None:
+    # CAE の STL（アダプティブメッシュ）で、穴の周りの継ぎ目の辺が穴の縁につながると、表面の点に円を当てはめる方法では
+    # 継ぎ目の輪に当てはまって「対応する穴が見つからない」になり、A だけで合わせていた。穴検知の結果の縁なら見失わない。
+    p, idx, loops = _fem_shell([(60.2, 80), (340.2, 80)])
+    assert loops is not None and len(loops) == 2
+    index = A.SurfaceIndex(p, idx)
+    target = _cad_plate_target()
+    T0 = np.eye(4)
+    T0[:3, 3] = [0.3, -0.2, 0.1]
+    _T, old = A.align(target, index, "datum", start=T0, datums=_hole_datums(9.6), pad_radius=5)
+    assert old.get("unused_datums") == ["H1", "H2"]
+    _T, info = A.align(target, index, "datum", start=T0, datums=_hole_datums(9.6), pad_radius=5, hole_loops=loops)
+    assert "unused_datums" not in info
+    for n in ("H1", "H2"):
+        d = info["datums"][n]
+        assert d["found"] and d["matched_by"] == "hole_edge"
+        # 隙間は ① の径（(10 − 9.6) / 2 = 0.2）ではなく比較モデルの実際の縁（16 角形の内接円）で測る。
+        assert d["clearance"] == pytest.approx(5 * np.cos(np.pi / 16) - 4.8, abs=0.01)
+        assert d["interference"] < 1e-3 and d["offset"] <= d["clearance"] + 0.01
+
+
+def test_pin_stops_at_the_edge_of_a_deformed_hole() -> None:
+    # 楕円に潰れた穴: ピンは実際に縁の当たるところで止まる。短い向きの幅よりピンが太ければ、中心に置いても縁に食い込む。
+    p, idx, loops = _fem_shell([(60, 80), (340, 80)], nseg=48, squash=0.97)
+    index = A.SurfaceIndex(p, idx)
+    target = _cad_plate_target()
+    # 短い向きの半幅は 5 × 0.97 = 4.85（48 角形の弦で少し狭い）。⌀9.8 のピン（半径 4.9）は入らない。
+    _T, info = A.align(target, index, "datum", start=np.eye(4), datums=_hole_datums(9.8), pad_radius=5, hole_loops=loops)
+    for n in ("H1", "H2"):
+        d = info["datums"][n]
+        assert d["interference"] == pytest.approx(4.9 - 4.85 * np.cos(np.pi / 48), abs=0.02) and d["offset"] < 0.01
+        assert d["clearance"] == 0
+    # ⌀9.6（半径 4.8）なら縁の内側に収まる（① の径で測った隙間 0.2 より狭い、実際の隙間の中で）。
+    _T, info = A.align(target, index, "datum", start=np.eye(4), datums=_hole_datums(9.6), pad_radius=5, hole_loops=loops)
+    for n in ("H1", "H2"):
+        d = info["datums"][n]
+        assert d["interference"] < 1e-3 and 0 < d["clearance"] < 0.06
+
+
+def test_a_datum_hole_missing_from_the_hole_list_falls_back_to_the_surface() -> None:
+    # 穴の一覧に無い穴（縁が欠けて穴検知が穴にできなかった等）は、表面の点から探す方法で合わせる。
+    pos, tris = _plate_with_holes([(30, 40), (80, 40)])
+    index = A.SurfaceIndex(pos, tris)
+    T_true = np.eye(4)
+    T_true[:3, 3] = [0.7, 0.4, 0]
+    target = A.TargetMesh(_moved(T_true, pos), tris, [[0, len(tris)]])
+    datums = {"A": _pt(T_true, [55, 80, 0]), "H1": _hole(T_true, (30, 40), 10.0, 10.0), "H2": _hole(T_true, (80, 40), 10.0, 10.0)}
+    T, info = A.align(target, index, "datum", start=np.eye(4), datums=datums, pad_radius=10, hole_loops=[])
+    assert info["datums"]["H1"]["found"] and "matched_by" not in info["datums"]["H1"]
+    assert np.allclose(T, T_true, atol=1e-3)
+
+
+def test_hole_loop_segments_reads_the_hole_edges_of_viewer_data() -> None:
+    from src.cad.mesh_data import b64
+    from src.cad.reference import hole_loop_segments
+
+    assert hole_loop_segments({}) is None
+    seg = np.arange(5 * 2 * 3, dtype=np.float32).reshape(5, 2, 3)
+    got = hole_loop_segments({"holes": {"positions": b64(seg, "f4"), "ranges": [[0, 3], [3, 2], [4, 9]]}})
+    assert got is not None and len(got) == 2 and got[0].shape == (3, 2, 3) and np.allclose(got[1], seg[3:5])

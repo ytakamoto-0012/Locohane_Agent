@@ -12,6 +12,9 @@ test('a hole fails when no matching hole was found or the offset exceeds the cle
   assert.equal(datumFailed({ type: 'hole', found: true, offset: 0.1, clearance: 0.1 }, 0.1), false);
   assert.equal(datumFailed({ type: 'hole', found: true, offset: 0.19, clearance: 0.1 }, 0.1), false);
   assert.equal(datumFailed({ type: 'hole', found: true, offset: 0.25, clearance: 0.1 }, 0.1), true);
+  // 穴の縁で測ったときは、ピンの縁への食い込みで決める（中心のずれ・隙間は目安）。
+  assert.equal(datumFailed({ type: 'hole', found: true, matched_by: 'hole_edge', offset: 0.3, clearance: 0.1, interference: 0.05 }, 0.1), false);
+  assert.equal(datumFailed({ type: 'hole', found: true, matched_by: 'hole_edge', offset: 0.0, clearance: 0.0, interference: 0.15 }, 0.1), true);
   // 結果が古い版（found・offset が無い）なら赤にしない。
   assert.equal(datumFailed({ type: 'hole' }, 0.1), false);
 });

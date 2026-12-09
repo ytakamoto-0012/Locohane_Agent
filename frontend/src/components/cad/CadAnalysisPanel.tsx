@@ -1071,6 +1071,13 @@ export function AlignRow(p: AlignProps) {
                       <span key={`hole-${n}`} className={r.pin_larger_than_hole || datumFailed(r, p.tolerance) ? 'cad-viewer-align-error' : undefined}>
                         {r.pin_larger_than_hole
                           ? t('cad.align.holePinLarger', { name, pin: fmtNum(r.pin ?? NaN), hole: fmtNum(r.diameter ?? NaN) })
+                          : typeof r.interference === 'number'
+                          ? t('cad.align.holeResultEdge', {
+                              name,
+                              offset: fmtNum(r.offset ?? NaN),
+                              clearance: fmtNum(r.clearance ?? NaN),
+                              interference: fmtNum(r.interference)
+                            })
                           : r.shape
                           ? t('cad.align.holeResultProfile', { name, offset: fmtNum(r.offset ?? NaN), clearance: fmtNum(r.clearance ?? NaN) })
                           : t('cad.align.holeResult', {

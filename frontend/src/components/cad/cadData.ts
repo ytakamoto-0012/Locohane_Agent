@@ -476,17 +476,25 @@ export interface CadDatumReport {
   /** 穴: 比較モデルに対応する穴が見つかったか（false なら使わずに合わせた）と、探した範囲（ピンの位置からの距離）。 */
   found?: boolean;
   search?: number;
+  /**
+   * 穴: 比較モデルの穴の一覧（穴検知の結果）の縁で測ったとき "hole_edge"。このときは interference（ピンが穴の縁に食い込んで
+   * いる量。0 ならピンは縁の内側に収まっている）があり、clearance は比較モデルの穴の中心での隙間。
+   */
+  matched_by?: 'hole_edge';
+  interference?: number;
 }
 
 /**
  * 位置合わせの後、そのデータムが理想の位置に来なかった（拘束できなかった）か。tolerance はビューアの偏差の公差（±）。
- * 穴: 比較モデルに対応する穴が見つからない、またはピンの軸からの穴の中心のずれが隙間より公差を超えて大きい。
+ * 穴: 比較モデルに対応する穴が見つからない、またはピンが穴の縁に公差を超えて食い込んでいる（穴の縁で測ったとき。interference）、
+ * 縁で測っていない（古い結果・穴の一覧に無かった穴）ならピンの軸からの穴の中心のずれが隙間より公差を超えて大きい。
  * 点: 当て面の偏差の平均が公差を超える（クランプが面から浮いている・めり込んでいる）。
  */
 export function datumFailed(r: CadDatumReport, tolerance: number): boolean {
   const tol = Math.max(tolerance, 0);
   if (r.type === 'hole') {
     if (r.found === false) return true;
+    if (typeof r.interference === 'number') return r.interference > tol;
     return typeof r.offset === 'number' && r.offset - (r.clearance ?? 0) > tol;
   }
   return typeof r.mean === 'number' && Math.abs(r.mean) > tol;

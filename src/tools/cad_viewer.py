@@ -1409,6 +1409,8 @@ class _CompareState:
     values_path: Path | None = None
     target: Any = None  # src.cad.align.TargetMesh（このモデルの三角形。偏差を塗る側）
     surface: Any = None  # src.cad.align.SurfaceIndex（このモデルの表面。① の面・データムを当てる側）
+    # このモデルの穴の縁（穴検知の結果。穴ごとの線分 (k,2,3)。穴検知をしていなければ None）。基準穴の対応穴に使う。
+    hole_loops: Any = None
     # 曲率の「① との差」で使う、このモデルの頂点に対応する ① の表面の点（① の三角形の角の番号と重み）。
     # キーは変換（位置を合わせ直すと作り直す）。
     curv_key: bytes = b""
@@ -1604,7 +1606,7 @@ def _align_compute(
     import numpy as np
 
     from ..cad.align import SurfaceIndex, align, deviation_stats, deviations, describe_transform
-    from ..cad.reference import mesh_arrays
+    from ..cad.reference import hole_loop_segments, mesh_arrays
 
     def part(lo: float, hi: float) -> Any:
         if progress is None:
@@ -1631,6 +1633,7 @@ def _align_compute(
         if model.surface is None:
             pos, idx = mesh_arrays(entry)
             model.surface = SurfaceIndex(pos, idx)
+            model.hole_loops = hole_loop_segments(entry)
         if progress is not None:
             progress(0.15)
         T_inv, info = align(
@@ -1643,6 +1646,7 @@ def _align_compute(
             datums=datums,
             datum_dof=dof,
             datum_mode=datum_mode,
+            hole_loops=model.hole_loops,
             pad_radius=pad_radius,
             d_weight=float(_setting("cad_viewer_datum_d_weight", 0.3)),
             progress=part(0.15, 0.8),

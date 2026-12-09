@@ -14,6 +14,8 @@ p について、T·p から基準モデルの表面までの符号付き距離�
   - 点（A〜D）: クリックした点の周り（半径 ``pad_radius``、つながった表面だけ）を基準の表面に当てる（検査具の当て面）。
   - 基準穴（H1・H2。1 本か 2 本）: 穴（対象の穴の中心・軸・実測の径）に、基準モデルの同じ穴の軸に立てた丸ピン（直径を指定）を
     通す。穴とピンの隙間（(穴径 − ピン径) / 2）の中では動けて、はみ出す分だけ穴の縁をピンに当てて押し戻す。
+    比較モデルの穴の一覧（穴検知の結果。``hole_loops``）があれば、対応穴はその中から選び、ピンの軸から穴の縁の線までの
+    距離で当たりを測る（変形した穴でも実際に縁の当たるところで止まる）。一覧に無いときは表面の点から穴を探して円を当てはめる。
     四角・角 R の四角・正多角形の穴（``profile``。src/cad/profile_holes.py）は、穴の形をピンの半径だけ内側へ縮めた形の中で
     ピンが動けるとし（隙間は向きごとに違う）、基準モデルの穴の中心はその形を壁の点に当てはめて求める。
 
@@ -1296,14 +1298,26 @@ def _pad_rows(
 
 
 def _datum_rows(
-    datum: PadDatum | HoleDatum, T: np.ndarray, center: np.ndarray, scale: float, index: SurfaceIndex, floor: float, part: str = "all"
+    datum: PadDatum | HoleDatum,
+    T: np.ndarray,
+    center: np.ndarray,
+    scale: float,
+    index: SurfaceIndex,
+    floor: float,
+    part: str = "all",
+    loops: HoleLoopSet | None = None,
 ) -> tuple[np.ndarray, np.ndarray] | None:
     """データム 1 つの、今の変換 T での (ヤコビアン (n,6), 残差 (n,))。拘束しない（穴がピンとの隙間の中）なら None。
 
     比較モデルに対応する穴が見つからなければ _HoleMissing を投げる。part は当て面の行の種類（PAD_PARTS）。
+    loops（比較モデルの穴の一覧）があれば、基準穴はその中から対応穴を選び、穴の縁の線で測る（_loop_rows）。一覧に対応する
+    穴が無い（縁が欠けて穴検知が穴にできなかった等）ときだけ、表面の点から穴を探す（従来の方法）。
     """
     if isinstance(datum, PadDatum):
         return _pad_rows(datum, T, center, scale, index, floor, part)
+    loop = loops.match(datum, T, index) if loops is not None else None
+    if loop is not None:
+        return _loop_rows(datum, loop, T, center, scale, index)
     if datum.profile is not None:
         return _profile_rows(datum, T, center, scale, index)
     q = apply(T, datum.center[None])[0]
@@ -1339,6 +1353,180 @@ def hole_search_radius(datum: HoleDatum, index: SurfaceIndex) -> float:
     return max(HOLE_SEARCH_RADII * max(datum.diameter / 2, index.diag * 1e-4), index.diag * HOLE_SEARCH_DIAG)
 
 
+# ---------------------------------------------------------------------------
+# 比較モデルの穴の一覧（穴検知の結果）の縁で測る基準穴
+# ---------------------------------------------------------------------------
+
+# 穴の一覧から対応穴を選ぶとき、穴の法線とピンの軸のなす角の上限。
+LOOP_MAX_TILT_DEG = 30.0
+# ピンが縁に当たっているとみなす縁の点を、ピンの周りの向き（この数に分けた向き）ごとに 1 つにまとめる（隣り合う線分が
+# 同じ当たりを何重にも数えないように）。
+LOOP_CONTACT_BINS = 36
+
+
+@dataclass
+class HoleLoop:
+    """比較モデルの穴 1 つの縁（穴検知 src/cad/topology.py の holes の線分。比較モデルの座標）。"""
+
+    segments: np.ndarray  # (k,2,3) 線分の両端
+    center: np.ndarray
+    normal: np.ndarray
+    radius: float  # 中心から縁（線分の中点）までの、穴の面の中の平均の距離
+
+
+def hole_loops_from_segments(loops: Sequence[np.ndarray]) -> list[HoleLoop]:
+    """穴ごとの縁の線分 (k,2,3) の並びから HoleLoop の並び（線分が 3 本に満たない・面積の無いものは除く）。"""
+    out: list[HoleLoop] = []
+    for raw in loops:
+        seg = np.asarray(raw, dtype=np.float64).reshape(-1, 2, 3)
+        if len(seg) < 3 or not np.isfinite(seg).all():
+            continue
+        length = np.linalg.norm(seg[:, 1] - seg[:, 0], axis=1)
+        per = float(length.sum())
+        if per <= 0:
+            continue
+        mid = (seg[:, 0] + seg[:, 1]) / 2
+        c = (mid * length[:, None]).sum(axis=0) / per
+        area_vec = 0.5 * np.cross(seg[:, 0] - c, seg[:, 1] - c).sum(axis=0)
+        area = float(np.linalg.norm(area_vec))
+        if area <= 1e-12 * per * per:
+            continue
+        n = area_vec / area
+        rel = mid - c
+        rel = rel - np.outer(rel @ n, n)
+        out.append(HoleLoop(seg, c, n, float(np.linalg.norm(rel, axis=1).mean())))
+    return out
+
+
+def _edge_in_pin_frame(loop: HoleLoop, q: np.ndarray, a: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """ピンの軸（q を通る向き a）に直交する平面へ写した縁の線分の、軸にいちばん近い点 (k,2) とその距離 (k,)、平面の 2 本の向き。"""
+    u, v = _plane_basis(a)
+    rel = loop.segments - q
+    p0 = np.stack([rel[:, 0] @ u, rel[:, 0] @ v], axis=1)
+    p1 = np.stack([rel[:, 1] @ u, rel[:, 1] @ v], axis=1)
+    d = p1 - p0
+    dd = np.einsum("ij,ij->i", d, d)
+    t = np.clip(-np.einsum("ij,ij->i", p0, d) / np.where(dd > 0, dd, 1.0), 0.0, 1.0)
+    c = p0 + t[:, None] * d
+    return c, np.linalg.norm(c, axis=1), u, v
+
+
+def _inside_loop(loop: HoleLoop, q: np.ndarray, a: np.ndarray) -> bool:
+    """ピンの軸が穴の縁の内側を通るか（軸に直交する平面へ写した縁で、回転数が 0 でない）。"""
+    u, v = _plane_basis(a)
+    rel = loop.segments - q
+    ang0 = np.arctan2(rel[:, 0] @ v, rel[:, 0] @ u)
+    ang1 = np.arctan2(rel[:, 1] @ v, rel[:, 1] @ u)
+    turn = (ang1 - ang0 + math.pi) % (2 * math.pi) - math.pi
+    return abs(float(turn.sum())) > math.pi
+
+
+def _loop_inradius(loop: HoleLoop, a: np.ndarray) -> float:
+    """穴の中心から縁までのいちばん近い距離（ピンの軸の向きに写して。穴の中心に置ける一番大きい円の半径の目安）。"""
+    _c, dist, _u, _v = _edge_in_pin_frame(loop, loop.center, a)
+    return float(dist.min())
+
+
+class HoleLoopSet:
+    """比較モデルの穴の一覧と、基準穴ごとに選んだ対応穴（一度選んだら位置合わせの間は変えない）。"""
+
+    def __init__(self, loops: Sequence[HoleLoop]):
+        self.loops = list(loops)
+        self.matched: dict[str, int] = {}
+
+    def match(self, datum: HoleDatum, T: np.ndarray, index: SurfaceIndex) -> HoleLoop | None:
+        """datum（今の変換 T で比較モデルの座標に置いたピン）に対応する穴。ピンの近く（hole_search_radius 以内）にあり、
+        向き・大きさが合うもののうち、ピンの軸からいちばん近い穴。見つからなければ None（次の繰り返しでまた探す）。"""
+        if datum.name in self.matched:
+            return self.loops[self.matched[datum.name]]
+        q, a, _x, _y = datum.frame(T)
+        search = hole_search_radius(datum, index)
+        if datum.profile is not None:
+            lo, hi = 0.75 * profile_inradius(datum.profile), 1.25 * profile_circumradius(datum.profile)
+        else:
+            r = datum.diameter / 2
+            lo, hi = (1 - HOLE_SIZE_TOLERANCE) * r, (1 + HOLE_SIZE_TOLERANCE) * r
+        min_dot = math.cos(math.radians(LOOP_MAX_TILT_DEG))
+        best: tuple[float, int] | None = None
+        for i, loop in enumerate(self.loops):
+            if abs(float(loop.normal @ a)) < min_dot or not (lo <= loop.radius <= hi):
+                continue
+            e = loop.center - q
+            along = float(e @ a)
+            off = float(np.linalg.norm(e - along * a))
+            if off > search or abs(along) > search:
+                continue
+            if best is None or off < best[0]:
+                best = (off, i)
+        if best is None:
+            return None
+        self.matched[datum.name] = best[1]
+        return self.loops[best[1]]
+
+
+def _loop_rows(
+    datum: HoleDatum, loop: HoleLoop, T: np.ndarray, center: np.ndarray, scale: float, index: SurfaceIndex
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """穴の縁で測る基準穴の行: ピン（半径 pin/2）の軸から縁の線までの距離が半径より小さい（縁がピンに食い込む）分を、
+    当たっている縁の点ごとにその点から軸への向きへ押し戻す。縁の近く（半径 + 帯）の点は、それ以上食い込まないよう今の位置で止める。
+
+    ピンの軸が穴の外にあるときは、穴の中心へ寄せる。丸以外の穴・変形した穴も、実際に縁の当たるところで止まる。
+    """
+    q, a, _x, _y = datum.frame(T)
+    rp = datum.pin / 2
+    if not _inside_loop(loop, q, a):
+        e = q - loop.center
+        e = e - (e @ a) * a
+        dist = float(np.linalg.norm(e))
+        if dist <= 0:
+            return None
+        dirs = (e / dist)[None]
+        res = np.array([dist])
+    else:
+        c, dist, u, v = _edge_in_pin_frame(loop, q, a)
+        clear = max(_loop_inradius(loop, a) - rp, 0.0)
+        band = max(clear * 0.05, index.diag * 1e-6)
+        near = np.flatnonzero((dist < rp + band) & (dist > 0))
+        if not len(near):
+            return None
+        # 向きごとに一番食い込む点だけを使う。
+        bins = ((np.arctan2(c[near, 1], c[near, 0]) + math.pi) / (2 * math.pi) * LOOP_CONTACT_BINS).astype(int) % LOOP_CONTACT_BINS
+        keep: dict[int, int] = {}
+        for k, b in zip(near, bins):
+            if b not in keep or dist[k] < dist[keep[b]]:
+                keep[b] = int(k)
+        ids = np.array(sorted(keep.values()))
+        # 縁の点から軸への向き（q を動かすとその点からの距離が増える向き）。
+        dirs = -(c[ids, 0:1] * u + c[ids, 1:2] * v) / dist[ids, None]
+        res = np.minimum(dist[ids] - rp, 0.0)
+    J = np.hstack([np.cross(np.repeat((q - center)[None], len(dirs), axis=0), dirs) / scale, dirs])
+    return J, -res
+
+
+def _loop_report(datum: HoleDatum, loop: HoleLoop, T: np.ndarray) -> dict[str, Any]:
+    """穴の縁で測った基準穴の結果（ピンの軸からの穴の中心のずれ・穴の中心での隙間・縁の食い込み）。"""
+    q, a, _x, _y = datum.frame(T)
+    rp = datum.pin / 2
+    e = q - loop.center
+    along = float(e @ a)
+    inplane = e - along * a
+    _c, dist, _u, _v = _edge_in_pin_frame(loop, q, a)
+    inside = _inside_loop(loop, q, a)
+    out: dict[str, Any] = {
+        "found": True,
+        "matched_by": "hole_edge",
+        # 穴の中心を、ピンの軸に直交して q を通る平面へ写したもの。
+        "nominal_center": [rnd(v, 6) for v in loop.center + along * a],
+        "offset": rnd(float(np.linalg.norm(inplane)), 6),
+        "clearance": rnd(max(_loop_inradius(loop, a) - rp, 0.0), 6),
+        # ピンが縁に食い込んでいる量（0 なら縁の内側に収まっている）。ピンの軸が穴の外なら、縁までの距離 + 半径。
+        "interference": rnd(max(rp - float(dist.min()), 0.0) if inside else rp + float(dist.min()), 6),
+    }
+    if datum.profile is None:
+        out["nominal_diameter"] = rnd(2 * loop.radius, 6)
+    return out
+
+
 # 段の並び: 段ごとの ((データム, 重み, 当て面の行の種類) の並び, 決める自由度)。
 Stages = list[tuple[list[tuple[PadDatum | HoleDatum, float, str]], int]]
 
@@ -1350,6 +1538,7 @@ def datum_icp(
     iterations: int = ICP_ITERATIONS,
     progress: Progress | None = None,
     min_share: float = 0.0,
+    loops: HoleLoopSet | None = None,
 ) -> tuple[np.ndarray, int, set[str]]:
     """段ごとの（(データム, 重み, 行の種類) の並び, 決める自由度）でデータムに合わせる変換と、繰り返した回数と、
     最後の繰り返しで比較モデルに対応する穴が見つからなかった基準穴の名前。
@@ -1374,7 +1563,7 @@ def datum_icp(
             Js, rs = [], []
             for datum, weight, part in members:
                 try:
-                    got = _datum_rows(datum, T, center, scale, index, floor, part)
+                    got = _datum_rows(datum, T, center, scale, index, floor, part, loops)
                 except _HoleMissing:
                     missing.add(datum.name)
                     continue
@@ -1400,8 +1589,8 @@ def datum_icp(
     return T, it, missing
 
 
-def _datum_report(datum: PadDatum | HoleDatum, T: np.ndarray, index: SurfaceIndex) -> dict[str, Any]:
-    """合わせた後のデータムの様子（点: 当て面の偏差、穴: ピンの軸からのずれ・隙間）。"""
+def _datum_report(datum: PadDatum | HoleDatum, T: np.ndarray, index: SurfaceIndex, loops: HoleLoopSet | None = None) -> dict[str, Any]:
+    """合わせた後のデータムの様子（点: 当て面の偏差、穴: ピンの軸からのずれ・隙間）。loops があれば穴は縁の線で測る。"""
     if isinstance(datum, PadDatum):
         d, _near, _n = index.closest(apply(T, datum.points))
         return {
@@ -1426,6 +1615,11 @@ def _datum_report(datum: PadDatum | HoleDatum, T: np.ndarray, index: SurfaceInde
     out["search"] = rnd(hole_search_radius(datum, index), 6)
     if datum.profile is not None:
         out["shape"] = datum.profile["shape"]
+    loop = loops.match(datum, T, index) if loops is not None else None
+    if loop is not None:
+        out.update(_loop_report(datum, loop, T))
+        return out
+    if datum.profile is not None:
         q, a, x, _y = datum.frame(T)
         c0 = fit_reference_profile(index, q, a, x, datum.profile)
         out["found"] = c0 is not None
@@ -1551,6 +1745,7 @@ def align(
     datums: dict[str, Any] | None = None,
     datum_dof: dict[str, int] | None = None,
     datum_mode: str = "priority",
+    hole_loops: Sequence[np.ndarray] | None = None,
     pad_radius: float = 0.0,
     d_weight: float = DATUM_D_WEIGHT,
     seed: int = 0,
@@ -1566,6 +1761,10 @@ def align(
 
     datums は {"A": {"type": "point", "point": [x, y, z]}, ..., "H1": {"type": "hole", "center", "axis", "diameter", "pin"}, ...}
     （対象の座標。A〜D は点、H1・H2 は基準穴。D・穴は任意）。
+
+    hole_loops は index の側のモデルの穴の縁（穴検知 src/cad/topology.py の holes の線分。穴ごとに (k,2,3)。index の座標）。
+    渡されれば、基準穴はこの中から対応穴を選んで縁の線で測る（アダプティブメッシュの継ぎ目・潰れた三角形・スキャンのノイズが
+    穴の縁につながっても、表面の点から円を当てはめる方法のように穴を見失わない）。
     progress は進み具合（0〜1）で呼ぶ。AlignCancelled を投げれば止まる（そのまま呼んだ側へ伝わる）。
     """
 
@@ -1674,11 +1873,13 @@ def align(
                 else:
                     stages.append(([(given["D"], 1.0, "all")], 6))
                 used["D"] = {"weight": w}
+        # 比較モデルの穴の一覧（穴検知の結果）があれば、基準穴はその縁で測る。無ければ表面の点から穴を探す（従来の方法）。
+        loops = HoleLoopSet(hole_loops_from_segments(hole_loops)) if hole_loops is not None else None
         T, it, missing = datum_icp(
-            index, stages, T0, progress=part(0.1, 1.0), min_share=PRIORITY_MIN_SHARE if datum_mode == "priority" else 0.0
+            index, stages, T0, progress=part(0.1, 1.0), min_share=PRIORITY_MIN_SHARE if datum_mode == "priority" else 0.0, loops=loops
         )
         for n in used:
-            used[n].update(_datum_report(given[n], T, index))
+            used[n].update(_datum_report(given[n], T, index, loops))
         pts = np.concatenate([apply(T, d.points) for d in given.values() if isinstance(d, PadDatum)] or [np.zeros((0, 3))])
         info: dict[str, Any] = {"method": "datum", "datum_mode": datum_mode, "datums": used, "iterations": it}
         unused = [n for n in used if n in missing or used[n].get("found") is False]
