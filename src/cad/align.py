@@ -1547,6 +1547,7 @@ def align(
     *,
     start: np.ndarray | None = None,
     faces: Sequence[int] = (),
+    triangles: np.ndarray | None = None,
     datums: dict[str, Any] | None = None,
     datum_dof: dict[str, int] | None = None,
     datum_mode: str = "priority",
@@ -1559,6 +1560,9 @@ def align(
     """位置合わせの変換（対象 → 基準）と、その記録（方法・合いの指標・使った面・データム）。
 
     side はベストフィットで使う ① の面（BESTFIT_SIDES）。"auto" は比較モデルの面と向きの合う ① の面にだけ当てる。
+
+    triangles は "faces" で使う target の三角形の番号（範囲選択で面の一部だけを選んだとき。ビューアのメッシュの三角形の並び）。
+    渡されれば faces の代わりにそれを使う。
 
     datums は {"A": {"type": "point", "point": [x, y, z]}, ..., "H1": {"type": "hole", "center", "axis", "diameter", "pin"}, ...}
     （対象の座標。A〜D は点、H1・H2 は基準穴。D・穴は任意）。
@@ -1611,12 +1615,22 @@ def align(
             used, how = "both", "fallback"
         return T, {"method": "bestfit", "side": side, "surface_side": used, "side_by": how, **info}
     if method == "faces":
-        tris = target.triangles_of_faces(faces)
+        if triangles is not None and len(triangles):
+            tris = np.unique(np.asarray(triangles, dtype=np.int64))
+            tris = tris[(tris >= 0) & (tris < len(target.triangles))]
+        else:
+            tris = target.triangles_of_faces(faces)
         src = target.sample(ICP_POINTS, rng, tris)
         if len(src) < 6:
             raise AlignError("select faces of the model to align with (best fit on the selected faces)")
         T, info = icp(index, [(src, 6)], T0, progress=progress)
-        return T, {"method": "faces", "faces": sorted({int(f) for f in faces})[:200], "face_count": len(set(faces)), **info}
+        return T, {
+            "method": "faces",
+            "faces": sorted({int(f) for f in faces})[:200],
+            "face_count": len(set(faces)),
+            "triangle_count": int(len(tris)),
+            **info,
+        }
     if method == "datum":
         if datum_mode not in DATUM_MODES:
             raise AlignError(f"unknown datum mode {datum_mode!r}")

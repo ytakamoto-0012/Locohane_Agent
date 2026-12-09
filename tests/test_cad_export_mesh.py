@@ -262,7 +262,8 @@ def test_step_assembly_keeps_parts_names_and_colors(cq, tmp_path) -> None:
     path = tmp_path / "assy.step"
     assy.export(str(path))
     # 直径 1 の球は min_mesh_size（既定 1）では粗く分かれ、外接箱が 0.03 ほど縮むので、ここでは使わない。
-    data = cad_file_to_viewer_data(path, "STEP", Options(min_mesh_size=0))
+    # 解析用の角度の既定（0.1°）は min_mesh_size=0 だと球を数百万三角形に分けて遅いので、以前の既定 1° にする。
+    data = cad_file_to_viewer_data(path, "STEP", Options(min_mesh_size=0, analysis_angular_deflection_deg=1.0))
     parts = {p["name"]: p for p in data["parts"]}
     assert set(parts) == {"Cube", "Ball"}
     assert parts["Cube"]["path"] == "Assy/Cube" and parts["Cube"]["color"] == "#ff0000"

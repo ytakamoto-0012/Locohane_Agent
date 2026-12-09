@@ -334,7 +334,9 @@ export function legendGradient(s: Pick<ScalarDisplay, 'min' | 'max' | 'tolerance
   return `linear-gradient(to right, ${stops.join(', ')})`;
 }
 
+// 断面（sectionPlane.ts）のクリップ面は three.js のチャンクで効かせる（材質に clipping: true が要る）。
 const VERTEX = /* glsl */ `
+#include <clipping_planes_pars_vertex>
 attribute vec3 aNormal;
 attribute float hl;
 attribute float aScalar;
@@ -348,7 +350,9 @@ void main() {
   vPosW = pw.xyz;
   vHl = hl;
   vScalar = aScalar;
-  gl_Position = projectionMatrix * viewMatrix * pw;
+  vec4 mvPosition = viewMatrix * pw;
+  gl_Position = projectionMatrix * mvPosition;
+  #include <clipping_planes_vertex>
 }
 `;
 
@@ -511,6 +515,7 @@ varying vec3 vNormalW;
 varying vec3 vPosW;
 varying float vHl;
 varying float vScalar;
+#include <clipping_planes_pars_fragment>
 ${ZEBRA_LIGHTS_GLSL}
 
 vec3 rainbow(float t) {
@@ -519,6 +524,7 @@ vec3 rainbow(float t) {
 }
 
 void main() {
+  #include <clipping_planes_fragment>
   vec3 n = normalize(vNormalW);
   if (!gl_FrontFacing) n = -n;
   float facing = abs(dot(n, uToEye));
@@ -583,6 +589,7 @@ export function createSurfaceMaterial(): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     vertexShader: VERTEX,
     fragmentShader: FRAGMENT,
+    clipping: true,
     side: THREE.DoubleSide,
     polygonOffset: true,
     polygonOffsetFactor: 1,

@@ -1431,7 +1431,7 @@ async def test_compare_models_bestfit_and_realign_from_the_viewer(env, tmp_path)
 @pytest.mark.asyncio
 async def test_compare_models_with_a_cad_base_loads_in_parallel_and_caches_the_base_surface(env, tmp_path, monkeypatch) -> None:
     # ① が CAD ファイルなら、偏差を測る ① の細かい三角形を ① ② と同時に別のプロセス（--base-surface）で作り、
-    # --compare へ base_surface_file で渡す。2 回目はキャッシュから使い、どのサブプロセスも動かさない。
+    # --compare へ base_surface_file で渡す。2 回目は比較まで足したデータのキャッシュを使い、どのサブプロセスも動かさない。
     cq = pytest.importorskip("cadquery")
     nominal = str(tmp_path / "nominal.step")
     cq.exporters.export(cq.Workplane().box(40, 20, 10), nominal)
@@ -1468,7 +1468,20 @@ async def test_compare_models_with_a_cad_base_loads_in_parallel_and_caches_the_b
     _viewer.response = {"submitted": True, "selected": []}
     again = json.loads(await _call(file_path=nominal, compare_models=[scan], align="none"))
     assert again["comparison"]["models"][0]["deviation"]["within_tolerance_ratio"] == 1.0
-    assert [next(c for c in cmd if c.startswith("--")) for cmd in runs] == ["--compare"]
+    # 2 回目は ① ② を合わせて偏差を足したデータ（比較のキャッシュ）をそのまま使い、どのサブプロセスも動かさない。
+    assert runs == []
+
+    # ② のファイルが変われば比較だけ作り直す（① と ① の細かい三角形はキャッシュから）。
+    import os
+
+    _write_stl(Path(scan), (pos - [20, 10, 5.01])[tris])
+    st = os.stat(scan)
+    os.utime(scan, ns=(st.st_atime_ns, st.st_mtime_ns + 10_000_000))
+    runs.clear()
+    _viewer.response = {"submitted": True, "selected": []}
+    third = json.loads(await _call(file_path=nominal, compare_models=[scan], align="none"))
+    assert third["comparison"]["models"][0]["deviation"]["within_tolerance_ratio"] == 1.0
+    assert sorted(next(c for c in cmd if c.startswith("--")) for cmd in runs) == ["--compare", "--file"]
 
 
 @pytest.mark.asyncio
@@ -1798,3 +1811,20 @@ async def test_restore_alignment_by_transform_and_save_aligned_compared_model(en
     out = json.loads(await _call(file_path=nominal, compare_models=[scan], align="none"))
     assert _viewer.on_show_result["ok"]
     assert any("exported the 3D model" in n for n in out["notes"])
+
+
+def test_step_schema_accepts_known_names_and_falls_back_to_the_setting(env) -> None:
+    assert cad_viewer._step_schema("ap242") == "AP242"
+    assert cad_viewer._step_schema(" AP203 ") == "AP203"
+    default = cad_viewer._step_schema(None)
+    assert default in cad_viewer._STEP_SCHEMAS
+    assert cad_viewer._step_schema("AP999") == default
+    assert cad_viewer._step_schema(3) == default
+
+
+def test_triangle_runs_clamps_and_merges_runs() -> None:
+    assert cad_viewer._triangle_runs(None, 10) is None
+    assert cad_viewer._triangle_runs([[0, 3]], 0) is None
+    assert cad_viewer._triangle_runs([["a", 1], [True, 2], [5, 0]], 10) is None
+    runs = cad_viewer._triangle_runs([[8, 5], [0, 2], [1, 2], [-3, 1]], 10)
+    assert runs.tolist() == [0, 1, 2, 8, 9]

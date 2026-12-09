@@ -621,3 +621,17 @@ def test_bestfit_keeps_the_current_pose_when_a_flipped_candidate_fits_as_well() 
     T, info = A.align(target, index, "bestfit")
     assert info["rms"] < 1e-2
     assert np.allclose(T[:3, :3], np.eye(3), atol=1e-2)
+
+
+def test_faces_method_uses_given_triangles_instead_of_whole_faces() -> None:
+    # 範囲選択で面の一部の三角形だけを選んだとき: faces が空でも triangles で合わせる。
+    pos, tris, ranges, _normals = _box(100, 60, 20)
+    index = A.SurfaceIndex(pos, tris)
+    T_true = np.eye(4)
+    T_true[:3, 3] = [0.0, 0.0, 0.3]
+    target = A.TargetMesh(_moved(T_true, pos), tris, ranges)
+    top = list(range(ranges[1][0], ranges[1][0] + ranges[1][1]))
+    T, info = A.align(target, index, "faces", start=np.eye(4), faces=[], triangles=np.array(top + [999, -1]))
+    assert info["method"] == "faces" and info["triangle_count"] == 2 and info["face_count"] == 0
+    # 上面だけで合わせるので、z の 0.3 のずれが戻る。
+    assert abs(T[2, 3]) == pytest.approx(0.3, abs=1e-3)

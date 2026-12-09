@@ -13,6 +13,11 @@ export interface CadSelection {
   id: number;
   /** 比較モデルの要素なら 1〜3（② ③ ④）。① の要素は省く（0 と同じ）。 */
   model?: number;
+  /**
+   * 面の一部だけを選んだときの、その面の三角形（① のメッシュの三角形の番号）。位置合わせのパネルで CAD の ① を範囲選択すると、
+   * 枠の中の三角形だけを選ぶ（部分ベストフィットに使う）。省けば面全体。
+   */
+  tris?: number[];
 }
 
 /** 面・エッジ・頂点・部品の情報（LLM へ返す内容と同じ。ビューアはホバー時の表示に一部を使う）。 */
@@ -583,6 +588,8 @@ export interface CadViewerProps {
   deviation_tolerance?: number;
   /** 点のデータムの当て面の半径の既定値（モデルの単位、[cad_viewer].datum_pad_radius。0 以下なら基準モデルの対角線の 1/50）。 */
   datum_pad_radius?: number;
+  /** 「保存」の STEP のバージョンの初めの値（[cad_viewer].step_write_schema。auto は元と同じ、元が STEP でなければ AP242）。 */
+  step_write_schema?: string;
   /** 右のパネルの AI（app.py の action_callback "cad_viewer_ai"）を出すか（[cad_viewer].ai_enabled）。 */
   ai_enabled?: boolean;
   /** 1 回の指示で AI が「操作 → 結果を見る」を繰り返す上限（[cad_viewer].ai_max_rounds）。 */

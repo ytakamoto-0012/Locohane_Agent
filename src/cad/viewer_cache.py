@@ -14,6 +14,8 @@
 古いものから消す。書き込みの途中で強制終了して残った一時ファイル（.tmp_*）も、古いものは片付けで消す。
 比較モデルのある表示で偏差を測る ① の細かい三角形（src/cad/reference.py の write_base_surface。.npz）も、同じキーの作り方
 （options に base_surface の設定を入れる）・同じ置き場・同じ上限で取っておく。
+比較モデルを ① に合わせて偏差を足したビューア用データ（run_cad.py --compare の結果）も、比較モデルのファイルの目印
+（file_signatures）・位置合わせの方法・偏差の設定を options に入れたキーで取っておく（2 回目は ①②③④ の読み込みも位置合わせもしない）。
 
 キャッシュは作り直せるものなので、データのバックアップには入れない（admin/data_backup.py）。
 """
@@ -179,6 +181,14 @@ def _compare_sig(compare: str) -> list[dict[str, Any]]:
         if not p.is_file():
             break
     return sigs
+
+
+def file_signatures(path: str | Path) -> list[dict[str, Any]]:
+    """ファイルの目印（絶対パス・サイズ・更新時刻）。ビューア用データ（.json）なら、それが指すモデルファイルの目印も続ける。
+
+    キーの options に入れて、そのファイルが変われば作り直すため（比較モデル等）。読めなければ OSError。
+    """
+    return _compare_sig(str(path))
 
 
 def cache_key(path: Path, options: dict[str, Any], python: str | None = None) -> str | None:

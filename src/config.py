@@ -1761,6 +1761,12 @@ class Config:
     persona_gender: str = ""
     persona_personality: str = ""
 
+    # --- 別のインスタンスのメモリーの参照（[memory] reference_instance、src/memory_reference.py） ---
+    # 既定値付き（テスト等で Config を直接組み立てる箇所に影響させないため）。参照するときは memory_dir が
+    # 写しの置き場（${common_data_dir}/memory_reference）になり、memory_reference_source が参照元の memory_dir。
+    memory_reference_instance: str = ""
+    memory_reference_source: Path | None = None
+
 
 def _resolve(base: Path, value: str) -> Path:
     """config.ini 内の相対パスをプロジェクトルート基準の絶対パスへ解決する。
@@ -3608,6 +3614,7 @@ def load_config(
     overrides_path: Path | None = None,
     instance_name: str | None = None,
     register_memory_policy: bool = True,
+    resolve_memory_reference: bool = True,
 ) -> Config:
     """config.ini を読み、config_overrides.json・環境変数で上書きした Config を返す。
 
@@ -5054,6 +5061,12 @@ def load_config(
             mcp_call_timeout_seconds=float(mcp_overrides.get("callTimeoutSeconds", cfg.mcp_call_timeout_seconds)),
         )
 
+    # 別のインスタンスのメモリーを参照するときは、メモリーの置き場を写しの置き場にする（写すのは本体の起動時。
+    # src/memory_reference.py）。参照元の設定を読むときは参照をたどらない（参照の参照はしない）。
+    reference = str(os.getenv("MEMORY_REFERENCE_INSTANCE", memory_section.get("reference_instance", "")) or "").strip()
+    if reference and resolve_memory_reference:
+        cfg = _apply_memory_reference(cfg, reference, path)
+
     _validate_skill_draft_dir(cfg)
     _validate_vector_db(cfg)
     _validate_local_data_paths(cfg)
@@ -5077,6 +5090,37 @@ def load_config(
         memory.set_policy(cfg.memory_dir, memory_policy(cfg))
 
     return cfg
+
+
+# 別のインスタンスのメモリーの写しを置くフォルダ（common_data_dir の下。src/memory_reference.py が起動時に作り直す）。
+MEMORY_REFERENCE_DIRNAME = "memory_reference"
+
+
+def _apply_memory_reference(cfg: Config, reference: str, config_path: Path) -> Config:
+    """[memory] reference_instance のインスタンスのメモリーを参照する設定にした Config。
+
+    memory_dir を写しの置き場（${common_data_dir}/memory_reference）にし、参照元の memory_dir（参照元の config.ini＋
+    config_overrides.json で決まるもの）を memory_reference_source に入れる。参照元が無い・自分自身なら ValueError。
+    """
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", reference):
+        raise ValueError(f"[memory].reference_instance must be an instance name (got {reference!r})")
+    own = cfg.instance_dir.name
+    if reference == own:
+        raise ValueError("[memory].reference_instance must be another instance, not this instance itself")
+    root = cfg.instance_dir.parent
+    if not (root / reference / "instance.json").is_file():
+        raise ValueError(f"[memory].reference_instance: instance {reference!r} does not exist")
+    source = load_config(
+        config_path=config_path,
+        overrides_path=root / reference / "config_overrides.json",
+        instance_name=reference,
+        register_memory_policy=False,
+        resolve_memory_reference=False,
+    )
+    snapshot = cfg.common_data_dir / MEMORY_REFERENCE_DIRNAME
+    if os.path.normcase(str(source.memory_dir.resolve())) == os.path.normcase(str(snapshot.resolve())):
+        raise ValueError(f"[memory].reference_instance: the memory of instance {reference!r} is this instance's copy folder {snapshot}")
+    return replace(cfg, memory_dir=snapshot, memory_reference_instance=reference, memory_reference_source=source.memory_dir)
 
 
 def _load_mcp_global_overrides(path: Path) -> dict:

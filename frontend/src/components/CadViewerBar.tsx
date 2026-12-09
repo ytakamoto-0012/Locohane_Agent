@@ -92,6 +92,7 @@ import {
   type AiWhere
 } from './cad/aiOps';
 import { NumberInput } from './cad/NumberInput';
+import type { SectionSettings } from './cad/sectionPlane';
 import type { CadAttributeEdits } from './cad/CadStepPanel';
 import { restoreHistory, serializeHistory, type EditSnapshot } from './cad/editHistory';
 import {
@@ -326,6 +327,7 @@ export function CadViewerBar() {
       canAlign={!!props.can_align}
       deviationToleranceDefault={props.deviation_tolerance ?? data.comparisons?.find((c) => c.deviation?.tolerance)?.deviation?.tolerance ?? 0.1}
       datumPadRadiusDefault={defaultPadRadius(props.datum_pad_radius, data)}
+      stepSchemaDefault={asStepSchema(props.step_write_schema)}
       aiEnabled={!!props.ai_enabled && !!props.save_id}
       aiMaxRounds={Math.max(1, props.ai_max_rounds ?? 10)}
       aiInstruction={props.ai_instruction?.trim() ?? ''}
@@ -333,7 +335,8 @@ export function CadViewerBar() {
       onSubmit={(selected, colors, message, view, screenshot, measurements) =>
         askUser.callback({
           submitted: true,
-          selected,
+          // 面の一部の三角形（tris）は位置合わせだけに使うので、AI へは要素の ID だけを返す（数万件になりうる）。
+          selected: selected.map((s) => ({ kind: s.kind, id: s.id, ...(s.model ? { model: s.model } : {}) })),
           colors,
           message,
           ...view,
@@ -440,6 +443,8 @@ interface PanelProps {
   deviationToleranceDefault: number;
   /** 点のデータムの当て面の半径の初めの値（モデルの単位）。 */
   datumPadRadiusDefault: number;
+  /** 「保存」の STEP のバージョンの初めの値。 */
+  stepSchemaDefault: StepSchema;
   /** 右のパネルの AI（app.py の cad_viewer_ai）を出すか。 */
   aiEnabled: boolean;
   /** 1 回の指示で AI が「操作 → 結果を見る」を繰り返す上限。 */
@@ -492,6 +497,68 @@ function defaultPadRadius(setting: number | undefined, data: CadData): number {
 
 // 残り時間を出し始める秒数（3D ビューア専用のタイムアウトの残りがこれを切ったら出す）。
 const TIMEOUT_WARN_SECONDS = 300;
+
+/**
+ * 範囲選択で選んだ面の一部（tris）を今の選択に足す・引く。同じ ① の面は三角形を合わせ、面の三角形がすべてそろえば面全体にする
+ * （tris を外す）。引いて三角形が残らなければ選択から外す。
+ */
+function mergePartialFaces(cur: CadSelection[], items: CadSelection[], remove: boolean, faceRanges: [number, number][]): CadSelection[] {
+  const isBaseFace = (s: CadSelection) => s.kind === 'face' && !s.model;
+  const trisOf = (s: CadSelection): number[] => {
+    if (s.tris) return s.tris;
+    const [start, count] = faceRanges[s.id] ?? [0, 0];
+    return Array.from({ length: count }, (_, k) => start + k);
+  };
+  const picked = new Map<number, CadSelection>();
+  for (const i of items) if (isBaseFace(i)) picked.set(i.id, i);
+  const done = new Set<number>();
+  const out: CadSelection[] = [];
+  for (const s of cur) {
+    const p = isBaseFace(s) ? picked.get(s.id) : undefined;
+    if (!p) {
+      out.push(s);
+      continue;
+    }
+    done.add(s.id);
+    const count = faceRanges[s.id]?.[1] ?? 0;
+    let tris: Set<number>;
+    if (remove) {
+      if (!p.tris) continue; // 面全体を引いた
+      tris = new Set(trisOf(s));
+      for (const t of p.tris) tris.delete(t);
+    } else {
+      if (!s.tris || !p.tris) {
+        out.push({ kind: 'face', id: s.id });
+        continue;
+      }
+      tris = new Set([...s.tris, ...p.tris]);
+    }
+    if (!tris.size) continue;
+    out.push(tris.size >= count ? { kind: 'face', id: s.id } : { kind: 'face', id: s.id, tris: [...tris].sort((a, b) => a - b) });
+  }
+  if (!remove) for (const i of items) if (!isBaseFace(i) || !done.has(i.id)) out.push(i);
+  return out;
+}
+
+/** 選んだ ① の面の三角形を、[先頭, 数] の連続した並びにする（src/tools/cad_viewer.py の _triangle_runs）。面の一部が無ければ null。 */
+function triangleRuns(selection: CadSelection[], faceRanges: [number, number][]): [number, number][] | null {
+  const faces = selection.filter((s) => s.kind === 'face' && !s.model);
+  if (!faces.some((s) => s.tris)) return null;
+  const runs: [number, number][] = [];
+  for (const s of faces) {
+    if (!s.tris) {
+      const [start, count] = faceRanges[s.id] ?? [0, 0];
+      if (count) runs.push([start, count]);
+      continue;
+    }
+    for (const t of s.tris) {
+      const last = runs[runs.length - 1];
+      if (last && last[0] + last[1] === t) last[1]++;
+      else runs.push([t, 1]);
+    }
+  }
+  return runs;
+}
 
 function initialHiddenParts(data: CadData): Set<number> {
   // 「保存」したデータは保存したときの表示に戻す。それ以外は、DXF で非表示・フリーズのレイヤーを
@@ -594,6 +661,27 @@ function exportFormatsOf(d: { source?: { format?: string }; mesh?: { indices?: C
   if (BREP_FORMATS.includes(fmt)) return mesh ? ['step', 'iges', 'stl'] : ['step', 'iges'];
   if (fmt === 'DXF') return mesh ? ['dxf', 'stl'] : ['dxf'];
   return mesh || fmt === 'STL' ? ['stl'] : [];
+}
+
+/** 断面の位置を動かせる範囲（① の外接箱のその軸の範囲を、両側に 5% 広げたもの）。 */
+function sectionRange(data: CadData, axis: 0 | 1 | 2): [number, number] {
+  const lo = data.bbox?.min?.[axis] ?? 0;
+  const hi = data.bbox?.max?.[axis] ?? 0;
+  const pad = Math.max((hi - lo) * 0.05, 1e-6);
+  return [lo - pad, hi + pad];
+}
+
+function clampSection(data: CadData, axis: 0 | 1 | 2, v: number): number {
+  const [lo, hi] = sectionRange(data, axis);
+  return Math.min(hi, Math.max(lo, v));
+}
+
+/** STEP で書くときのスキーマ（src/tools/cad_viewer.py の _STEP_SCHEMAS。auto は元と同じ、元が STEP でなければ AP242）。 */
+type StepSchema = 'auto' | 'AP203' | 'AP214' | 'AP242';
+const STEP_SCHEMAS: StepSchema[] = ['auto', 'AP203', 'AP214', 'AP242'];
+function asStepSchema(v: string | undefined): StepSchema {
+  const hit = STEP_SCHEMAS.find((s) => s.toUpperCase() === (v ?? '').trim().toUpperCase());
+  return hit ?? 'auto';
 }
 
 /** 3 点ゲージ・砥石のしきい値（±。この内側を緑で描く）の既定値（モデルの単位。外板の面ひずみはおよそ 0.01〜0.05mm で見える）。 */
@@ -716,6 +804,7 @@ function CadViewerPanel({
   canAlign,
   deviationToleranceDefault,
   datumPadRadiusDefault,
+  stepSchemaDefault,
   aiEnabled,
   aiMaxRounds,
   aiInstruction,
@@ -888,6 +977,15 @@ function CadViewerPanel({
   const [valueLinked, setValueLinked] = useState(false);
   // 比較モデルの ① への位置合わせ。偏差の値は位置を合わせ直すたびに backend から取り直す。
   const [alignOpen, setAlignOpen] = useState(false);
+  // 断面（右のパネル「断面」を開いている間だけ切る）。初めは Z に垂直な、① の外接箱の真ん中の平面。
+  const [sectionOpen, setSectionOpen] = useState(false);
+  const [section, setSection] = useState<SectionSettings>(() => ({
+    axis: 2,
+    offset: ((data.bbox?.min?.[2] ?? 0) + (data.bbox?.max?.[2] ?? 0)) / 2,
+    flip: false,
+    lines: true,
+    plane: true
+  }));
   // 比べるときはすべてを最初から見せる（① 緑・② 赤・③ 青・④ 黄。②③④ は半透明。色はサイドバーの「比較モデル」で変えられる）。
   const [compareVisible, setCompareVisible] = useState<boolean[]>(() => usable.slice());
   const [compareOpacity, setCompareOpacity] = useState(0.35);
@@ -1155,6 +1253,8 @@ function CadViewerPanel({
     () => [...new Set(baseSelection.filter((s) => s.kind === 'face').map((s) => s.id))].sort((a, b) => a - b),
     [baseSelection]
   );
+  const panelFacesRef = useRef(panelFaces);
+  panelFacesRef.current = panelFaces;
   // 「選択した面のみ」で一度求めた面（その後で選択を外しても、チェックを外すか 3 点ゲージ・砥石を切り替える・閉じるまで覚えておく）。
   // 面を選んでいればその面で求め、選んでいなければ覚えた面で求める。
   const [panelRegion, setPanelRegion] = useState<number[] | null>(null);
@@ -1253,6 +1353,14 @@ function CadViewerPanel({
     }
     const meshes = panelMeshes;
     if (!meshes) return;
+    // 「選択した面のみ」を ON にした後で面を選んで当てたときも、その面を覚えてから ① の面の選択を外す
+    // （選択の色でカラーマップが隠れないように。範囲選択のままだと次のドラッグで選び直してしまうので通常に戻す）。
+    // 覚えた面で求めるので要求のキーは変わらない。
+    if (req.region?.length && panelFacesRef.current.length) {
+      setPanelRegion(req.region);
+      setSelection((cur) => cur.filter((s) => s.kind !== 'face' || !!s.model));
+      setBoxMode('off');
+    }
     panelAbort.current?.abort();
     const ctrl = new AbortController();
     panelAbort.current = ctrl;
@@ -1452,7 +1560,7 @@ function CadViewerPanel({
   );
   const label = useCallback(
     (s: CadSelection) => {
-      const base = `${s.model ? `${MODEL_MARKS[s.model]} ` : ''}${t(KIND_LABEL[s.kind])} #${s.id}`;
+      const base = `${s.model ? `${MODEL_MARKS[s.model]} ` : ''}${t(KIND_LABEL[s.kind])} #${s.id}${s.tris ? t('cad.partialFace', { count: s.tris.length }) : ''}`;
       const name = s.kind === 'part' ? dataOf(s).parts?.[s.id]?.name : undefined;
       return name ? `${base} ${name}` : base;
     },
@@ -1482,6 +1590,11 @@ function CadViewerPanel({
     });
   }, []);
   const boxPick = useCallback((items: CadSelection[], remove: boolean) => {
+    // 面の一部（枠の中の三角形。位置合わせの部分ベストフィット）を含むときは、同じ面の三角形を足し引きする。
+    if (items.some((i) => i.tris)) {
+      setSelection((cur) => mergePartialFaces(cur, items, remove, data.mesh.faceRanges));
+      return;
+    }
     // 枠で囲んだ要素・今の選択はどちらも数万件になりうるので、集合で引く（配列どうしを探すと 2 乗の時間がかかる）。
     setSelection((cur) => {
       if (remove) {
@@ -1499,7 +1612,7 @@ function CadViewerPanel({
       }
       return added.length ? [...cur, ...added] : cur;
     });
-  }, []);
+  }, [data]);
 
   // 計測に使う要素の情報。②③④ の要素は点・向きをそのモデル → ① の変換で ① の座標にする（計測は ① の座標で行う）。
   const infoOf = useCallback(
@@ -1591,6 +1704,8 @@ function CadViewerPanel({
             onPivotSet: () => setPivotPicking(false),
             onZebraBasePick: (p) => pointPickRef.current(p),
             onZebraLightDrag: setZebra,
+            // 平面をドラッグしたら位置を変える（① の外接箱の少し外まで）。
+            onSectionDrag: (offset) => setSection((cur) => ({ ...cur, offset: clampSection(data, cur.axis, offset) })),
             onMeasurePick: measurePick,
             onPmiClick: (id) => selectPmiRef.current(id),
             onDatumPick: (p) => datumPickRef.current(p),
@@ -1624,6 +1739,15 @@ function CadViewerPanel({
   useEffect(() => {
     sceneRef.current?.setBoxMode(boxMode);
   }, [boxMode, status]);
+  useEffect(() => {
+    sceneRef.current?.setSection(sectionOpen ? section : null);
+  }, [sectionOpen, section, status]);
+  // 位置合わせのパネルを開いていて ① が CAD（B-rep）のときは、① の面の範囲選択を枠の中の三角形（表示用のメッシュ）だけにする
+  // （部分ベストフィットで大きな面の一部だけを使えるように）。クリックは面全体の三角形。
+  const meshBoxSelect = alignOpen && hasReference && BREP_FORMATS.includes(data.source?.format ?? '');
+  useEffect(() => {
+    sceneRef.current?.setMeshBoxSelect(meshBoxSelect);
+  }, [meshBoxSelect, status]);
   useEffect(() => {
     sceneRef.current?.setPivotPicking(pivotPicking);
   }, [pivotPicking, status]);
@@ -2187,6 +2311,7 @@ function CadViewerPanel({
   const saveFormats = useMemo(() => exportFormatsOf(saveSource ?? null), [saveSource]);
   const [saveFormat, setSaveFormat] = useState<ExportFormat | null>(null);
   const saveFormatNow = saveFormat && saveFormats.includes(saveFormat) ? saveFormat : (saveFormats[0] ?? null);
+  const [stepSchema, setStepSchema] = useState<StepSchema>(stepSchemaDefault);
   const [saveMenu, setSaveMenu] = useState(false);
   const saveWrapRef = useRef<HTMLSpanElement>(null);
   // 書き出しの窓は、外側をクリック・Esc でも閉じる（やめたいとき）。
@@ -2215,7 +2340,7 @@ function CadViewerPanel({
     const action: IAction = {
       id: '',
       name: 'cad_viewer_save',
-      payload: { save_id: saveId, colors: colorChanges(), ...viewState(), format: saveFormatNow, model: saveModel, aligned: saveAligned },
+      payload: { save_id: saveId, colors: colorChanges(), ...viewState(), format: saveFormatNow, model: saveModel, aligned: saveAligned, step_schema: stepSchema },
       label: '',
       tooltip: '',
       forId: '',
@@ -2277,6 +2402,8 @@ function CadViewerPanel({
         models,
         method,
         faces: selectedFaceIds,
+        // 範囲選択で面の一部だけを選んだときは、その三角形で合わせる（クリックで選んだ面は面全体の三角形）。
+        ...(method === 'faces' ? { triangles: triangleRuns(selection, data.mesh.faceRanges) ?? undefined } : {}),
         datums,
         datum_mode: datumMode,
         pad_radius: padRadius,
@@ -2436,7 +2563,7 @@ function CadViewerPanel({
     </div>
   );
   // 右のパネル（計測・解析表示・位置合わせの設定）は、どれかを開いているときだけ出す。
-  const toolsOpen = measureOpen || analysisMode !== 'normal' || (alignOpen && hasReference);
+  const toolsOpen = measureOpen || analysisMode !== 'normal' || (alignOpen && hasReference) || sectionOpen;
   const closeMeasure = () => {
     setMeasureOpen(false);
     chooseMeasureTool(null);
@@ -4213,6 +4340,15 @@ function CadViewerPanel({
               {t('cad.align')}
             </button>
           )}
+          <button
+            type="button"
+            className={`cad-viewer-chip${sectionOpen ? ' active' : ''}`}
+            aria-pressed={sectionOpen}
+            title={t('cad.sectionTitle')}
+            onClick={() => setSectionOpen((x) => !x)}
+          >
+            {t('cad.section')}
+          </button>
           {splitLayouts.length > 1 && (
             <select
               className="cad-viewer-chip cad-viewer-split-select"
@@ -4477,6 +4613,76 @@ function CadViewerPanel({
                     ))}
                   </div>
                 )}
+              </section>
+            )}
+            {sectionOpen && (
+              <section>
+                <h4>
+                  {t('cad.section')}
+                  <button
+                    type="button"
+                    className="cad-tools-close"
+                    aria-label={t('cad.tools.close')}
+                    title={t('cad.tools.close')}
+                    onClick={() => setSectionOpen(false)}
+                  >
+                    ×
+                  </button>
+                </h4>
+                <div className="cad-viewer-measure-bar" role="radiogroup" aria-label={t('cad.section.axis')}>
+                  {([0, 1, 2] as const).map((a) => (
+                    <button
+                      key={a}
+                      type="button"
+                      role="radio"
+                      aria-checked={section.axis === a}
+                      title={t('cad.section.axisTitle', { axis: 'XYZ'[a] })}
+                      className={`cad-viewer-chip${section.axis === a ? ' active' : ''}`}
+                      onClick={() =>
+                        setSection((cur) =>
+                          cur.axis === a ? cur : { ...cur, axis: a, offset: ((data.bbox?.min?.[a] ?? 0) + (data.bbox?.max?.[a] ?? 0)) / 2 }
+                        )
+                      }
+                    >
+                      {'XYZ'[a]}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    className={`cad-viewer-chip${section.flip ? ' active' : ''}`}
+                    aria-pressed={section.flip}
+                    title={t('cad.section.flipTitle')}
+                    onClick={() => setSection((cur) => ({ ...cur, flip: !cur.flip }))}
+                  >
+                    {t('cad.section.flip')}
+                  </button>
+                </div>
+                <label className="cad-viewer-section-pos" title={t('cad.section.positionTitle')}>
+                  {t('cad.section.position', { axis: 'XYZ'[section.axis] })}
+                  <input
+                    type="range"
+                    min={sectionRange(data, section.axis)[0]}
+                    max={sectionRange(data, section.axis)[1]}
+                    step={(sectionRange(data, section.axis)[1] - sectionRange(data, section.axis)[0]) / 1000 || 1}
+                    value={section.offset}
+                    onChange={(e) => setSection((cur) => ({ ...cur, offset: Number(e.target.value) }))}
+                  />
+                  <NumberInput
+                    className="cad-viewer-num"
+                    value={section.offset}
+                    onChange={(v) => setSection((cur) => ({ ...cur, offset: v }))}
+                  />
+                </label>
+                <div className="cad-viewer-measure-bar">
+                  <label className="cad-viewer-chip" title={t('cad.section.linesTitle')}>
+                    <input type="checkbox" checked={section.lines} onChange={(e) => setSection((cur) => ({ ...cur, lines: e.target.checked }))} />
+                    {t('cad.section.lines')}
+                  </label>
+                  <label className="cad-viewer-chip" title={t('cad.section.planeTitle')}>
+                    <input type="checkbox" checked={section.plane} onChange={(e) => setSection((cur) => ({ ...cur, plane: e.target.checked }))} />
+                    {t('cad.section.plane')}
+                  </label>
+                </div>
               </section>
             )}
             {analysisMode !== 'normal' && (
@@ -4767,6 +4973,18 @@ function CadViewerPanel({
                       ))}
                     </select>
                   </label>
+                  {saveFormatNow === 'step' && (
+                    <label title={t('cad.saveStepSchemaTitle')}>
+                      {t('cad.saveStepSchema')}
+                      <select value={stepSchema} onChange={(e) => setStepSchema(e.target.value as StepSchema)}>
+                        {STEP_SCHEMAS.map((s) => (
+                          <option key={s} value={s}>
+                            {t(`cad.saveStepSchema.${s}` as MessageKey)}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
                   {saveModel > 0 && (
                     <label title={t('cad.saveAlignedTitle')}>
                       <input type="checkbox" checked={saveAligned} onChange={(e) => setSaveAligned(e.target.checked)} />

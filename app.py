@@ -99,6 +99,7 @@ from src.chat_log import (
     find_existing_log_path,
     resolve_log_username,
 )
+from src.memory_reference import sync_reference_snapshot as sync_memory_reference
 from src.cleanup import cleanup_old_dirs, cleanup_old_files, cleanup_old_files_in_subdirs
 from src.cleanup import run_cleanup_dirs_loop as cleanup_run_cleanup_dirs_loop
 from src.cleanup import run_cleanup_files_in_subdirs_loop as cleanup_run_cleanup_files_in_subdirs_loop
@@ -224,6 +225,9 @@ def _tool_step_label(event: dict) -> str:
 # そのため config 読み込みと認証コールバックの登録はモジュールのトップレベル
 # （_setup() 内の遅延初期化より前）で行う必要がある。
 _config = load_config()
+# 別のインスタンスのメモリーを参照するインスタンス（[memory] reference_instance）は、起動のたびに参照元のメモリーを
+# 写し直す（このインスタンスでの保存・更新は写しにだけ入り、ここで消える。src/memory_reference.py）。
+sync_memory_reference(_config)
 i18n.set_default_language(_config.ui_default_language)
 # 設定ダッシュボードの「ユーザー」タブで変えたランクを、再起動せずに次の送信から使う（src/live_settings.py）。
 _memory_ranks = MemoryRanksReloader(_config)

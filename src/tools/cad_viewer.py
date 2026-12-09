@@ -315,6 +315,13 @@ async def _load_models(
         async with limit:
             return await coro
 
+    # 前に同じ ① と比較モデルを同じ設定で開いていれば、位置合わせ・偏差まで済んだビューア用データを使う
+    # （①②③④ の読み込みも位置合わせもしない）。① がコードのときは使わない（コードの形はキャッシュしない）。
+    cmp_key = await asyncio.to_thread(_compare_cache_key, file_path, previous, models, align) if models and not code.strip() else None
+    if cmp_key is not None:
+        hit = await _cached_compare(cmp_key)
+        if hit is not None:
+            return hit
     base = asyncio.ensure_future(limited(_viewer_data_from_code(code, previous) if code.strip() else _viewer_data_from_file(file_path, previous)))
     if not models:
         return await base
@@ -350,7 +357,51 @@ async def _load_models(
     with_cmp = await _attach_comparisons(made[0], made[1], inputs, align, base_surface)
     if isinstance(with_cmp, str):
         return with_cmp
+    # 読めなかった比較モデルがあるときは取っておかない（次に開いたとき、読めるようになっていれば読み直す）。
+    if cmp_key is not None and not any("error" in i for i in inputs) and not any(e.get("error") for e in _comparison_entries(with_cmp[0])):
+        cache_dir, cache_bytes = _cache_settings()
+        await asyncio.to_thread(viewer_cache.store, cache_dir, cmp_key, with_cmp[1], cache_bytes)
     return with_cmp[0], with_cmp[1], made[2]
+
+
+def _compare_cache_key(file_path: str, previous: str, models: list[str], align: str) -> str | None:
+    """① と比較モデル ②③④ を合わせて偏差を足したビューア用データのキャッシュのキー（使えなければ None）。
+
+    ① の CAD ファイルのキー（viewer_cache.cache_key）に、比較モデルのファイルの目印・位置合わせの方法・偏差の設定を足す。
+    """
+    _cache_dir, cache_bytes = _cache_settings()
+    if cache_bytes <= 0:
+        return None
+    path, _err = _resolve_input_path(file_path)
+    # ① がビューア用データ（自動で保存したもの等）のときは使わない（中身の一部を開くたびに捨てる・足すため）。
+    if path is None or not path.is_file() or format_of(path) in (None, "VIEWER_JSON"):
+        return None
+    try:
+        signatures = [viewer_cache.file_signatures(m) for m in models]
+    except OSError:
+        return None
+    options = {**_options(previous), "compare": {**_compare_options(), "align": align, "models": signatures}}
+    return viewer_cache.cache_key(path, options, _state._SCRIPT_PYTHON)
+
+
+async def _cached_compare(key: str) -> tuple[dict, Path, list[str]] | None:
+    """比較モデルまで足したビューア用データのキャッシュがあれば、会話の _tmp_ に写して読んだもの。"""
+    cache_dir, _cache_bytes = _cache_settings()
+    cached = await asyncio.to_thread(viewer_cache.lookup, cache_dir, key)
+    if cached is None:
+        return None
+    out = _new_data_path(_resolve_exec_workdir(), prefix="cad_view_compare")
+    try:
+        await asyncio.to_thread(shutil.copyfile, cached, out)
+        made = await asyncio.to_thread(_load_data, out)
+    except OSError:
+        logger.warning("show_cad_viewer: could not use the cached comparison %s", cached, exc_info=True)
+        made = None
+    if made is None or isinstance(made, str):
+        out.unlink(missing_ok=True)
+        return None
+    logger.info("show_cad_viewer: used the cached comparison (models and deviations) for %s", made[0].get("source", {}).get("path"))
+    return made
 
 
 # 偏差を測る ① を細かく分け直せる形式（src/cad/reference.py の _CAD_FORMATS と同じ）。
@@ -1233,6 +1284,19 @@ async def viewer_ai_step(payload: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True, **step}
 
 
+_STEP_SCHEMAS = ("auto", "AP203", "AP214", "AP242")
+
+
+def _step_schema(value: Any) -> str:
+    """保存で書く STEP のスキーマ。ビューアで選んだもの（auto・AP203・AP214・AP242）か、無い・おかしければ [cad_viewer] step_write_schema。"""
+    if isinstance(value, str):
+        text = value.strip()
+        for s in _STEP_SCHEMAS:
+            if text.upper() == s.upper():
+                return s
+    return str(_setting("cad_viewer_step_write_schema", "auto"))
+
+
 async def _save_locked(target: _SaveTarget, payload: dict[str, Any]) -> dict[str, Any]:
     """save_viewer_edits の本体（target.lock を持って呼ぶ）。"""
     from ..cad.export_model import output_suffix
@@ -1261,7 +1325,8 @@ async def _save_locked(target: _SaveTarget, payload: dict[str, Any]) -> dict[str
         if fmt in ("step", "iges") and src_fmt not in ("STEP", "IGES", "BREP", "BIN", "CADQUERY"):
             return {"ok": False, "error": f"A {src_fmt or 'mesh'} model has no exact surfaces (B-rep), so it cannot be written as {fmt.upper()}. Save it as STL."}
         return {"ok": False, "error": "This model cannot be exported in that format."}
-    options: dict[str, Any] = {"step_write_schema": str(_setting("cad_viewer_step_write_schema", "auto"))}
+    schema = _step_schema(payload.get("step_schema"))
+    options: dict[str, Any] = {"step_write_schema": schema}
     if fmt:
         options["format"] = fmt
     if model == 0:
@@ -1281,9 +1346,13 @@ async def _save_locked(target: _SaveTarget, payload: dict[str, Any]) -> dict[str
             if T is not None:
                 options["transform"] = [[float(v) for v in row] for row in (T.tolist() if hasattr(T, "tolist") else T)]
     edited["exportOptions"] = options
-    key = f"{model}:{fmt or 'default'}:{'aligned' if model and aligned else 'own'}"
+    # STEP はスキーマ（AP203・AP214・AP242）ごとに別のファイルにする（版を変えて書き比べたとき前のファイルを上書きしない）。
+    schema_key = f":{schema}" if suffix == ".step" else ""
+    key = f"{model}:{fmt or 'default'}{schema_key}:{'aligned' if model and aligned else 'own'}"
     previous = target.exports.get(key)
     label = "edited" if model == 0 else ("aligned" if aligned else "export")
+    if schema_key and schema != "auto":
+        label += f"_{schema}"
     out = previous[0] if previous else _model_path(target, suffix, source_data.get("source") or {}, label)
     workdir = _resolve_exec_workdir()
     spec = _new_data_path(workdir, prefix="cad_export")
@@ -1482,6 +1551,25 @@ def _prewarm_align(state: _AlignState) -> None:
         logger.debug("show_cad_viewer: could not prepare the alignment index in advance", exc_info=True)
 
 
+def _triangle_runs(raw: Any, n_triangles: int) -> Any:
+    """範囲選択で選んだ ① の三角形（[[先頭, 数], ...] の連続した並び。ビューアのメッシュの三角形の番号）を番号の配列にする。
+
+    無い・正しい並びが 1 つも無ければ None（面全体の三角形で合わせる）。
+    """
+    import numpy as np
+
+    if not isinstance(raw, list) or n_triangles <= 0:
+        return None
+    parts = []
+    for run in raw[:_ALIGN_MAX_FACES]:
+        if not (isinstance(run, list) and len(run) == 2 and all(isinstance(v, int) and not isinstance(v, bool) for v in run)):
+            continue
+        start, count = max(0, run[0]), min(run[1], n_triangles - max(0, run[0]))
+        if count > 0:
+            parts.append(np.arange(start, start + count, dtype=np.int64))
+    return np.unique(np.concatenate(parts)) if parts else None
+
+
 def _face_ids(raw: Any, n_faces: int) -> list[int]:
     if not isinstance(raw, list):
         return []
@@ -1502,6 +1590,7 @@ def _align_compute(
     restored_info: dict[str, Any] | None = None,
     progress: Any = None,
     side: str = "auto",
+    triangles: Any = None,
 ) -> dict[str, Any]:
     """比較モデル 1 つを ① に合わせ直し、偏差を求め直す（重いのでスレッドで呼ぶ。モデルごとに並べて呼んでよい）。
 
@@ -1550,6 +1639,7 @@ def _align_compute(
             method,
             start=np.linalg.inv(model.transform),
             faces=faces,
+            triangles=triangles,
             datums=datums,
             datum_dof=dof,
             datum_mode=datum_mode,
@@ -1607,6 +1697,10 @@ async def align_viewer_model(payload: dict[str, Any]) -> dict[str, Any]:
             return {"ok": False, "error": "No transform was given for the chosen models."}
     n_faces = len(state.data.get("faces") or [])
     faces = _face_ids(payload.get("faces"), n_faces)
+    # 範囲選択で面の一部（枠の中の三角形）だけを選んだときの三角形。①のメッシュの三角形の数で範囲を確かめる。
+    ranges = (state.data.get("mesh") or {}).get("faceRanges") or [] if method == "faces" else []
+    n_triangles = max((int(r[0]) + int(r[1]) for r in ranges if isinstance(r, (list, tuple)) and len(r) == 2), default=0)
+    triangles = _triangle_runs(payload.get("triangles"), n_triangles)
     raw_datums = payload.get("datums") if isinstance(payload.get("datums"), dict) else {}
     # 中身（点・穴の数値）は src/cad/align.py の _parse_datum が確かめる。
     from ..cad.align import DATUM_NAMES
@@ -1656,6 +1750,7 @@ async def align_viewer_model(payload: dict[str, Any]) -> dict[str, Any]:
                 raw_alignments.get(str(model.number)),
                 progress_of(model.number),
                 side=bestfit_side,
+                triangles=triangles,
             )
 
         # 比較モデル（②③④）はそれぞれ別のスレッドで並べて合わせる（共有する ① の索引は先に 1 回だけ作る）。
@@ -2589,6 +2684,8 @@ async def _ask_selection(
                 "deviation_tolerance": _initial_tolerance(data),
                 # 点のデータムの当て面の半径の既定値（モデルの単位。0 ならビューアが基準モデルの大きさから決める）。
                 "datum_pad_radius": float(_setting("cad_viewer_datum_pad_radius", 5.0)),
+                # 「保存」の STEP のバージョンの初めの値（[cad_viewer] step_write_schema。auto は元と同じ、元が STEP でなければ AP242）。
+                "step_write_schema": _step_schema(None),
                 # 右のパネルの AI（app.py の cad_viewer_ai）を出すか、1 回の指示で「操作 → 結果を見る」を繰り返す上限。
                 "ai_enabled": ai_enabled,
                 "ai_max_rounds": int(_setting("cad_viewer_ai_max_rounds", 10)),

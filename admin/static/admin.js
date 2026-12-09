@@ -2888,6 +2888,15 @@ async function renderMemories(container, open) {
   const form = $("#memory-form", root);
   const data = await api(memoriesPath());
   $("#memory-dir", root).textContent = data.memory_dir;
+  if (data.reference) {
+    // 別のインスタンスのメモリーを参照している（[memory] reference_instance）。ここに出すのは起動時に写した写し。
+    const ref = data.reference;
+    const box = $("#memory-reference", root);
+    box.textContent =
+      _t("インスタンス {0} のメモリー（{1}）を参照しています。一覧は本体の起動時に写した写しで、このインスタンスでの保存・更新・ここでの編集は次の起動で消え、参照元は書き換えません。", ref.instance, ref.source) +
+      (ref.copied_at ? " " + _t("（写した時刻: {0}、{1} 件）", ref.copied_at, ref.memories ?? "?") : " " + _t("（まだ写していません。本体を起動すると写します）"));
+    box.hidden = false;
+  }
   for (const type of data.types) {
     $("#memory-type-filter", root).appendChild(el("option", { value: type, text: type }));
     form.elements.type.appendChild(el("option", { value: type, text: type }));

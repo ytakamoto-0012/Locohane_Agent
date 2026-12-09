@@ -39,6 +39,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from src import memory as mem_store
+from src import memory_reference
 from src import skill_drafts
 from src.config import Config
 
@@ -534,9 +535,12 @@ def build_router(
 
     @router.get("/api/instances/{name}/memories")
     def list_memories(name: str, user: str = Depends(require_login)):
-        root = _memory_root(name)
+        cfg = _config(name)
+        root = cfg.memory_dir
         return {
             "memory_dir": str(root),
+            # 別のインスタンスのメモリーを参照しているとき（[memory] reference_instance）。画面に写しであることを出す。
+            "reference": memory_reference.reference_info(cfg),
             "types": list(mem_store.MEMORY_TYPES),
             "visibilities": list(mem_store.VISIBILITIES),
             "owners": mem_store.list_owners(root),

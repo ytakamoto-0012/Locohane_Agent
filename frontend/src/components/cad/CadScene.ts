@@ -58,6 +58,7 @@ import {
 } from './surfaceShading';
 import { patchEntry, patchValueAt, type PanelPatch } from './panelInspection';
 import { GIZMO_PIXELS, ZebraGizmo } from './zebraGizmo';
+import { AXIS_VECTORS, SectionPlaneVisual, type SectionSettings, sectionClipPlane, sectionDragDistance, sectionSegments } from './sectionPlane';
 
 /** 比較モデル（② ③ ④）を重ねて描くときの、色を決めてもらう前の色。 */
 const COMPARISON_COLOR = '#e5484d';
@@ -151,6 +152,8 @@ export interface CadSceneCallbacks {
   onZebraBasePick?: (p: [number, number, number]) => void;
   /** ゼブラの光源をドラッグで動かしたとき（setZebraLightDragging の間。動かした後の設定を、動かすたびに返す）。 */
   onZebraLightDrag?: (z: ZebraSettings) => void;
+  /** 断面の平面をドラッグで動かしたとき（setSection の平面を出している間。動かした後の位置を、動かすたびに返す）。 */
+  onSectionDrag?: (offset: number) => void;
   /** 曲率・偏差の表示中、マウスの下の面の上の値（面に当たらなければ null）。 */
   onScalarHover?: (value: number | null) => void;
   /** 計測のモード（setMeasureTool）でクリックした点・要素。選択はしない。 */
@@ -390,6 +393,11 @@ export class CadScene {
   private colorOverrides: CadColorOverrides = { faces: new Map(), parts: new Map() };
   private modelColor: string | null = null;
   private boxMode: BoxMode = 'off';
+  // true の間、① の面の範囲選択は枠の中の三角形だけを選ぶ（位置合わせの部分ベストフィット。setMeshBoxSelect）。
+  private meshBoxSelect = false;
+  // 面の一部だけを選んだもの（① だけ）の三角形を重ねて強調する上掛け。setSelection で作り直す。
+  private partialOverlay: THREE.Mesh | null = null;
+  private partialTris: number[] = [];
   private readonly boxEl: HTMLDivElement;
   private downAt: { x: number; y: number } | null = null;
   private boxing = false;
@@ -401,6 +409,18 @@ export class CadScene {
   private zebraLightDragging = false;
   private zebraGizmo: ZebraGizmo | null = null;
   /** ギズモのつまみをドラッグしている最中の、押した位置・始めたときの設定・つまみ・つかんだ点・中心・1 ピクセルのワールドでの長さ。 */
+  // 断面（setSection）。平面はワールドの座標で、残す側が正（three.js のクリップ面）。
+  private section: SectionSettings | null = null;
+  private sectionPlane: THREE.Plane | null = null;
+  // 材質の clippingPlanes に入れる並び（同じ物を使い続け、描くたびに入れ直さない）。
+  private sectionPlanes: THREE.Plane[] | null = null;
+  // クリップ面を当て直す（断面を消したとき・材質を入れ替えたとき）。
+  private sectionClipDirty = false;
+  private sectionVisual: SectionPlaneVisual | null = null;
+  // モデルごとの切り口の線（① はシーン、②③④ はそのモデルの group に置く）。
+  private sectionLines: (THREE.LineSegments | null)[] = [];
+  private sectionLineMaterial: THREE.LineBasicMaterial | null = null;
+  private sectionDrag: { pointerId: number; y: number; start: SectionSettings; grab: THREE.Vector3; worldPerPixel: number } | null = null;
   private lightDrag: {
     pointerId: number;
     x: number;
@@ -627,6 +647,19 @@ export class CadScene {
     container.addEventListener('pointermove', this.handleLightDragMove, true);
     container.addEventListener('pointerup', this.handleLightDragEnd, true);
     container.addEventListener('pointercancel', this.handleLightDragEnd, true);
+    // 断面の平面をつかんだときも同じく捕捉段階で受ける。
+    container.addEventListener('pointerdown', this.handleSectionDragDown, true);
+    container.addEventListener('pointermove', this.handleSectionDragMove, true);
+    container.addEventListener('pointerup', this.handleSectionDragEnd, true);
+    container.addEventListener('pointercancel', this.handleSectionDragEnd, true);
+    // 断面で切り取った側にある当たりは捨てる（描いていない所を選ばない）。光線の当たりの点は今のモデルの座標
+    // （②③④ は withPick でそのモデルの座標で当てる）。
+    const intersectObject = this.raycaster.intersectObject.bind(this.raycaster);
+    this.raycaster.intersectObject = ((object: THREE.Object3D, recursive?: boolean, out?: THREE.Intersection[]) => {
+      const hits = intersectObject(object, recursive, out);
+      const plane = this.sectionPlaneLocal();
+      return plane ? hits.filter((h) => plane.distanceToPoint(h.point) >= 0) : hits;
+    }) as typeof this.raycaster.intersectObject;
     this.resize();
     this.setView('iso');
 
@@ -881,6 +914,8 @@ export class CadScene {
     l.transform.copy(T);
     l.group.matrix.copy(T);
     l.group.matrixWorldNeedsUpdate = true;
+    // 比較モデルの切り口の線はそのモデルの座標で求めるので、動かしたら作り直す。
+    if (this.section?.lines) this.rebuildSectionLines();
   }
 
   /** 頂点の数と合う値だけを使う（合わなければ null）。 */
@@ -1224,6 +1259,7 @@ export class CadScene {
       vertexShader: base.vertexShader,
       fragmentShader: base.fragmentShader,
       uniforms: base.uniforms,
+      clipping: true,
       side: THREE.DoubleSide,
       polygonOffset: true,
       polygonOffsetFactor: 1,
@@ -2669,7 +2705,9 @@ export class CadScene {
       if (k > 0 && !this.comparisons[k - 1]) continue;
       const mine = selection.filter((s) => (s.model ?? 0) === k);
       this.withModel(k, () => {
-        const keys = new Set(mine.map((s) => selectionKey(s.kind, s.id)));
+        // 面の一部だけを選んだもの（tris）は面全体を強調せず、その三角形だけを上掛けで強調する。
+        const keys = new Set(mine.filter((s) => !(s.kind === 'face' && s.tris)).map((s) => selectionKey(s.kind, s.id)));
+        if (k === 0) this.setPartialTris(mine.flatMap((s) => (s.kind === 'face' && s.tris ? s.tris : [])));
         const same = keys.size === this.selectedKeys.size && [...keys].every((x) => this.selectedKeys.has(x));
         if (same && k > 0) return;
         this.selectedKeys = keys;
@@ -2679,8 +2717,89 @@ export class CadScene {
     }
   }
 
+  /** true の間、① の面の範囲選択を枠の中の三角形だけにする（位置合わせのパネルを開いていて ① が CAD のとき）。 */
+  setMeshBoxSelect(on: boolean): void {
+    this.meshBoxSelect = on;
+  }
+
+  /** 面の一部だけを選んだ ① の三角形を上掛けで強調する（同じなら作り直さない）。 */
+  private setPartialTris(tris: number[]): void {
+    const same = tris.length === this.partialTris.length && tris.every((t, i) => t === this.partialTris[i]);
+    if (same && (this.partialOverlay !== null) === tris.length > 0) return;
+    this.partialTris = tris;
+    this.buildPartialOverlay();
+  }
+
+  private disposePartialOverlay(): void {
+    if (!this.partialOverlay) return;
+    this.scene.remove(this.partialOverlay);
+    // 頂点は ① の面と共有しているので外してから捨てる（そのまま捨てると ① の頂点の GPU のバッファまで消え、送り直しになる）。
+    this.partialOverlay.geometry.deleteAttribute('position');
+    this.partialOverlay.geometry.dispose();
+    (this.partialOverlay.material as THREE.Material).dispose();
+    this.partialOverlay = null;
+  }
+
+  private buildPartialOverlay(): void {
+    this.disposePartialOverlay();
+    const base = this.active === 0 ? this.mesh : null;
+    const idx = this.baseIndices;
+    if (!this.partialTris.length || !base || !idx) {
+      this.requestRender();
+      return;
+    }
+    const faceOf = (t: number) => {
+      // 三角形が属する面（faceTriStarts は面の並びの先頭。昇順とは限らないので面の範囲で引く）。
+      const ranges = this.data.mesh.faceRanges;
+      for (let id = 0; id < ranges.length; id++) {
+        const [s, c] = ranges[id];
+        if (t >= s && t < s + c) return id;
+      }
+      return -1;
+    };
+    // 隠した面の三角形は描かない（面ごとに 1 回だけ引く）。
+    const shownFace = new Map<number, boolean>();
+    const out: number[] = [];
+    let lastFace = -1;
+    let lastRange: [number, number] = [0, 0];
+    for (const t of this.partialTris) {
+      if (t < lastRange[0] || t >= lastRange[0] + lastRange[1]) {
+        lastFace = faceOf(t);
+        lastRange = lastFace >= 0 ? (this.data.mesh.faceRanges[lastFace] as [number, number]) : [0, 0];
+      }
+      if (lastFace < 0) continue;
+      let shown = shownFace.get(lastFace);
+      if (shown === undefined) shownFace.set(lastFace, (shown = this.shown('face', lastFace)));
+      if (!shown) continue;
+      out.push(idx[t * 3], idx[t * 3 + 1], idx[t * 3 + 2]);
+    }
+    if (!out.length) {
+      this.requestRender();
+      return;
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', base.geometry.getAttribute('position'));
+    geometry.setIndex(new THREE.BufferAttribute(new Uint32Array(out), 1));
+    const material = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(this.colors.selected),
+      transparent: true,
+      opacity: 0.6,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      // 面の上に重ねて描く（面は polygonOffset で奥へずらしてある）。
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1
+    });
+    this.partialOverlay = new THREE.Mesh(geometry, material);
+    this.partialOverlay.renderOrder = 2;
+    this.scene.add(this.partialOverlay);
+    this.requestRender();
+  }
+
   applyTheme(colors: CadSceneColors): void {
     this.colors = colors;
+    (this.partialOverlay?.material as THREE.MeshBasicMaterial | undefined)?.color.set(colors.selected);
     (this.measureHoverMarker?.material as THREE.PointsMaterial | undefined)?.color.set(colors.hover);
     this.applyHighlightColors();
     this.applyBackground();
@@ -2717,6 +2836,8 @@ export class CadScene {
       (l, i) =>
         l && this.withModel(i + 1, () => this.applyVisibility({ face: visibility.face, edge, vertex: visibility.vertex, hiddenParts: new Set() }))
     );
+    // 切り口の線は隠した面を除いて求めるので、表示を変えたら作り直す。
+    if (this.section?.lines) this.rebuildSectionLines();
   }
 
   /** 今のモデル（withModel）の表示を変える。 */
@@ -2756,6 +2877,8 @@ export class CadScene {
     this.hoverHoles = new Set();
     if (this.active === 0) {
       this.applyBackground();
+      // 面の一部の選択の上掛けも、隠した面の三角形を描かないよう作り直す。
+      if (this.partialTris.length) this.buildPartialOverlay();
       // 隠した要素を指す PMI のラベルを出し直す（すべて隠れたものは出さない）。
       if (this.pmiInput.length) this.setPmiLabels(this.pmiInput);
     }
@@ -2921,6 +3044,187 @@ export class CadScene {
     this.zebraBasePicking = on;
     this.renderer.domElement.classList.toggle('cad-viewer-point-picking', on);
   }
+
+  /**
+   * 断面を出す（null で消す）。平面の片側（SectionSettings.flip）だけを描き、切り口の線（lines）と、ドラッグで動かす平面（plane）を出す。
+   * ① ②③④ のすべてのモデルを同じワールドの平面で切る（②③④ は ① に合わせた位置で切る）。
+   */
+  setSection(s: SectionSettings | null): void {
+    const prev = this.section;
+    this.section = s;
+    this.sectionPlane = s ? sectionClipPlane(s) : null;
+    this.sectionPlanes = this.sectionPlane ? [this.sectionPlane] : null;
+    this.renderer.localClippingEnabled = !!s;
+    this.sectionClipDirty = true;
+    const geometryChanged = !prev || !s || prev.axis !== s.axis || prev.offset !== s.offset || prev.flip !== s.flip || prev.lines !== s.lines;
+    if (geometryChanged) this.rebuildSectionLines();
+    if (s?.plane && !this.sectionVisual) {
+      this.sectionVisual = new SectionPlaneVisual();
+      this.scene.add(this.sectionVisual.group);
+    }
+    if (this.sectionVisual) {
+      this.sectionVisual.group.visible = !!s?.plane;
+      if (s?.plane) {
+        const base = (this.stateOfModel(0)?.data as CadData | undefined) ?? this.data;
+        this.sectionVisual.update(s, new THREE.Vector3(...base.bbox.min), new THREE.Vector3(...base.bbox.max));
+      }
+    }
+    if (!s?.plane) {
+      this.sectionDrag = null;
+      this.setSectionActive(false);
+    }
+    this.requestRender();
+  }
+
+  /** 今のモデル（withModel・withPick）の座標での断面の平面（残す側が正）。断面を出していなければ null。 */
+  private sectionPlaneLocal(): THREE.Plane | null {
+    if (!this.sectionPlane) return null;
+    const l = this.active > 0 ? this.comparisons[this.active - 1] : null;
+    return l ? this.sectionPlane.clone().applyMatrix4(new THREE.Matrix4().copy(l.transform).invert()) : this.sectionPlane;
+  }
+
+  /** モデルの面・線・点の材質に断面のクリップ面を当てる（断面が無ければ外す）。 */
+  private applySectionClipping(): void {
+    this.sectionClipDirty = false;
+    const planes = this.sectionPlanes;
+    const roots: THREE.Object3D[] = [];
+    for (let k = 0; k <= this.comparisons.length; k++) {
+      const st = this.stateOfModel(k) as Record<string, unknown> | undefined;
+      if (!st) continue;
+      for (const key of ['mesh', 'lines', 'edgeHighlight', 'points'] as const) {
+        const o = st[key] as THREE.Object3D | null | undefined;
+        if (o) roots.push(o);
+      }
+      for (const layer of Object.values((st.loops ?? {}) as Partial<Record<CadLoopKind, LoopLayer>>)) {
+        if (layer) roots.push(layer.lines, layer.highlight);
+      }
+    }
+    for (const l of this.comparisons) if (l) roots.push(l.group);
+    if (this.partialOverlay) roots.push(this.partialOverlay);
+    const cut = new Set(this.sectionLines);
+    for (const root of roots) {
+      root.traverse((o) => {
+        if (cut.has(o as THREE.LineSegments)) return;
+        const m = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+        for (const x of Array.isArray(m) ? m : m ? [m] : []) {
+          if (x.clippingPlanes === planes || (!planes && !x.clippingPlanes?.length)) continue;
+          x.clippingPlanes = planes;
+          const sm = x as THREE.ShaderMaterial;
+          if (sm.isShaderMaterial && !sm.clipping) {
+            sm.clipping = true;
+            sm.needsUpdate = true;
+          }
+        }
+      });
+    }
+  }
+
+  private clearSectionLines(): void {
+    for (const line of this.sectionLines) {
+      if (!line) continue;
+      line.parent?.remove(line);
+      line.geometry.dispose();
+    }
+    this.sectionLines = [];
+  }
+
+  /** 切り口の線を、今の平面で作り直す（モデルごとにそのモデルの座標で求める。① は隠した面を除く）。 */
+  private rebuildSectionLines(): void {
+    this.clearSectionLines();
+    if (!this.section?.lines || !this.sectionPlane) return;
+    this.sectionLineMaterial ??= new THREE.LineBasicMaterial({ color: 0xff2fd0, depthTest: true });
+    for (let k = 0; k <= this.comparisons.length; k++) {
+      const l = k > 0 ? this.comparisons[k - 1] : null;
+      if (k > 0 && !l) {
+        this.sectionLines.push(null);
+        continue;
+      }
+      const seg = this.withModel(k, () => {
+        if (!this.meshPositions || !this.baseIndices) return null;
+        const plane = l ? this.sectionPlane!.clone().applyMatrix4(new THREE.Matrix4().copy(l.transform).invert()) : this.sectionPlane!;
+        const ranges = this.data.mesh.faceRanges.filter(([, c], id) => c > 0 && this.shown('face', id));
+        return sectionSegments(this.meshPositions, this.baseIndices, plane, ranges);
+      });
+      if (!seg || !seg.length) {
+        this.sectionLines.push(null);
+        continue;
+      }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(seg, 3));
+      const line = new THREE.LineSegments(g, this.sectionLineMaterial);
+      line.renderOrder = 3;
+      line.raycast = () => {};
+      if (l) {
+        line.layers.set(l.layer);
+        l.group.add(line);
+      } else this.scene.add(line);
+      this.sectionLines.push(line);
+    }
+  }
+
+  private setSectionActive(on: boolean): void {
+    this.sectionVisual?.setActive(on);
+    this.renderer.domElement.classList.toggle('cad-viewer-light-dragging', on);
+    this.requestRender();
+  }
+
+  /** マウスの下の断面の平面（つかんだ点。ワールド）。平面を出していなければ null。 */
+  private sectionPickAt(clientX: number, clientY: number): THREE.Vector3 | null {
+    if (!this.section?.plane || !this.sectionVisual) return null;
+    const ndc = this.ndcAt(clientX, clientY, true);
+    if (!ndc) return null;
+    this.raycaster.setFromCamera(ndc, this.camera);
+    const grab = this.sectionVisual.pick(this.raycaster);
+    if (!grab) return null;
+    // ① の面が平面より手前に見えている所では、平面をつかまずにふつうの選択・視点の操作にする。
+    const face = this.mesh && this.visibility.face && this.active === 0 ? this.raycaster.intersectObject(this.mesh, false)[0] : undefined;
+    if (face && face.distance < this.raycaster.ray.origin.distanceTo(grab)) return null;
+    return grab;
+  }
+
+  private readonly handleSectionDragDown = (e: PointerEvent) => {
+    if (e.button !== 0 || e.target !== this.renderer.domElement || !this.section?.plane || this.lightDrag) return;
+    // 範囲選択・計測などのモードの間は平面をつかまない（ふつうの操作を優先する）。
+    if (this.boxMode !== 'off' || this.measureTool || this.pivotPicking || this.datumPicking || this.valuePicking) return;
+    const grab = this.sectionPickAt(e.clientX, e.clientY);
+    if (!grab) return;
+    e.stopPropagation();
+    e.preventDefault();
+    this.sectionDrag = { pointerId: e.pointerId, y: e.clientY, start: this.section, grab, worldPerPixel: this.worldPerPixel() };
+    this.setSectionActive(true);
+    this.container.setPointerCapture(e.pointerId);
+  };
+
+  private readonly handleSectionDragMove = (e: PointerEvent) => {
+    const d = this.sectionDrag;
+    if (!d) {
+      if (e.buttons === 0 && this.section?.plane && !this.lightDrag) {
+        const over = !!this.sectionPickAt(e.clientX, e.clientY) && this.boxMode === 'off' && !this.measureTool;
+        if (over !== this.renderer.domElement.classList.contains('cad-viewer-section-hover')) {
+          this.renderer.domElement.classList.toggle('cad-viewer-section-hover', over);
+          this.setSectionActive(over);
+        }
+      }
+      return;
+    }
+    if (e.pointerId !== d.pointerId) return;
+    e.stopPropagation();
+    const ndc = this.ndcAt(e.clientX, e.clientY, true);
+    if (!ndc) return;
+    this.raycaster.setFromCamera(ndc, this.camera);
+    const n = AXIS_VECTORS[d.start.axis];
+    const t = sectionDragDistance(this.raycaster.ray, d.grab, n, e.clientY - d.y, d.worldPerPixel);
+    this.callbacks.onSectionDrag?.(d.start.offset + t);
+  };
+
+  private readonly handleSectionDragEnd = (e: PointerEvent) => {
+    const d = this.sectionDrag;
+    if (!d || e.pointerId !== d.pointerId) return;
+    e.stopPropagation();
+    this.sectionDrag = null;
+    if (this.container.hasPointerCapture(e.pointerId)) this.container.releasePointerCapture(e.pointerId);
+    this.setSectionActive(!!this.sectionPickAt(e.clientX, e.clientY));
+  };
 
   /**
    * true の間、ゼブラの光源を回す中心（平面は位置を合わせる点、ドーム・円筒はモデルの中心）に、回転・位置の欄と同じ X・Y・Z の
@@ -3259,6 +3563,13 @@ export class CadScene {
     this.container.removeEventListener('pointermove', this.handleLightDragMove, true);
     this.container.removeEventListener('pointerup', this.handleLightDragEnd, true);
     this.container.removeEventListener('pointercancel', this.handleLightDragEnd, true);
+    this.container.removeEventListener('pointerdown', this.handleSectionDragDown, true);
+    this.container.removeEventListener('pointermove', this.handleSectionDragMove, true);
+    this.container.removeEventListener('pointerup', this.handleSectionDragEnd, true);
+    this.container.removeEventListener('pointercancel', this.handleSectionDragEnd, true);
+    this.clearSectionLines();
+    this.sectionLineMaterial?.dispose();
+    this.sectionVisual?.dispose();
     const el = this.renderer.domElement;
     el.removeEventListener('pointerdown', this.handlePointerDown);
     el.removeEventListener('pointerup', this.handlePointerUp);
@@ -3268,6 +3579,7 @@ export class CadScene {
     this.labelLayer.remove();
     this.pmiLayer.remove();
     this.valueLayer.remove();
+    this.disposePartialOverlay();
     const disposeObject = (obj: THREE.Object3D) => {
       const o = obj as THREE.Mesh;
       o.geometry?.dispose();
@@ -3870,12 +4182,14 @@ export class CadScene {
     const { w, h } = this.viewSize();
     const n = positions.length / 3;
     const out = new Float32Array(n * 2);
+    // 断面で切り取った側の点は枠に入らないものとする（範囲選択で描いていない所を選ばない）。
+    const plane = this.sectionPlaneLocal();
     for (let i = 0; i < n; i++) {
       const x = positions[i * 3];
       const y = positions[i * 3 + 1];
       const z = positions[i * 3 + 2];
       const cw = m[3] * x + m[7] * y + m[11] * z + m[15];
-      if (cw <= 1e-9) {
+      if (cw <= 1e-9 || (plane && plane.normal.x * x + plane.normal.y * y + plane.normal.z * z + plane.constant < 0)) {
         out[i * 2] = out[i * 2 + 1] = NaN;
         continue;
       }
@@ -3994,6 +4308,7 @@ export class CadScene {
 
     switch (this.mode) {
       case 'face':
+        if (this.meshBoxSelect && this.active === 0) return this.boxPickTriangles(r, crossing);
         return pickIds(faceHits()).map((id) => ({ kind: 'face' as const, id }));
       case 'edge':
         return pickIds(edgeHits()).map((id) => ({ kind: 'edge' as const, id }));
@@ -4028,6 +4343,41 @@ export class CadScene {
           .map((id) => ({ kind: 'part' as const, id }));
       }
     }
+  }
+
+  /**
+   * 枠 r で囲んだ ① の三角形を、面ごとにまとめた選択（位置合わせの部分ベストフィット）。window は 3 点とも枠の中、
+   * crossing は枠に掛かる三角形。面の三角形がすべて入れば面全体（tris を付けない）。
+   */
+  private boxPickTriangles(r: Rect, crossing: boolean): CadSelection[] {
+    if (!this.meshPositions || !this.baseIndices) return [];
+    const p = this.project(this.meshPositions);
+    const idx = this.baseIndices;
+    const inside = (v: number) => {
+      const x = p[v * 2];
+      const y = p[v * 2 + 1];
+      return x >= r.x0 && x <= r.x1 && y >= r.y0 && y <= r.y1;
+    };
+    const out: CadSelection[] = [];
+    this.data.mesh.faceRanges.forEach(([s, c], id) => {
+      if (!c || !this.visible('face', id)) return;
+      const tris: number[] = [];
+      for (let t = s; t < s + c; t++) {
+        const a = idx[t * 3];
+        const b = idx[t * 3 + 1];
+        const d = idx[t * 3 + 2];
+        const ia = inside(a);
+        const ib = inside(b);
+        const id2 = inside(d);
+        const hit = crossing
+          ? ia || ib || id2 || triangleCrossesRect(p[a * 2], p[a * 2 + 1], p[b * 2], p[b * 2 + 1], p[d * 2], p[d * 2 + 1], r)
+          : ia && ib && id2;
+        if (hit) tris.push(t);
+      }
+      if (!tris.length) return;
+      out.push(tris.length === c ? { kind: 'face', id } : { kind: 'face', id, tris });
+    });
+    return out;
   }
 
   private localPoint(e: PointerEvent): { x: number; y: number } {
@@ -4329,6 +4679,8 @@ export class CadScene {
 
   private render(): void {
     this.syncPatchHighlight();
+    // 断面のクリップ面は、解析表示などで材質が入れ替わっても効くよう、描くたびに当て直す（物の数は数十なので軽い）。
+    if (this.sectionPlane || this.sectionClipDirty) this.applySectionClipping();
     if (this.surfaceMaterial && this.mesh?.material === this.surfaceMaterial) {
       // 視点に固定した照明・陰影の向きは、カメラが動くたびに合わせる。
       updateSurfaceUniforms(this.surfaceMaterial, this.camera, displayZebra(this.surfaceDisplay), this.zebraFrozenQ);

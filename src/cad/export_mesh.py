@@ -662,13 +662,17 @@ def _xyz(p) -> tuple[float, float, float]:
     return (p.X(), p.Y(), p.Z())
 
 
-def _polyline(e: TopoDS_Shape, lin: float, ang: float) -> np.ndarray:
-    """エッジを折れ線の点列にする（退化したエッジは空）。"""
+def _polyline(e: TopoDS_Shape, lin: float, ang: float, min_len: float = 0.0) -> np.ndarray:
+    """エッジを折れ線の点列にする（退化したエッジは空）。
+
+    min_len は線分の長さの下限（三角形の辺の最小の長さ min_mesh_size と同じ）。ゼブラ用の細かい角度（0.1° 等）だけで分けると、
+    小さな穴の縁 1 周が数千点になり、ビューア用データの大半がエッジの座標になっていた（面 700・三角形 5 万の形で 160MB）。
+    """
     edge = TopoDS.Edge_s(e)
     if BRep_Tool.Degenerated_s(edge):
         return np.zeros((0, 3))
     adaptor = BRepAdaptor_Curve(edge)
-    disc = GCPnts_TangentialDeflection(adaptor, ang, lin)
+    disc = GCPnts_TangentialDeflection(adaptor, ang, lin, 2, 1e-9, max(min_len, 1e-7))
     pts = [_xyz(disc.Value(i)) for i in range(1, disc.NbPoints() + 1)]
     return np.array(pts) if len(pts) >= 2 else np.zeros((0, 3))
 
@@ -818,7 +822,7 @@ def shapes_to_viewer_data(parts: list[Part], *, source: dict[str, Any], units: s
     seg_offset = 0
     for i in range(1, n_edges + 1):
         e = edge_map.FindKey(i)
-        pts = _polyline(e, lin, ang)
+        pts = _polyline(e, lin, ang, min_size if min_size > 0 else 0.0)
         segs = np.stack([pts[:-1], pts[1:]], axis=1).reshape(-1, 3) if len(pts) >= 2 else np.zeros((0, 3))
         nseg = len(segs) // 2
         edge_ranges.append([seg_offset, nseg])

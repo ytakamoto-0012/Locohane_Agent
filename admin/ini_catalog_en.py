@@ -854,6 +854,12 @@ DESCRIPTIONS: dict[str, str] = {
     'memory.review_timeout_seconds': (
         'The time limit of the whole review (seconds). It stops when exceeded (what was saved by then is kept). 0 or less means no limit.'
     ),
+    'memory.reference_instance': (
+        'Refer to the memory of another instance (an instance name; empty means no reference). For a test instance that uses the current memory of a production instance as it is, without keeping what the tests save.\n'
+        'Each time the app starts, the memory of the source (everything in its [paths] memory_dir) is copied again to ${common_data_dir}/memory_reference, and this instance uses that copy.\n'
+        'Memories saved or updated in this instance (create_memory by the AI, the recorder\'s review, edits in the settings dashboard) go only into the copy and are discarded at the next start. The source memory is never changed.\n'
+        'This instance\'s own memory ([paths] memory_dir) is not touched, so emptying this setting brings it back. If the source refers to yet another instance, the source\'s own memory_dir is copied (references are not followed). Takes effect after a restart.'
+    ),
     'memory.system_prompt_max_chars': (
         'The total limit (characters) of the bodies of memories set to "Show in the system prompt" on the "Memories" screen of the settings dashboard that are put in the system prompt.\n'
         'Memories beyond it are only named, and the AI reads them with read_memory.'

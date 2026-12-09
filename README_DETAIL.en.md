@@ -1308,6 +1308,15 @@ The logic is centralized in `src/memory.py`, and the 6 tools in `src/tools/memor
   before an edit or deletion is kept in `instances/<instance name>/backups/memory/<owner (_common for common)>/<memory name>/`
   up to `[admin] backup_keep` generations, and the change history records `memory_create`/`memory_update`/`memory_delete`.
   Changes take effect from the next conversation (no restart needed for a running instance).
+- **Referring to another instance's memory** (`[memory] reference_instance`, `src/memory_reference.py`): for a test instance that should use the current
+  memory of another instance (such as production) as is, without keeping what is saved during tests. When an instance name is set in the settings
+  dashboard, the app copies the source's whole `memory_dir` to `${common_data_dir}/memory_reference` at startup and uses it as this instance's memory
+  (including the index, the "Show in the system prompt" marks and per-user memories). Saves and updates in this instance (the AI's `create_memory`,
+  the recorder's review, edits on the settings dashboard) go only into the copy and are discarded at the next start. The source memory is only read,
+  never written. This instance's own `memory_dir` is not touched, so clearing the setting and restarting returns to it. If the source itself refers to
+  another instance, the source's own `memory_dir` is copied (references are not followed). A missing instance or the instance itself is an error when
+  the settings are loaded. While referring, the "Memory" screen of the settings dashboard shows the source, the copy time, the count and that changes
+  are discarded at the next start.
 
 - **Glossary (`save_glossary_term`)**: when asked to "learn" a dictionary file (xlsx/csv, etc.), the LLM used to put it
   into one `reference` memory with `create_memory` and only point to the file without writing the meanings, so terms are
@@ -2050,6 +2059,12 @@ and does not stop at the top or bottom; in exchange, the up direction is not kep
   The top menu fits on one row (undo / redo, "Select" and "View / analysis", Panel); tapping "Select" or "View / analysis" shows only that group's buttons below it.
   The side panel starts closed ("Panel" opens it). In portrait the side panels are stacked below the 3D view (scroll inside the viewer); in landscape they sit
   to the left and right of the 3D view. Rotating the phone switches between the two. Rotate, pan and zoom with one- and two-finger touch.
+- **Section** (toolbar "Section", `frontend/src/components/cad/sectionPlane.ts`): cuts the model with a virtual plane perpendicular to X, Y or Z and
+  draws only one side (three.js clipping planes; ① and ② ③ ④, faces, edges and color maps are all cut by the same plane). The plane is shown as a
+  translucent board; dragging it with the left button moves it along its normal (like the zebra light, only the grabbed part moves; when a face of ①
+  is in front of the board, the drag works as usual). The right panel sets the direction (X/Y/Z; switching returns the plane to the middle of the
+  model), the position (slider and number), "Flip" (keep the other side), "Section lines" (draws the cut outline in magenta) and "Show plane".
+  Faces on the cut-away side are not hit by selection, measurement or value pop-ups. It only changes the display, not the model data.
 - **Origin axes**: draws XYZ axes (X red, Y green, Z blue, labeled) at the origin (0, 0, 0) of the space (shown by default; the button shows / hides them).
   They are half the model size long and drawn on top so that the shape does not hide them. The small axes at the bottom left show only the direction; these show where the origin is.
 - **Holes (open surfaces / meshes)**: for a shape whose faces are not closed (an open shell, an IGES of faces only, DXF faces, an open STL), the viewer looks for
@@ -2125,7 +2140,8 @@ and does not stop at the top or bottom; in exchange, the up direction is not kep
   `<original file name>_edited_<date time>.<ext>` (`_aligned_` for ②③④, `_export_` when not aligned) in the working folder (or this thread's `_tmp_`
   folder if it is not writable), registers it as an `@N`, and posts its download button in the chat (without waiting for the LLM's `provide_download`;
   a `cl.File` keeps the content at the time it is sent, so it is posted again after each overwrite). The viewer stays open, and the same choice (model,
-  format, alignment) overwrites the same file. The formats depend on the original (`export_formats` in `src/cad/export_model.py`, run in the subprocess
+  format, alignment) overwrites the same file. For STEP, the "STEP version" (Auto, AP203, AP214, AP242; default `[cad_viewer] step_write_schema`)
+  can be chosen; anything but Auto adds the version to the file name (e.g. `_edited_<time>_AP214.step`, a separate file per version). The formats depend on the original (`export_formats` in `src/cad/export_model.py`, run in the subprocess
   `src/cad/run_cad.py --export`): B-rep (STEP, IGES, BREP, BIN, CadQuery code) → STEP, IGES, STL; DXF → DXF, STL; STL → STL only (a mesh has no exact
   surfaces, so it cannot become STEP or IGES; the reason is returned if asked). IGES writes the XCAF document with `IGESCAFControl_Writer` (colors and
   names; no PMI). STL uses the display triangles (without hidden parts; face colors in VisCAM / SolidView style). With "Write at the aligned position"
@@ -2182,7 +2198,12 @@ So for B-rep shapes the tool returns numbers before pictures.
   same information for the `compare_with` file, and a hash of the conversion code (`src/cad/*.py`); if any of them changes, the data is made again.
   When the total exceeds `cache_max_mb` (default 2048), the least recently used entries are deleted (0 or less disables the cache). Shapes made by
   CadQuery code are not cached. The fine triangles of ① used to measure deviations with compared models (see "Deviation from the base model" below)
-  are kept in the same place as `.npz`.
+  are kept in the same place as `.npz`. With compared models, the viewer data with ① ② ③ ④ aligned and the deviations added is also kept there (the key
+  is the key of ① plus the path, size and modification time of the compared files, the alignment method and the deviation settings), so opening the
+  same set again starts no subprocess at all. The key uses size and modification time rather than a hash of the content (reading a file of hundreds of MB
+  on every open alone takes seconds, and a changed file normally has a new modification time).
+  Edge polylines are not split into segments shorter than the mesh size hint (`min_mesh_size`, the minimum length of `GCPnts_TangentialDeflection`).
+  On a plate with 692 faces and 682 holes the viewer data went from 162 MB to 5.2 MB and the first conversion from 17 s to 9 s (edge coordinates had been 157 MB).
 - **Holes and bosses** (`model.features`, `src/cad/features.py`): inward cylinders (`concave` on the face info) are holes and outward ones are bosses;
   faces on the same axis with the same radius that share edges are grouped (only full cylinders, so fillets are not counted). A hole is blind when the
   face beyond its end circle fits inside the circle (a bottom or a drill point), otherwise through. The summary groups them by type, diameter, depth and
@@ -2304,6 +2325,7 @@ It does not change the return value to the AI (the screenshot taken when confirm
 - **Selected faces only**: when on, values are computed only on the selected faces of ①, and on ② ③ ④ only where the matching point of ① (found as in
   "Diff to ①" below) lies on those faces (faster than the whole surface). Without selected faces it asks to select faces of ① first. Turning it on with faces
   selected remembers those faces, clears the selection and returns the selection mode to Normal (so the selection color does not hide the color map).
+  Pressing "Apply" with faces selected does the same.
 - **CAD faces (STEP, IGES, ...)**: flat and gently curved CAD faces are shown as large triangles with vertices only at their corners. Heights inside
   them are found through a triangle index (large triangles go to a 16× coarser grid), and a hit on a far part of a large slanted triangle is
   searched again near the point. When ① is measured alone ("Shape"), the triangles of the measured faces longer than 1/8 of the pitch are split into
@@ -2404,7 +2426,9 @@ each other. Unlike `compare_with` (B-rep booleans with the previous version), it
   (`"both"`) ignores orientation (previous behavior). The result's `surface_side` (`front`, `back`, `both`) and `side_by` (`current`, `file`, `fallback`)
   tell which was used and how. A compared model that starts near the back of ① is judged reversed (start from a rough alignment). `align: bestfit` when
   opening also uses "By orientation". "Fit selected faces" (local best fit with only the selected
-  faces of ①, from the current position), "Align by datums" with datums A, B, C and an optional D (best fit roughly first), "Position when opened" or
+  faces of ①, from the current position; when ① is CAD such as STEP, IGES or BREP, it selects triangles of the mesh the viewer made for ① instead of
+  surfaces: a normal click selects all triangles of that face, a box selection only the triangles inside the box, and the selected triangles are
+  overlaid in the selection color; only those triangles (`triangles`) are used for the fit), "Align by datums" with datums A, B, C and an optional D (best fit roughly first), "Position when opened" or
   "Original coordinates". The coordinates of ① do not move; the compared model is moved by its transform (that model → ①), so selection, measurement and
   box selection coordinates stay the same. The selected faces and the datums are given on ①, so those two compute the transform that puts ① onto the
   surface of the compared model and invert it.
@@ -2484,7 +2508,8 @@ each other. Unlike `compare_with` (B-rep booleans with the previous version), it
   that could not be read). A re-aligned position and deviation are also kept in `comparisons[i].deviation` of the automatically saved viewer data
   (reopening starts from that position).
 - **How it works**: each compared model is read the same way as ① (`_viewer_data_from_file`: subprocess `run_cad.py --file` and the cache); after ①
-  is turned into viewer data, another subprocess (`run_cad.py --compare`) adds their positions aligned to ① and the deviations (that result is not cached).
+  is turned into viewer data, another subprocess (`run_cad.py --compare`) adds their positions aligned to ① and the deviations (that result is also kept in the "Cache" above and used when the same set is opened with the same
+  settings; not when ① is viewer data or CadQuery code, or when a model could not be read).
   The viewer data's `comparisons` (in the order ② ③ ④; `{source, inputPath, error}` for one that could not be read) has each model's viewer data (mesh,
   edges, vertices, faces, edgeList, vertexList, parts, holes, outers, analysis etc., the same form as ①), the given file `inputPath` and `deviation` (values,
   transform, record, statistics). CAD compared models have exact B-rep normals and principal curvatures like ①. In the package for the browser, their
@@ -2791,6 +2816,7 @@ The comments in config.ini are written in Japanese (authoritative). The settings
 | `[memory]` | `shared_criteria` / `private_criteria` | Criteria given to the LLM (any language, line breaks allowed; the default wording if empty; "Polish with AI" on the settings dashboard turns them into a bullet list in the display language) | `MEMORY_SHARED_CRITERIA` / `MEMORY_PRIVATE_CRITERIA` |
 | `[memory]` | `recall_enabled` / `recall_mode` / `recall_max_results` / `recall_excerpt_chars` | Automatic memory search at the start of a conversation (first message only) on/off (default true), how it goes in (default `explore` = delegated to the explore sub-agent, only the points that apply; `direct` = the search result as is), the maximum number of hits (default 8) and the length of the body excerpt (default 300; 0 shows only the description; direct only). See "Persistent memory" | `MEMORY_RECALL_ENABLED` / `MEMORY_RECALL_MODE` / `MEMORY_RECALL_MAX_RESULTS` / `MEMORY_RECALL_EXCERPT_CHARS` |
 | `[memory]` | `review_enabled` / `review_min_tool_calls` / `review_max_iterations` / `review_timeout_seconds` | Review of what to remember at the end of a task on/off (default true), the minimum number of tool calls to review (default 1; 0 reviews every turn), the maximum model calls of the recorder (default 4) and its time limit (default 300 seconds; 0 or less means no limit). See "Persistent memory" | `MEMORY_REVIEW_ENABLED` / `MEMORY_REVIEW_MIN_TOOL_CALLS` / `MEMORY_REVIEW_MAX_ITERATIONS` / `MEMORY_REVIEW_TIMEOUT_SECONDS` |
+| `[memory]` | `reference_instance` | Refer to another instance's memory (instance name; empty uses this instance's own memory). The source memory is copied at startup and used; saves and updates in this instance are discarded at the next start. The source is never written. For test instances. See "Persistent memory" | `MEMORY_REFERENCE_INSTANCE` |
 | `[memory]` | `system_prompt_max_chars` | The total limit of the bodies of memories set to "Show in the system prompt" on the settings dashboard (default 6000 characters) | `MEMORY_SYSTEM_PROMPT_MAX_CHARS` |
 | `[memory]` | `user_ranks` / `default_rank` | User ranks used to prioritize memories (`{"username": rank}`; an integer of 0 or more, larger is more senior; when memories disagree, the higher rank is followed; can also be set on the "Users" screen of the settings dashboard), and the rank of users without one and of common memories (default 1). See "Persistent memory" | `MEMORY_USER_RANKS` / `MEMORY_DEFAULT_RANK` |
 | `[memory]` | `force_private_checks` | List of checks that force `private` regardless of the type setting (`email` / `phone` / `card_id` / `credential` / `confidential_label` / `personal_path`; default `["card_id", "credential"]`) | `MEMORY_FORCE_PRIVATE_CHECKS` |

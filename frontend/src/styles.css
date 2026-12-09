@@ -1540,6 +1540,21 @@
   cursor: crosshair;
 }
 
+/* 断面の位置（スライダーと数値の欄を 1 行に） */
+.cad-viewer-section-pos {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0;
+  font-size: 12px;
+}
+.cad-viewer-section-pos input[type='range'] {
+  flex: 1;
+  min-width: 80px;
+}
+.cad-viewer-section-pos input:not([type='range']) {
+  width: 80px;
+}
 .cad-viewer-measure-bar {
   display: flex;
   flex-wrap: wrap;
