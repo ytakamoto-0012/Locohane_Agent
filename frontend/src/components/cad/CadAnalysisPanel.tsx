@@ -832,6 +832,11 @@ interface AlignProps {
   onBestfitSide: (s: BestfitSide) => void;
   padRadius: number;
   onPadRadius: (v: number) => void;
+  /** 基準穴の縁の位置の係数（0 = 先端〜1 = いちばん奥）と、縁の当てはめに使う点（標準偏差の倍数、0 で全点）。 */
+  holeEdgeFit: number;
+  onHoleEdgeFit: (v: number) => void;
+  holeEdgeSigma: number;
+  onHoleEdgeSigma: (v: number) => void;
   onClearDatums: () => void;
   /** 設定したデータムを 1 つだけ外す（設定済みのデータムのボタンを押したとき）。 */
   onClearDatum: (name: DatumName) => void;
@@ -986,6 +991,8 @@ export function AlignRow(p: AlignProps) {
               </span>
             );
           })}
+          <NumberField label={t('cad.align.holeEdgeFit')} title={t('cad.align.holeEdgeFitTitle')} value={p.holeEdgeFit} step={0.1} min={0} max={1} narrow onChange={p.onHoleEdgeFit} />
+          <NumberField label={t('cad.align.holeEdgeSigma')} title={t('cad.align.holeEdgeSigmaTitle')} value={p.holeEdgeSigma} step={1} min={0} narrow onChange={p.onHoleEdgeSigma} />
           <span className="cad-viewer-sep" />
           <NumberField label={t('cad.align.padRadius')} title={t('cad.align.padRadiusTitle')} value={p.padRadius} step={0.5} min={0.001} onChange={p.onPadRadius} />
           <span className="cad-viewer-sep" />
@@ -1072,11 +1079,13 @@ export function AlignRow(p: AlignProps) {
                         {r.pin_larger_than_hole
                           ? t('cad.align.holePinLarger', { name, pin: fmtNum(r.pin ?? NaN), hole: fmtNum(r.diameter ?? NaN) })
                           : typeof r.interference === 'number'
-                          ? t('cad.align.holeResultEdge', {
+                          ? t(typeof r.nominal_diameter === 'number' ? 'cad.align.holeResultEdgeRound' : 'cad.align.holeResultEdge', {
                               name,
                               offset: fmtNum(r.offset ?? NaN),
                               clearance: fmtNum(r.clearance ?? NaN),
-                              interference: fmtNum(r.interference)
+                              interference: fmtNum(r.interference),
+                              nominal: fmtNum(r.nominal_diameter ?? NaN),
+                              range: fmtNum(r.edge_range ?? NaN)
                             })
                           : r.shape
                           ? t('cad.align.holeResultProfile', { name, offset: fmtNum(r.offset ?? NaN), clearance: fmtNum(r.clearance ?? NaN) })

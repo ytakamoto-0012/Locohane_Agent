@@ -482,6 +482,14 @@ export interface CadDatumReport {
    */
   matched_by?: 'hole_edge';
   interference?: number;
+  /** 穴: 縁に当てはめた形の情報（縁の位置の係数・使う点・縁のガタつき〔使った点の残差の幅〕・使った点の数 / 全部の点の数・丸穴の当てはめた径）。 */
+  edge_fit?: number;
+  edge_sigma?: number;
+  edge_range?: number;
+  edge_rms?: number;
+  edge_points?: [number, number];
+  fit_diameter?: number;
+  angle_deg?: number;
 }
 
 /**
@@ -596,6 +604,10 @@ export interface CadViewerProps {
   deviation_tolerance?: number;
   /** 点のデータムの当て面の半径の既定値（モデルの単位、[cad_viewer].datum_pad_radius。0 以下なら基準モデルの対角線の 1/50）。 */
   datum_pad_radius?: number;
+  /** 基準穴の縁に当てはめた形の、ピンの相手にする縁の位置の既定値（0 = 先端・0.5 = 当てはめた形・1 = いちばん奥。[cad_viewer].datum_hole_edge_fit）。 */
+  datum_hole_edge_fit?: number;
+  /** 基準穴の縁の当てはめに使う点の既定値（当てはめからのずれが標準偏差のこの倍以内。0 で全点。[cad_viewer].datum_hole_edge_sigma）。 */
+  datum_hole_edge_sigma?: number;
   /** 「保存」の STEP のバージョンの初めの値（[cad_viewer].step_write_schema。auto は元と同じ、元が STEP でなければ AP242）。 */
   step_write_schema?: string;
   /** 右のパネルの AI（app.py の action_callback "cad_viewer_ai"）を出すか（[cad_viewer].ai_enabled）。 */

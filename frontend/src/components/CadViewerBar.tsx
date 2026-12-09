@@ -327,6 +327,8 @@ export function CadViewerBar() {
       canAlign={!!props.can_align}
       deviationToleranceDefault={props.deviation_tolerance ?? data.comparisons?.find((c) => c.deviation?.tolerance)?.deviation?.tolerance ?? 0.1}
       datumPadRadiusDefault={defaultPadRadius(props.datum_pad_radius, data)}
+      holeEdgeFitDefault={Math.min(1, Math.max(0, props.datum_hole_edge_fit ?? 0))}
+      holeEdgeSigmaDefault={Math.max(0, props.datum_hole_edge_sigma ?? 3)}
       stepSchemaDefault={asStepSchema(props.step_write_schema)}
       aiEnabled={!!props.ai_enabled && !!props.save_id}
       aiMaxRounds={Math.max(1, props.ai_max_rounds ?? 10)}
@@ -443,6 +445,9 @@ interface PanelProps {
   deviationToleranceDefault: number;
   /** 点のデータムの当て面の半径の初めの値（モデルの単位）。 */
   datumPadRadiusDefault: number;
+  /** 基準穴の縁の位置の係数（0 = 先端〜1 = いちばん奥）と、縁の当てはめに使う点（標準偏差の倍数、0 で全点）の初めの値。 */
+  holeEdgeFitDefault: number;
+  holeEdgeSigmaDefault: number;
   /** 「保存」の STEP のバージョンの初めの値。 */
   stepSchemaDefault: StepSchema;
   /** 右のパネルの AI（app.py の cad_viewer_ai）を出すか。 */
@@ -804,6 +809,8 @@ function CadViewerPanel({
   canAlign,
   deviationToleranceDefault,
   datumPadRadiusDefault,
+  holeEdgeFitDefault,
+  holeEdgeSigmaDefault,
   stepSchemaDefault,
   aiEnabled,
   aiMaxRounds,
@@ -1034,6 +1041,9 @@ function CadViewerPanel({
   const [datumMode, setDatumMode] = useState<DatumMode>('priority');
   const [bestfitSide, setBestfitSide] = useState<BestfitSide>('auto');
   const [padRadius, setPadRadius] = useState(datumPadRadiusDefault);
+  // 基準穴の縁に当てはめた形の、ピンの相手にする縁の位置（0 = 先端〜1 = いちばん奥）と、当てはめに使う点（標準偏差の倍数）。
+  const [holeEdgeFit, setHoleEdgeFit] = useState(holeEdgeFitDefault);
+  const [holeEdgeSigma, setHoleEdgeSigma] = useState(holeEdgeSigmaDefault);
   // 基準穴のピン・データムのクランプを形で出すか（位置合わせの欄の「ピン・クランプ」）。
   const [fixturesOn, setFixturesOn] = useState(true);
   const loadedCurvature = useMemo(() => {
@@ -2407,6 +2417,8 @@ function CadViewerPanel({
         datums,
         datum_mode: datumMode,
         pad_radius: padRadius,
+        hole_edge_fit: holeEdgeFit,
+        hole_edge_sigma: holeEdgeSigma,
         bestfit_side: bestfitSide,
         tolerance,
         ...(extra ? { transforms: extra.transforms, alignments: extra.alignments } : {})
@@ -2617,6 +2629,8 @@ function CadViewerPanel({
     datumMode,
     bestfitSide,
     padRadius,
+    holeEdgeFit,
+    holeEdgeSigma,
     fixturesOn,
     holeAngle,
     holeSizeOn,
@@ -2716,6 +2730,8 @@ function CadViewerPanel({
     if (ui.datumMode === 'priority' || ui.datumMode === 'average') setDatumMode(ui.datumMode);
     if (ui.bestfitSide === 'auto' || ui.bestfitSide === 'both') setBestfitSide(ui.bestfitSide);
     setPadRadius((x) => sameKind(ui.padRadius, x));
+    setHoleEdgeFit((x) => sameKind(ui.holeEdgeFit, x));
+    setHoleEdgeSigma((x) => sameKind(ui.holeEdgeSigma, x));
     setFixturesOn((x) => sameKind(ui.fixturesOn, x));
     setHoleAngle((x) => sameKind(ui.holeAngle, x));
     setHoleSizeOn((x) => sameKind(ui.holeSizeOn, x));
@@ -4858,6 +4874,10 @@ function CadViewerPanel({
                   onBestfitSide={setBestfitSide}
                   padRadius={padRadius}
                   onPadRadius={setPadRadius}
+                  holeEdgeFit={holeEdgeFit}
+                  onHoleEdgeFit={(v) => setHoleEdgeFit(Math.min(1, Math.max(0, v)))}
+                  holeEdgeSigma={holeEdgeSigma}
+                  onHoleEdgeSigma={(v) => setHoleEdgeSigma(Math.max(0, v))}
                   onClearDatums={() => {
                     setDatums({});
                     setDatumPicking(null);

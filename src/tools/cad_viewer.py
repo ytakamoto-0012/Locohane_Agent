@@ -1553,6 +1553,22 @@ def _prewarm_align(state: _AlignState) -> None:
         logger.debug("show_cad_viewer: could not prepare the alignment index in advance", exc_info=True)
 
 
+def _hole_edge_settings(fit: Any, sigma: Any) -> tuple[float, float]:
+    """基準穴の縁の当てはめの (縁の位置の係数 0〜1, 使う点の標準偏差の倍数 0 以上)。ビューアから来た値が数でなければ
+    [cad_viewer] datum_hole_edge_fit・datum_hole_edge_sigma。"""
+
+    def num(v: Any) -> float | None:
+        return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else None
+
+    f = num(fit)
+    sg = num(sigma)
+    if f is None:
+        f = float(_setting("cad_viewer_datum_hole_edge_fit", 0.0))
+    if sg is None:
+        sg = float(_setting("cad_viewer_datum_hole_edge_sigma", 3.0))
+    return min(1.0, max(0.0, f)), max(0.0, sg)
+
+
 def _triangle_runs(raw: Any, n_triangles: int) -> Any:
     """範囲選択で選んだ ① の三角形（[[先頭, 数], ...] の連続した並び。ビューアのメッシュの三角形の番号）を番号の配列にする。
 
@@ -1593,6 +1609,7 @@ def _align_compute(
     progress: Any = None,
     side: str = "auto",
     triangles: Any = None,
+    hole_edge: tuple[float, float] | None = None,
 ) -> dict[str, Any]:
     """比較モデル 1 つを ① に合わせ直し、偏差を求め直す（重いのでスレッドで呼ぶ。モデルごとに並べて呼んでよい）。
 
@@ -1636,6 +1653,7 @@ def _align_compute(
             model.hole_loops = hole_loop_segments(entry)
         if progress is not None:
             progress(0.15)
+        edge_fit, edge_sigma = hole_edge or _hole_edge_settings(None, None)
         T_inv, info = align(
             state.base_target,
             model.surface,
@@ -1647,6 +1665,8 @@ def _align_compute(
             datum_dof=dof,
             datum_mode=datum_mode,
             hole_loops=model.hole_loops,
+            hole_edge_fit=edge_fit,
+            hole_edge_sigma=edge_sigma,
             pad_radius=pad_radius,
             d_weight=float(_setting("cad_viewer_datum_d_weight", 0.3)),
             progress=part(0.15, 0.8),
@@ -1670,6 +1690,7 @@ async def align_viewer_model(payload: dict[str, Any]) -> dict[str, Any]:
     transforms: {"<位置>": 4×4（method "transform" のとき。このモデル → ①）}, alignments: {"<位置>": 前の位置合わせの記録（任意）},
     faces: [① の面の ID], datums: {A〜D（D は任意）: {type: "point", point: [x, y, z]}, H1・H2（基準穴、任意）: {type: "hole", center, axis, diameter, pin}。① の座標},
     datum_mode: "priority" | "average", pad_radius: 点のデータムの当て面の半径（0 以下で自動）, dof: {A, B, C}, tolerance,
+    hole_edge_fit: 基準穴の縁の位置の係数（0 = 先端〜1 = いちばん奥）, hole_edge_sigma: 縁の当てはめに使う点（標準偏差の倍数、0 で全点）,
     bestfit_side: ベストフィットで使う ① の面 "auto"（比較モデルの面と向きの合う面だけ。既定）| "both"}。
 
     Returns:
@@ -1716,6 +1737,7 @@ async def align_viewer_model(payload: dict[str, Any]) -> dict[str, Any]:
     raw_pad = payload.get("pad_radius")
     pad_radius = float(raw_pad) if isinstance(raw_pad, (int, float)) and not isinstance(raw_pad, bool) and math.isfinite(raw_pad) else 0.0
     bestfit_side = "both" if payload.get("bestfit_side") == "both" else "auto"
+    hole_edge = _hole_edge_settings(payload.get("hole_edge_fit"), payload.get("hole_edge_sigma"))
     if state.lock.locked():
         return {"ok": False, "error": "The alignment is still running. Wait until it finishes."}
     results: list[dict[str, Any]] = []
@@ -1755,6 +1777,7 @@ async def align_viewer_model(payload: dict[str, Any]) -> dict[str, Any]:
                 progress_of(model.number),
                 side=bestfit_side,
                 triangles=triangles,
+                hole_edge=hole_edge,
             )
 
         # 比較モデル（②③④）はそれぞれ別のスレッドで並べて合わせる（共有する ① の索引は先に 1 回だけ作る）。
@@ -2688,6 +2711,9 @@ async def _ask_selection(
                 "deviation_tolerance": _initial_tolerance(data),
                 # 点のデータムの当て面の半径の既定値（モデルの単位。0 ならビューアが基準モデルの大きさから決める）。
                 "datum_pad_radius": float(_setting("cad_viewer_datum_pad_radius", 5.0)),
+                # 基準穴の縁の当てはめ（縁の位置の係数・使う点）の初めの値（[cad_viewer] datum_hole_edge_fit・datum_hole_edge_sigma）。
+                "datum_hole_edge_fit": _hole_edge_settings(None, None)[0],
+                "datum_hole_edge_sigma": _hole_edge_settings(None, None)[1],
                 # 「保存」の STEP のバージョンの初めの値（[cad_viewer] step_write_schema。auto は元と同じ、元が STEP でなければ AP242）。
                 "step_write_schema": _step_schema(None),
                 # 右のパネルの AI（app.py の cad_viewer_ai）を出すか、1 回の指示で「操作 → 結果を見る」を繰り返す上限。

@@ -1622,6 +1622,20 @@ DESCRIPTIONS: dict[str, str] = {
         'The weight of datum D when datums are used by "Priority" (the other datums count as 1). D joins the last stage and does not move the directions fixed by earlier stages (A, the datum holes, B).\n'
         'Not used by "Average" (all datums get the same weight).'
     ),
+    'cad_viewer.datum_hole_edge_fit': (
+        'When a datum hole is measured on the hole edge of the compared model, the hole shape is fitted to the edge (the jagged edge of a scan, the polygon of a CAE mesh),
+'
+        'and this chooses which edge the pin meets (0 to 1): 0 = the points that stick out furthest into the hole (the tips; like the maximum inscribed element, the ISO 5459 default for a datum hole,
+'
+        'and what decides whether a pin goes in), 0.5 = the fitted shape itself (least squares, like Gauss best-fit), 1 = the deepest points (like the minimum circumscribed element). Linear in between.
+'
+        'It can be changed in the viewer ("Edge"; this is the value when it opens).'
+    ),
+    'cad_viewer.datum_hole_edge_sigma': (
+        'The edge points used for that fit: points within this many standard deviations of the fit (like "used points 3σ / 2σ / 1σ" in GOM). 0 uses all points.
+'
+        'The tips and the deepest points are taken among the used points, so a smaller value ignores more spikes and deep gaps. It can be changed in the viewer.'
+    ),
     'cad_viewer.align_prewarm': (
         'Whether to build, in the background right after a viewer with compared models (②③④) opens, the index of the surface of ① and the triangles of the compared models that alignment uses.\n'
         'true means the first "Best fit" etc. does not wait for them (several seconds to more than ten on large models). false builds them when alignment is first used\n'

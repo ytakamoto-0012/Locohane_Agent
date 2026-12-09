@@ -778,3 +778,98 @@ def test_hole_loop_segments_reads_the_hole_edges_of_viewer_data() -> None:
     seg = np.arange(5 * 2 * 3, dtype=np.float32).reshape(5, 2, 3)
     got = hole_loop_segments({"holes": {"positions": b64(seg, "f4"), "ranges": [[0, 3], [3, 2], [4, 9]]}})
     assert got is not None and len(got) == 2 and got[0].shape == (3, 2, 3) and np.allclose(got[1], seg[3:5])
+
+
+_SLOT = {"shape": "roundedRectangle", "width": 16.0, "height": 10.0, "cornerRadius": 5.0}
+
+
+def _jagged_scan(holes: list[tuple[tuple[float, float], dict]], spike: float = 0.5, seed: int = 0):
+    """スキャンのような板（200×120、1 mm の格子を少し乱した点の Delaunay）に、縁がガタガタの穴（形は profile。縁に 0.05 の乱れと、
+    内外へ ±spike のトゲが 25 本）がある形。三角形ごとに頂点を持つ頂点・三角形と、穴検知の穴の縁。"""
+    from scipy.spatial import Delaunay
+
+    from src.cad.mesh_data import b64
+    from src.cad.profile_holes import profile_sdf
+    from src.cad.reference import hole_loop_segments
+    from src.cad.topology import find_boundary_holes
+
+    rng = np.random.default_rng(seed)
+    xx, yy = np.meshgrid(np.arange(0, 200.0001, 1.0), np.arange(0, 120.0001, 1.0))
+    pts = np.stack([xx.ravel(), yy.ravel()], axis=1)
+    inner = (pts > 0.5).all(axis=1) & (pts[:, 0] < 199.5) & (pts[:, 1] < 119.5)
+    pts[inner] += rng.uniform(-0.25, 0.25, size=(int(inner.sum()), 2))
+    for (cx, cy), prof in holes:
+        pts = pts[profile_sdf(prof, pts - [cx, cy]) > 0.8]
+    rims = []
+    for (cx, cy), prof in holes:
+        t = np.linspace(0, 2 * np.pi, 400, endpoint=False)
+        r = np.full(len(t), 20.0)
+        for _ in range(60):
+            r = r - profile_sdf(prof, np.stack([r * np.cos(t), r * np.sin(t)], axis=1))
+        noise = rng.normal(0, 0.05, len(t))
+        k = rng.choice(len(t), 25, replace=False)
+        noise[k] += rng.uniform(-spike, spike, 25)
+        rims.append((cx, cy, t, r + noise))
+        pts = np.concatenate([pts, np.stack([cx + (r + noise) * np.cos(t), cy + (r + noise) * np.sin(t)], axis=1)])
+    tris = Delaunay(pts).simplices
+    cen = pts[tris].mean(axis=1)
+    keep = np.ones(len(tris), dtype=bool)
+    for cx, cy, t, rr in rims:
+        ang = np.arctan2(cen[:, 1] - cy, cen[:, 0] - cx) % (2 * np.pi)
+        keep &= np.hypot(cen[:, 0] - cx, cen[:, 1] - cy) > np.interp(ang, np.append(t, 2 * np.pi), np.append(rr, rr[0]))
+    tris = tris[keep]
+    pos = np.concatenate([pts, np.zeros((len(pts), 1))], axis=1)
+    p = pos[tris].reshape(-1, 3)
+    idx = np.arange(len(p), dtype=np.int64).reshape(-1, 3)
+    data = {
+        "mesh": {"positions": b64(p.astype(np.float32), "f4"), "indices": b64(idx.astype(np.uint32), "u4"), "faceRanges": [[0, len(idx)]]},
+        "faces": [{"id": 0}],
+        "source": {"format": "STL"},
+    }
+    found = find_boundary_holes(data, 0.1) or {}
+    data.update({k: v for k, v in found.items() if k in ("holeList", "holes")})
+    return p, idx, hole_loop_segments(data), found
+
+
+def test_spikes_on_a_scan_hole_edge_do_not_break_the_hole_loop() -> None:
+    # トゲ（細い三角形）の両側の辺は先端の頂点を共有して許容差以内に並ぶ。以前は継ぎ目と同じく「つながった境目」として除き、
+    # 長穴の縁が途切れて穴にならなかった（閉じない線）。
+    _p, _idx, loops, found = _jagged_scan([((40.2, 60.0), {"shape": "circle", "diameter": 10.0}), ((160.2, 60.0), _SLOT)])
+    assert loops is not None and len(loops) == 2
+    assert found["holes"]["openChains"] == 0
+
+
+def test_a_jagged_scan_hole_is_fitted_and_the_edge_coefficient_picks_tips_middle_or_deepest() -> None:
+    # ガタガタの縁をそのまま使うと、内側へ出たトゲ 1 本でピンが止まる。縁に形を当てはめ（3σ でトゲを除く）、係数で縁の位置を選ぶ。
+    p, idx, loops, _found = _jagged_scan([((40.2, 60.0), {"shape": "circle", "diameter": 10.0}), ((160.2, 60.0), _SLOT)])
+    index = A.SurfaceIndex(p, idx)
+    cpos = np.array([[0, 0, 0], [200, 0, 0], [200, 120, 0], [0, 120, 0]], float)
+    target = A.TargetMesh(cpos, np.array([[0, 1, 2], [0, 2, 3]]), [[0, 2]])
+    datums = {
+        "H1": {"type": "hole", "center": [40, 60, 0], "axis": [0, 0, 1], "diameter": 10.0, "pin": 9.6},
+        "H2": {"type": "hole", "center": [160, 60, 0], "axis": [0, 0, 1], "diameter": 10.0, "pin": 9.6, "profile": {**_SLOT, "xDirection": [1, 0, 0]}},
+        "A": {"type": "point", "point": [100, 100, 0]},
+    }
+    got = {}
+    for fit in (0.0, 0.5, 1.0):
+        _T, info = A.align(target, index, "datum", start=np.eye(4), datums=datums, pad_radius=5, hole_loops=loops, hole_edge_fit=fit)
+        assert "unused_datums" not in info
+        got[fit] = info["datums"]
+    h1 = got[0.5]["H1"]
+    # 当てはめた円は穴の本来の径に合い、3σ でトゲの点を除いている。
+    assert h1["fit_diameter"] == pytest.approx(10.0, abs=0.05)
+    assert h1["edge_points"][0] < h1["edge_points"][1]
+    # 先端 < 真ん中 < いちばん奥。
+    assert got[0.0]["H1"]["nominal_diameter"] < h1["nominal_diameter"] < got[1.0]["H1"]["nominal_diameter"]
+    assert h1["nominal_diameter"] == pytest.approx(h1["fit_diameter"], abs=1e-6)
+    # 長穴は ① の形・大きさのまま中心と向きを当てはめる（向きはほぼ 0°）。真ん中なら隙間は (10 − 9.6) / 2。
+    h2 = got[0.5]["H2"]
+    assert h2["matched_by"] == "hole_edge" and abs(h2["angle_deg"]) < 0.5
+    assert h2["clearance"] == pytest.approx(0.2, abs=1e-6) and h2["interference"] < 1e-3
+    for fit in (0.0, 0.5, 1.0):
+        assert got[fit]["H2"]["interference"] < 0.02
+    assert got[0.0]["H2"]["clearance"] < h2["clearance"] < got[1.0]["H2"]["clearance"]
+    # 使う点を全点にすると、トゲの先端まで入るので先端の穴はより小さくなる。
+    _T, info = A.align(target, index, "datum", start=np.eye(4), datums=datums, pad_radius=5, hole_loops=loops, hole_edge_fit=0.0, hole_edge_sigma=0)
+    assert info["datums"]["H1"]["nominal_diameter"] < got[0.0]["H1"]["nominal_diameter"] - 0.1
+    assert info["datums"]["H1"]["edge_points"][0] == info["datums"]["H1"]["edge_points"][1]

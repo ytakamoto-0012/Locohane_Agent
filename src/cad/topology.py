@@ -57,6 +57,10 @@ LOCAL_AXES_MAX = 20
 _SAMPLES = (0.5, 0.1, 0.9, 0.3, 0.7)
 # 突き合わせる辺どうしが平行とみなす向きの差。
 _PARALLEL_COS = math.cos(math.radians(45))
+# 頂点を共有する境界の辺どうしを突き合わせるときの、向きの差の上限（これより開いていれば突き合わせない）。アダプティブメッシュの
+# 継ぎ目（T 字の頂点）では、粗い辺と細かい辺が頂点を共有して一直線に重なる。スキャンの縁のトゲ（細い三角形）の両側の辺も
+# 先端の頂点を共有して許容差以内に並ぶが、角度をもって開くので、継ぎ目と取り違えて穴の縁を途切れさせないように除く。
+_SHARED_VERTEX_COS = math.cos(math.radians(10))
 # 辺の両側の三角形が「反対側にある」とみなす、面の側の向き（辺から三角形の残りの頂点への向き）の内積の上限
 # （なす角が 60° を超える。ほぼ同じ面が重なっていると 0°、平らにつながると 180°、直角に折れると 90°）。
 _OPPOSITE_COS = 0.5
@@ -464,7 +468,8 @@ class _Boundary:
         境界の辺どうしに限って縫合トレランス以内まで除く。
 
         辺の上の数点（_SAMPLES）のどれもが、平行に近く、三角形が反対側にある別の境界の辺へ、その辺の内側で垂線を
-        下ろせて、その長さが許容差以内なら除く。同じ縁で続く隣の辺は、点から下ろした垂線がその辺の外に出るので相手に
+        下ろせて、その長さが許容差以内なら除く。頂点を共有する辺どうしは、ほぼ一直線（_SHARED_VERTEX_COS）のときだけ相手にする
+        （スキャンの縁のトゲの両側の辺で、穴の縁が途切れないように）。同じ縁で続く隣の辺は、点から下ろした垂線がその辺の外に出るので相手に
         ならない（細かく分けた小さな円の縁でも）。ほぼ同じ面が重なっている縁は三角形が同じ側にあるので除かない。
         """
         n = len(self.a)
@@ -499,12 +504,15 @@ class _Boundary:
                 grid.setdefault(c, []).append(i)
         tol2 = tol * tol
         sew2 = self.sew * self.sew
+        va, vb = self.a, self.b
 
         def covering(i: int, p: np.ndarray) -> tuple[int, bool]:
             """p から許容差（別の面なら縫合トレランス）以内で、内側に垂線を下ろせる平行に近い別の辺と、縫合で見つけたか。"""
             found, by_sewing = -1, False
             for j in grid.get(tuple(np.floor(p / cell).astype(np.int64).tolist()), ()):  # type: ignore[arg-type]
                 if j == i or abs(float(direction[i] @ direction[j])) < _PARALLEL_COS:
+                    continue
+                if (va[i] == va[j] or va[i] == vb[j] or vb[i] == va[j] or vb[i] == vb[j]) and abs(float(direction[i] @ direction[j])) < _SHARED_VERTEX_COS:
                     continue
                 if float(self.side[i] @ self.side[j]) >= _OPPOSITE_COS:
                     continue

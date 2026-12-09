@@ -1193,6 +1193,10 @@ class Config:
         cad_viewer_datum_pad_radius: データムで合わせるとき、① の上の点のデータムで比較モデルの表面に当てる範囲（クリックした点の周りの
             半径、モデルの単位。[cad_viewer].datum_pad_radius）。0 以下なら形の対角線の 1/50。ビューアで変えられる。
         cad_viewer_datum_d_weight: データム D を「優先」で使うときの D の重み（A・B・C を 1 として。[cad_viewer].datum_d_weight）。
+        cad_viewer_datum_hole_edge_fit: 基準穴の縁に当てはめた形の、ピンの相手にする縁の位置（0 = 先端・0.5 = 当てはめた形・1 = いちばん奥。
+            [cad_viewer].datum_hole_edge_fit）。ビューアで変えられる。
+        cad_viewer_datum_hole_edge_sigma: 基準穴の縁の当てはめに使う点（当てはめからのずれが標準偏差のこの倍以内。0 で全点。
+            [cad_viewer].datum_hole_edge_sigma）。ビューアで変えられる。
         cad_viewer_align_prewarm: 比較モデルのあるビューアを開いた直後に、位置合わせの索引を裏で作っておくか（[cad_viewer].align_prewarm）。
         cad_viewer_package_compression: ブラウザへ送る 3D データ（パッケージ）を deflate で縮めるか（[cad_viewer].package_compression）。
         cad_viewer_parallel_loads: 比較モデルのあるビューアで、① と ②③④ と偏差を測る ① の細かい表面を同時に作る数の上限
@@ -1747,6 +1751,8 @@ class Config:
     cad_viewer_deviation_tolerance: float = 0.1
     cad_viewer_datum_pad_radius: float = 5.0
     cad_viewer_datum_d_weight: float = 0.3
+    cad_viewer_datum_hole_edge_fit: float = 0.0
+    cad_viewer_datum_hole_edge_sigma: float = 3.0
     cad_viewer_align_prewarm: bool = True
     cad_viewer_package_compression: bool = True
     cad_viewer_parallel_loads: int = 3
@@ -5023,6 +5029,12 @@ def load_config(
         ),
         cad_viewer_datum_pad_radius=max(0.0, float(os.getenv("CAD_VIEWER_DATUM_PAD_RADIUS", cad_viewer.get("datum_pad_radius", 5)))),
         cad_viewer_datum_d_weight=max(0.0, float(os.getenv("CAD_VIEWER_DATUM_D_WEIGHT", cad_viewer.get("datum_d_weight", 0.3)))),
+        cad_viewer_datum_hole_edge_fit=min(
+            1.0, max(0.0, float(os.getenv("CAD_VIEWER_DATUM_HOLE_EDGE_FIT", cad_viewer.get("datum_hole_edge_fit", 0.0))))
+        ),
+        cad_viewer_datum_hole_edge_sigma=max(
+            0.0, float(os.getenv("CAD_VIEWER_DATUM_HOLE_EDGE_SIGMA", cad_viewer.get("datum_hole_edge_sigma", 3.0)))
+        ),
         cad_viewer_align_prewarm=_as_bool(os.getenv("CAD_VIEWER_ALIGN_PREWARM", cad_viewer.get("align_prewarm", True))),
         cad_viewer_package_compression=_as_bool(
             os.getenv("CAD_VIEWER_PACKAGE_COMPRESSION", cad_viewer.get("package_compression", True))

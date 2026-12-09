@@ -2531,13 +2531,21 @@ Three Point Gauging・仮想ストーニングと同じ考え方）。ツール�
     初めは穴の径）を立てる。穴とピンの隙間（(穴径 − ピン径) / 2）の中では穴は動け、はみ出す分だけ穴の縁をピンに当てる。ピンが穴より太いときは
     隙間なしで中心を合わせる。結果にはピンの軸からの穴の中心のずれ・隙間・比較モデルの穴の径を出す。
     **比較モデルの穴の一覧（穴検知。`src/cad/topology.py` の `holeList`・`holes`）があれば、対応穴はその中から選び、穴の縁の線で測る**
-    （`src/cad/align.py` の `HoleLoopSet`・`_loop_rows`）: ピンの位置の近く（下の探す範囲）にあり、穴の法線とピンの軸のなす角が 30° 以内で
-    大きさの近い穴のうち、中心が最も近い穴を位置合わせの初めに 1 回だけ選び、以後は変えない。ピンの軸から縁の線（軸に直交する平面へ写す）
-    までの距離がピンの半径より小さい分だけ、当たっている縁の点ごとにピンから離す向きに押し戻す（ピンの軸が穴の外なら穴の中心へ寄せる）。
-    変形した穴・多角形の粗い穴でも実際に縁の当たるところで止まり、隙間は ① の径ではなく比較モデルの実際の縁で決まる。結果の隙間は
-    比較モデルの穴の中心での隙間、「縁への食い込み」（`interference`）はピンが縁に食い込んでいる量で、これが偏差の公差を超えると赤にする。
+    （`src/cad/align.py` の `HoleLoopSet`・`fit_hole_edge`・`_fitted_rows`）: ピンの位置の近く（下の探す範囲）にあり、穴の法線とピンの軸の
+    なす角が 30° 以内で大きさの近い穴のうち、中心が最も近い穴を位置合わせの初めに 1 回だけ選び、以後は変えない。スキャンのガタガタな縁・
+    CAE の多角形の縁はそのまま使わず（内側へ出たトゲ 1 本でピンが止まる）、縁の点に基準穴の形を当てはめる: 丸穴は円（中心・径）、四角・
+    長方形・長穴・正多角形は ① の形・大きさのまま中心と向き（回転）を、外れ値に強く当てはめてから、ずれが標準偏差の
+    `[cad_viewer] datum_hole_edge_sigma` 倍（既定 3。GOM の「使う点 3σ・2σ・1σ」と同じ。0 で全点）以内の点だけで最小二乗にし直す。
+    ピンの相手にする縁は、使った点の残差の範囲で輪郭をずらして決める（`[cad_viewer] datum_hole_edge_fit`、ビューアの「縁」の欄。既定 0）:
+    0 = 内側へいちばん出た点（先端。最大内接に相当し、ISO 5459 の基準穴の既定。ピンが入るかの判定に合う）、0.5 = 当てはめた形そのもの
+    （Gauss best-fit）、1 = いちばん奥（最小外接に相当）、間は線形。ピンは、その輪郭をピンの半径だけ内側へ縮めた範囲から出る分だけ押し戻す
+    （丸穴でピンが穴と同じか太ければ中心を合わせる）。隙間は ① の径ではなく比較モデルの穴で決まる。結果には、ピンの軸からの穴の中心のずれ・
+    穴の中心での隙間・「縁への食い込み」（`interference`。偏差の公差を超えると赤）・丸穴の径・縁のガタつき（使った点の残差の幅）を出す。
+    形を当てはめられないときは、縁の線そのものとピンの距離で測る（`_loop_rows`）。
     穴検知は許容差以内で平行に並ぶ境界の辺を「つながった境目」として除くので、CAE の STL（アダプティブメッシュのハンギングノード）の継ぎ目の辺や
     潰れた三角形の跡が穴の縁につながっても穴を見失わない（以前の下の方法では、継ぎ目の輪に円が当てはまって「対応する穴が見つからない」になっていた）。
+    ただし頂点を共有する辺どうしは、ほぼ一直線（10° 以内）のときだけ突き合わせる。スキャンの縁のトゲ（細い三角形）の両側の辺は先端の頂点を
+    共有して許容差以内に並ぶが、開いているので除かない（以前は除いて長穴の縁が途切れ、穴にならないことがあった）。
     一覧に対応する穴が無い（穴検知をしていない・縁が欠けて穴にならなかった等）ときだけ、次の方法で表面の点から探す。
     その方法では、比較モデルの同じ穴（対応穴）は、比較モデルの側でも穴を 1 つずつ見つけてから選ぶ（`src/cad/align.py` の
     `find_hole_candidates`・`fit_reference_hole`）: 予想の中心の周り（軸に直交する向きに径の 3 倍とモデルの大きさの 2% の大きい方）の、
@@ -2645,7 +2653,36 @@ ASCII 以外の文字は `\X2\` で書き、本文を ASCII だけにする。�
 PMI は AP242 でだけ書け、AP203・AP214 で書くときや、OCCT が PMI を書けなかったとき（NIST の CTC-01 等、実際の CAD が書いた PMI の一部）は、
 PMI を除いて書きその旨を `notes` で伝える（元のファイルの PMI はそのまま）。STEP 以外（IGES・BREP・CadQuery コード）の保存も同じスキーマの設定に従う。
 
-**設定**: `[cad_viewer]`（`enabled`・`timeout_seconds`・`max_triangles`・`linear_deflection_ratio`・`angular_deflection_deg`・`min_mesh_size`・`analysis_angular_deflection_deg`・`stl_region_angle_deg`・`screenshot_enabled`・`screenshot_long_side_pixels`・`step_write_schema`・`cache_dir`・`cache_max_mb`・`hole_topology_tolerance`・`sew_tolerance`・`sew_on_open`・`hole_normal_angle_deg`・`hole_size_tolerance`・`local_axis_lengths`・`local_axis_length_tolerance`・`local_axis_angle_tolerance_deg`・`surface_analysis`・`reference_deflection_ratio`・`deviation_tolerance`・`datum_pad_radius`・`datum_d_weight`・`align_prewarm`・`package_compression`・`parallel_loads`）。
+**参考: 穴・縁の当てはめ方と規格**（基準穴の縁の当てはめ〔`datum_hole_edge_fit`・`datum_hole_edge_sigma`〕を決めたときに調べたこと。規格の本文ではなく、
+解説・計測ソフトの資料からまとめたもの。正確な条文は規格そのものを確かめる）:
+
+- **円の当てはめ方（ISO 12181-1 の 4 つの基準円）**: 最小二乗（LS。GOM・ZEISS Inspect の Gauss best-fit。点のばらつきの真ん中を通る。
+  いちばんよく使われる）、最大内接（MI。すべての点の内側に入るいちばん大きい円）、最小外接（MC。すべての点を囲むいちばん小さい円）、
+  最小領域（MZ・Chebyshev。真円度の評価用）。スキャンの穴の縁で言えば、最大内接が内側へ出た「先端」、最小外接が「いちばん奥」に当たる。
+- **基準穴（データム）の既定は最大内接（ISO 5459）**: 穴から作るデータムは、穴の中に入るいちばん太い円筒（軸の外の穴なら最小外接）が既定。
+  ピンが入るかどうかと同じ考え方で、`datum_hole_edge_fit` の既定 0（先端）はこれに合わせた。ZEISS Inspect の解説も「ピンを差し込む穴なら
+  最大内接、そうでなければ Gauss」としている。半周に満たない円筒では、内接円がどこまでも大きくなるので、GOM は軸が点の凸包の中にある
+  いちばん大きい円にしている。
+- **スキャンでは先に点を絞る**: 最大内接・最小外接は端の点だけで決まり外れ値に弱いので、当てはめる前にトゲ・欠けを除くのが普通
+  （PC-DMIS はへこみ・欠けを除くフィルターをかけてから最大内接・最小外接を当てはめる。GOM は当てはめに使う点を全点・3σ・2σ・1σ から選び、既定は 3σ）。
+  `datum_hole_edge_sigma` はこれと同じ考え方。
+- **平面のデータムは 2024 年版で変わった（ISO 5459:2024）**: 単独の平面のデータムの既定は、2011 年版の「材料の外側に拘束した最小最大
+  （Chebyshev）」から「材料の外側に拘束した最小二乗（Gauss）」に変わった。複数の平面の共通データムは最小最大のまま。当てはめ方は
+  データムの記号の後ろの角括弧で指定できる（例 `A[G+]`）。古い測定プログラムは前の既定のままのことがある。
+- **外周のトリムエッジは「先端」の規定ではない**: 最大内接・最小外接の既定は、穴・軸・溝の幅のような「サイズ形体」をデータムにするときの
+  もの。外周のトリム線は通常、線・面の輪郭度（ISO 1101）で公称の輪郭からの各点の偏差として評価し、形を当てはめない（各点が公差域に入るか）。
+  トリム線を位置決めのデータム（当て面・突き当て）に使うときは、平面・直線のデータムの規定（上の 2024 年版なら材料の外側に拘束した最小二乗）に従う。
+- 資料: [ISO 12181-1:2011 プレビュー](https://cdn.standards.iteh.ai/samples/53620/8707a715cd944f0f8d2454be731995bd/ISO-12181-1-2011.pdf)・
+  [Wikipedia: Roundness](https://en.wikipedia.org/wiki/Roundness)・[QXCMM: Fitting Algorithms](https://support.qxcmm.com/portal/en/kb/articles/fitting-algorithms)・
+  [CETISO ハンドブック](https://cetiso.fr/wp-content/uploads/Livret_de_cotation_iso/Handbook-ISO-GPS-Dimensioning-Cetiso-EN.pdf?v=1.20)・
+  [Mikroniek 2026-1「Understanding datums」](https://www.dspe.nl/wp-content/uploads/2026/02/Mikroniek_2026-1_-_Understanding_datums1.pdf)・
+  [CSL-IMT: Association](https://www.csl-imt.ch/en/knowledge/association-integral-line/)・
+  [PC-DMIS: How PC-DMIS Solves Datums](https://docs.hexagonmi.com/pcdmis/2023.2/en/helpcenter/mergedprojects/core/geometric_tolerances/How_PC-DMIS_Solves_Datums.htm)・
+  [PC-DMIS フォーラム: circle evaluation](https://nexus.hexagon.com/community/public/pc-dmis/f/pc-dmis-for-cmms/100099/circle-evaluation)・
+  [ZEISS Qualityforum: 半周に満たない円筒のデータム](https://qualityforum.zeiss.com/topic/2819-which-association-criterion-is-used-by-gom-to-find-a-datum-line-for-a-cylinder-which-covers-less-than-180%C2%B0/)・
+  [TriMech: ZEISS Inspect](https://video.trimech.com/zeiss-inspect-formerly-gom-inspect)・[ScanRuler のマニュアル（GOM の「使う点」）](https://github.com/CNCKitchen/ScanRuler/blob/main/docs/manual.md)
+
+**設定**: `[cad_viewer]`（`enabled`・`timeout_seconds`・`max_triangles`・`linear_deflection_ratio`・`angular_deflection_deg`・`min_mesh_size`・`analysis_angular_deflection_deg`・`stl_region_angle_deg`・`screenshot_enabled`・`screenshot_long_side_pixels`・`step_write_schema`・`cache_dir`・`cache_max_mb`・`hole_topology_tolerance`・`sew_tolerance`・`sew_on_open`・`hole_normal_angle_deg`・`hole_size_tolerance`・`local_axis_lengths`・`local_axis_length_tolerance`・`local_axis_angle_tolerance_deg`・`surface_analysis`・`reference_deflection_ratio`・`deviation_tolerance`・`datum_pad_radius`・`datum_d_weight`・`datum_hole_edge_fit`・`datum_hole_edge_sigma`・`align_prewarm`・`package_compression`・`parallel_loads`）。
 メインエージェントから直接呼べるよう `[main_agent_tool_guard] allow_entries` に登録済み。
 
 **タイムアウト**: 3D ビューア専用の `[cad_viewer] timeout_seconds`（既定 43200 秒 = 12 時間）だけ「確定」「閉じる」を待ち、過ぎるとビューアを閉じて AI へ時間切れを返す
@@ -2819,6 +2856,8 @@ Claude Code から `/tune-prompt system_prompt` のように実行する。
 | `[cad_viewer]` | `connected_face_angle_deg` | 「連続面」で隣の面へ広げる境目の折れ角の上限（度、既定 0、上限 180。0 以下なら初めは外す。ビューアの「折れ角 ≤」で変えられる） | `CAD_VIEWER_CONNECTED_FACE_ANGLE_DEG` |
 | `[cad_viewer]` | `datum_pad_radius` | データムで合わせるとき ① の上の点のデータムを比較モデルの表面に当てる範囲（クリックした点の周りの半径、モデルの単位、既定 5。0 = 形の対角線の 1/50。ビューアの「当て面 R」で変えられる） | `CAD_VIEWER_DATUM_PAD_RADIUS` |
 | `[cad_viewer]` | `datum_d_weight` | データム D を「優先」で使うときの D の重み（A・B・C を 1 として、既定 0.3。「平均」では使わない） | `CAD_VIEWER_DATUM_D_WEIGHT` |
+| `[cad_viewer]` | `datum_hole_edge_fit` | 基準穴の縁に当てはめた形の、ピンの相手にする縁の位置（0 = 先端・0.5 = 当てはめた形・1 = いちばん奥。既定 0。ビューアの「縁」で変えられる） | `CAD_VIEWER_DATUM_HOLE_EDGE_FIT` |
+| `[cad_viewer]` | `datum_hole_edge_sigma` | 基準穴の縁の当てはめに使う点（当てはめからのずれが標準偏差のこの倍以内。既定 3、0 で全点。ビューアで変えられる） | `CAD_VIEWER_DATUM_HOLE_EDGE_SIGMA` |
 | `[cad_viewer]` | `align_prewarm` | 比較モデル（②③④）のあるビューアを開いた直後に、位置合わせに使う ① の表面の索引と比較モデルの三角形を裏で作っておくか（既定 true。false なら初めて位置合わせしたときに作る） | `CAD_VIEWER_ALIGN_PREWARM` |
 | `[cad_viewer]` | `package_compression` | ブラウザへ送る 3D データを deflate で縮めるか（既定 true。全体で 1/3 ほどになり、LAN 越しの転送が短くなる。同じ PC でしか開かないなら false でもよい） | `CAD_VIEWER_PACKAGE_COMPRESSION` |
 | `[cad_viewer]` | `parallel_loads` | 比較モデルのあるビューアで、① ② ③ ④ と偏差を測る ① の細かい三角形を同時に作る数の上限（既定 3。メモリーが足りなければ下げる。1 で 1 つずつ） | `CAD_VIEWER_PARALLEL_LOADS` |

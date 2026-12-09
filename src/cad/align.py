@@ -1315,8 +1315,11 @@ def _datum_rows(
     """
     if isinstance(datum, PadDatum):
         return _pad_rows(datum, T, center, scale, index, floor, part)
-    loop = loops.match(datum, T, index) if loops is not None else None
-    if loop is not None:
+    got = loops.fit(datum, T, index) if loops is not None else None
+    if got is not None:
+        loop, fitted = got
+        if fitted is not None:
+            return _fitted_rows(datum, fitted, T, center, scale, index)
         return _loop_rows(datum, loop, T, center, scale, index)
     if datum.profile is not None:
         return _profile_rows(datum, T, center, scale, index)
@@ -1362,6 +1365,12 @@ LOOP_MAX_TILT_DEG = 30.0
 # ピンが縁に当たっているとみなす縁の点を、ピンの周りの向き（この数に分けた向き）ごとに 1 つにまとめる（隣り合う線分が
 # 同じ当たりを何重にも数えないように）。
 LOOP_CONTACT_BINS = 36
+# 穴の縁の点に形を当てはめるときの既定: 縁の位置の係数（0 = 内側へいちばん出た点〔先端。最大内接に相当〕、0.5 = 当てはめた形
+# そのもの〔最小二乗〕、1 = いちばん奥〔最小外接に相当〕）と、当てはめに使う点（当てはめからのずれが標準偏差のこの倍以内。0 なら全点）。
+HOLE_EDGE_FIT = 0.0
+HOLE_EDGE_SIGMA = 3.0
+# 縁の点を取る間隔（穴の内接半径に対する割合）。
+HOLE_EDGE_SPACING = 0.02
 
 
 @dataclass
@@ -1427,12 +1436,177 @@ def _loop_inradius(loop: HoleLoop, a: np.ndarray) -> float:
     return float(dist.min())
 
 
+def _loop_points(loop: HoleLoop, spacing: float) -> np.ndarray:
+    """穴の縁の線の上に spacing 以下の間隔で取った点 (k,3)。"""
+    seg = loop.segments
+    n = np.clip(np.ceil(np.linalg.norm(seg[:, 1] - seg[:, 0], axis=1) / max(spacing, 1e-12)), 1, 256).astype(np.int64)
+    idx = np.repeat(np.arange(len(seg)), n)
+    t = (np.arange(len(idx)) - np.repeat(np.cumsum(n) - n, n)) / n[idx]
+    return seg[idx, 0] + t[:, None] * (seg[idx, 1] - seg[idx, 0])
+
+
+def _rot2(xy: np.ndarray, angle: float) -> np.ndarray:
+    c, s = math.cos(angle), math.sin(angle)
+    return np.stack([c * xy[:, 0] + s * xy[:, 1], -s * xy[:, 0] + c * xy[:, 1]], axis=1)
+
+
+def _shape_residuals(xy: np.ndarray, profile: dict[str, Any] | None, prm: np.ndarray) -> np.ndarray:
+    """縁の点 (k,2) の、形の輪郭までの符号付き距離（穴の内側〔材料の外〕が負）。
+
+    profile が None なら丸穴で prm = (中心 x, y, 半径)。それ以外は形の大きさ・形は固定で prm = (中心 x, y, 回転角)。"""
+    if profile is None:
+        return np.linalg.norm(xy - prm[:2], axis=1) - prm[2]
+    return profile_sdf(profile, _rot2(xy - prm[:2], prm[2]))
+
+
+def _fit_shape(xy: np.ndarray, profile: dict[str, Any] | None, prm: np.ndarray, size: float, keep: np.ndarray | None = None) -> np.ndarray | None:
+    """形を縁の点に当てはめたパラメーター（_shape_residuals の prm）。keep が None なら外れ値に強く（Tukey の重み、尺度は MAD）、
+    与えられればその点だけで最小二乗（Gauss）。size は形の大きさの目安（収束・数値微分の刻み）。"""
+    prm = prm.astype(np.float64).copy()
+    h = np.array([size * 1e-5, size * 1e-5, (size * 1e-5) if profile is None else 1e-5])
+    scale = size
+    for _it in range(40):
+        res = _shape_residuals(xy, profile, prm)
+        if keep is None:
+            med = float(np.median(res))
+            mad = 1.4826 * float(np.median(np.abs(res - med)))
+            scale = max(min(scale, 4.685 * mad), size * HOLE_SCALE_FLOOR)
+            u = res / scale
+            w = np.where(np.abs(u) < 1, (1 - u**2) ** 2, 0.0)
+        else:
+            w = keep.astype(np.float64)
+        if w.sum() < 6:
+            return None
+        J = np.stack([(_shape_residuals(xy, profile, prm + np.eye(3)[i] * h[i]) - _shape_residuals(xy, profile, prm - np.eye(3)[i] * h[i])) / (2 * h[i]) for i in range(3)], axis=1)
+        sw = np.sqrt(w)
+        step, *_ = np.linalg.lstsq(J * sw[:, None], -res * sw, rcond=None)
+        if profile is not None:
+            step[2] = float(np.clip(step[2], -0.1, 0.1))
+        prm = prm + step
+        if not np.all(np.isfinite(prm)) or (profile is None and prm[2] <= 0):
+            return None
+        if float(np.abs(step[:2]).max()) < size * 1e-7 and abs(float(step[2])) < (size * 1e-7 if profile is None else 1e-8):
+            break
+    return prm
+
+
+@dataclass
+class FittedHole:
+    """比較モデルの穴の縁に当てはめた形（ピンの相手にする穴）。比較モデルの座標。
+
+    形の中心 origin、形の x・y の向き x・y（回転を含む）、形 profile（丸穴は当てはめた径の "circle"）、縁の位置の係数で
+    形の輪郭を外へずらす量 offset（負なら内側。輪郭は profile_sdf − offset = 0）、当てはめの残差の情報。"""
+
+    origin: np.ndarray
+    x: np.ndarray
+    y: np.ndarray
+    profile: dict[str, Any]
+    offset: float
+    fit_diameter: float | None
+    residual_min: float
+    residual_max: float
+    rms: float
+    used: int
+    total: int
+    angle: float
+
+    def sdf(self, q: np.ndarray, h: float) -> tuple[float, np.ndarray]:
+        """点 q（3 次元）での、ずらした形の符号付き距離（内側が負）と、その q についての勾配（3 次元、形の面の中）。"""
+        p = q - self.origin
+        d, g = _sdf_grad(self.profile, np.array([[p @ self.x, p @ self.y]]), h)
+        return float(d[0]) - self.offset, g[0, 0] * self.x + g[0, 1] * self.y
+
+    @property
+    def inradius(self) -> float:
+        return profile_inradius(self.profile) + self.offset
+
+
+def fit_hole_edge(
+    loop: HoleLoop, a: np.ndarray, xdir: np.ndarray, profile: dict[str, Any] | None, edge_fit: float = HOLE_EDGE_FIT, sigma: float = HOLE_EDGE_SIGMA
+) -> FittedHole | None:
+    """比較モデルの穴の縁（loop）に、基準穴の形を当てはめる（スキャンのガタガタな縁・CAE の多角形の縁をそのまま使わない）。
+
+    縁の点をピンの軸 a に直交する平面へ写し、丸穴（profile が None）は円（中心・径）、それ以外は ① の形・大きさのまま中心と回転を、
+    外れ値に強く当てはめてから、ずれが標準偏差の sigma 倍以内の点だけで最小二乗（Gauss）にし直す（GOM の「使う点 3σ」と同じ。
+    sigma が 0 なら全点）。そのうえで、使った点の残差の範囲で輪郭をずらす: edge_fit 0 = 内側へいちばん出た点（先端）、
+    0.5 = 当てはめた形、1 = いちばん奥（間は線形）。当てはめられなければ None。
+    """
+    a = a / np.linalg.norm(a)
+    x = xdir - (xdir @ a) * a
+    if float(np.linalg.norm(x)) < 1e-9:
+        x = _plane_basis(a)[0]
+    x = x / np.linalg.norm(x)
+    y = np.cross(a, x)
+    size = loop.radius if profile is None else max(profile_inradius(profile), 1e-9)
+    pts = _loop_points(loop, max(size * HOLE_EDGE_SPACING, 1e-9))
+    o = loop.center
+    xy = np.stack([(pts - o) @ x, (pts - o) @ y], axis=1)
+    if len(xy) < 12:
+        return None
+    prm0 = np.array([0.0, 0.0, loop.radius]) if profile is None else np.zeros(3)
+    prm = _fit_shape(xy, profile, prm0, size)
+    if prm is None:
+        return None
+    keep = np.ones(len(xy), dtype=bool)
+    if sigma > 0:
+        for _pass in range(3):
+            res = _shape_residuals(xy, profile, prm)
+            s = float(np.sqrt(np.mean(res[keep] ** 2)))
+            nxt = np.abs(res) <= sigma * max(s, size * 1e-9)
+            if nxt.sum() < 12:
+                break
+            keep = nxt
+            got = _fit_shape(xy, profile, prm, size, keep)
+            if got is None:
+                break
+            prm = got
+    res = _shape_residuals(xy, profile, prm)[keep]
+    lo, hi = float(res.min()), float(res.max())
+    f = float(np.clip(edge_fit, 0.0, 1.0))
+    offset = lo * (1 - 2 * f) if f < 0.5 else hi * (2 * f - 1)
+    if profile is None:
+        shape = {"shape": "circle", "diameter": 2 * float(prm[2])}
+        angle = 0.0
+    else:
+        shape, angle = profile, float(prm[2])
+    c, s_ = math.cos(angle), math.sin(angle)
+    return FittedHole(
+        origin=o + prm[0] * x + prm[1] * y,
+        x=c * x + s_ * y,
+        y=-s_ * x + c * y,
+        profile=shape,
+        offset=offset,
+        fit_diameter=2 * float(prm[2]) if profile is None else None,
+        residual_min=lo,
+        residual_max=hi,
+        rms=float(np.sqrt(np.mean(res**2))),
+        used=int(keep.sum()),
+        total=int(len(xy)),
+        angle=angle,
+    )
+
+
 class HoleLoopSet:
     """比較モデルの穴の一覧と、基準穴ごとに選んだ対応穴（一度選んだら位置合わせの間は変えない）。"""
 
-    def __init__(self, loops: Sequence[HoleLoop]):
+    def __init__(self, loops: Sequence[HoleLoop], edge_fit: float = HOLE_EDGE_FIT, edge_sigma: float = HOLE_EDGE_SIGMA):
         self.loops = list(loops)
+        self.edge_fit = edge_fit
+        self.edge_sigma = edge_sigma
         self.matched: dict[str, int] = {}
+        # 基準穴ごとに、対応穴の縁に当てはめた形（当てはめられなければ None。縁の線をそのまま使う）。
+        self.fitted: dict[str, FittedHole | None] = {}
+
+    def fit(self, datum: HoleDatum, T: np.ndarray, index: SurfaceIndex) -> tuple[HoleLoop, FittedHole | None] | None:
+        """datum の対応穴と、その縁に当てはめた形（対応穴を選んだときに 1 回だけ当てはめる）。対応穴が無ければ None。"""
+        loop = self.match(datum, T, index)
+        if loop is None:
+            return None
+        if datum.name not in self.fitted:
+            _q, a, x, _y = datum.frame(T)
+            prof = datum.profile if datum.profile is not None and datum.profile.get("shape") != "circle" else None
+            self.fitted[datum.name] = fit_hole_edge(loop, a, x, prof, self.edge_fit, self.edge_sigma)
+        return loop, self.fitted[datum.name]
 
     def match(self, datum: HoleDatum, T: np.ndarray, index: SurfaceIndex) -> HoleLoop | None:
         """datum（今の変換 T で比較モデルの座標に置いたピン）に対応する穴。ピンの近く（hole_search_radius 以内）にあり、
@@ -1527,6 +1701,65 @@ def _loop_report(datum: HoleDatum, loop: HoleLoop, T: np.ndarray) -> dict[str, A
     return out
 
 
+def _fitted_rows(
+    datum: HoleDatum, hole: FittedHole, T: np.ndarray, center: np.ndarray, scale: float, index: SurfaceIndex
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """縁に当てはめた形で測る基準穴の行: ピン（半径 pin/2）の軸が、形の輪郭をピンの半径だけ内側へ縮めた範囲から出る分を押し戻す
+    （残差は max(符号付き距離 + 半径, 0)）。縁の近く（帯の中）では、それ以上出ないよう今の位置で止める。丸穴で隙間が無い（ピンが
+    穴と同じか太い）ときは、穴の中心をピンの軸に合わせる（軸に直交する 2 つの向き）。"""
+    q, a, _x, _y = datum.frame(T)
+    rp = datum.pin / 2
+    clear = hole.inradius - rp
+    if hole.profile["shape"] == "circle" and clear <= index.diag * 1e-6:
+        e = q - hole.origin
+        e = e - (e @ a) * a
+        dirs = np.stack(_plane_basis(a))
+        res = dirs @ e
+    else:
+        d, g = hole.sdf(q, max(hole.inradius, index.diag * 1e-4) * 1e-4)
+        val = d + rp
+        band = max(max(clear, 0.0) * 0.05, index.diag * 1e-6)
+        if val <= -band:
+            return None
+        g = g - (g @ a) * a
+        norm = float(np.linalg.norm(g))
+        if norm < 1e-12:
+            return None
+        dirs = (g / norm)[None]
+        res = np.array([max(val, 0.0)])
+    J = np.hstack([np.cross(np.repeat((q - center)[None], len(dirs), axis=0), dirs) / scale, dirs])
+    return J, -res
+
+
+def _fitted_report(datum: HoleDatum, hole: FittedHole, T: np.ndarray, loops: HoleLoopSet) -> dict[str, Any]:
+    """縁に当てはめた形で測った基準穴の結果。offset はピンの軸から穴の中心までのずれ、clearance は穴の中心での隙間、
+    interference はピンが輪郭（縁の位置の係数でずらしたもの）に食い込んでいる量、edge_range は縁のガタつき（使った点の残差の幅）。"""
+    q, a, _x, _y = datum.frame(T)
+    rp = datum.pin / 2
+    e = q - hole.origin
+    along = float(e @ a)
+    d, _g = hole.sdf(q, max(hole.inradius, 1e-9) * 1e-4)
+    out: dict[str, Any] = {
+        "found": True,
+        "matched_by": "hole_edge",
+        "nominal_center": [rnd(v, 6) for v in hole.origin + along * a],
+        "offset": rnd(float(np.linalg.norm(e - along * a)), 6),
+        "clearance": rnd(max(hole.inradius - rp, 0.0), 6),
+        "interference": rnd(max(d + rp, 0.0), 6),
+        "edge_fit": rnd(float(np.clip(loops.edge_fit, 0.0, 1.0)), 4),
+        "edge_sigma": rnd(float(loops.edge_sigma), 4),
+        "edge_range": rnd(hole.residual_max - hole.residual_min, 6),
+        "edge_rms": rnd(hole.rms, 6),
+        "edge_points": [hole.used, hole.total],
+    }
+    if hole.fit_diameter is not None:
+        out["nominal_diameter"] = rnd(hole.fit_diameter + 2 * hole.offset, 6)
+        out["fit_diameter"] = rnd(hole.fit_diameter, 6)
+    else:
+        out["angle_deg"] = rnd(math.degrees(hole.angle), 4)
+    return out
+
+
 # 段の並び: 段ごとの ((データム, 重み, 当て面の行の種類) の並び, 決める自由度)。
 Stages = list[tuple[list[tuple[PadDatum | HoleDatum, float, str]], int]]
 
@@ -1615,9 +1848,10 @@ def _datum_report(datum: PadDatum | HoleDatum, T: np.ndarray, index: SurfaceInde
     out["search"] = rnd(hole_search_radius(datum, index), 6)
     if datum.profile is not None:
         out["shape"] = datum.profile["shape"]
-    loop = loops.match(datum, T, index) if loops is not None else None
-    if loop is not None:
-        out.update(_loop_report(datum, loop, T))
+    got = loops.fit(datum, T, index) if loops is not None else None
+    if got is not None:
+        loop, fitted = got
+        out.update(_fitted_report(datum, fitted, T, loops) if fitted is not None else _loop_report(datum, loop, T))
         return out
     if datum.profile is not None:
         q, a, x, _y = datum.frame(T)
@@ -1746,6 +1980,8 @@ def align(
     datum_dof: dict[str, int] | None = None,
     datum_mode: str = "priority",
     hole_loops: Sequence[np.ndarray] | None = None,
+    hole_edge_fit: float = HOLE_EDGE_FIT,
+    hole_edge_sigma: float = HOLE_EDGE_SIGMA,
     pad_radius: float = 0.0,
     d_weight: float = DATUM_D_WEIGHT,
     seed: int = 0,
@@ -1764,7 +2000,9 @@ def align(
 
     hole_loops は index の側のモデルの穴の縁（穴検知 src/cad/topology.py の holes の線分。穴ごとに (k,2,3)。index の座標）。
     渡されれば、基準穴はこの中から対応穴を選んで縁の線で測る（アダプティブメッシュの継ぎ目・潰れた三角形・スキャンのノイズが
-    穴の縁につながっても、表面の点から円を当てはめる方法のように穴を見失わない）。
+    穴の縁につながっても、表面の点から円を当てはめる方法のように穴を見失わない）。縁の点には基準穴の形を当てはめ（fit_hole_edge）、
+    hole_edge_fit（0 = 先端、0.5 = 当てはめた形、1 = いちばん奥）・hole_edge_sigma（当てはめに使う点。標準偏差の倍数、0 で全点）で
+    ピンの相手にする輪郭を決める。
     progress は進み具合（0〜1）で呼ぶ。AlignCancelled を投げれば止まる（そのまま呼んだ側へ伝わる）。
     """
 
@@ -1874,7 +2112,7 @@ def align(
                     stages.append(([(given["D"], 1.0, "all")], 6))
                 used["D"] = {"weight": w}
         # 比較モデルの穴の一覧（穴検知の結果）があれば、基準穴はその縁で測る。無ければ表面の点から穴を探す（従来の方法）。
-        loops = HoleLoopSet(hole_loops_from_segments(hole_loops)) if hole_loops is not None else None
+        loops = HoleLoopSet(hole_loops_from_segments(hole_loops), hole_edge_fit, hole_edge_sigma) if hole_loops is not None else None
         T, it, missing = datum_icp(
             index, stages, T0, progress=part(0.1, 1.0), min_share=PRIORITY_MIN_SHARE if datum_mode == "priority" else 0.0, loops=loops
         )
