@@ -67,9 +67,9 @@ def _options(raw: dict[str, Any]):
     return Options(
         linear_deflection_ratio=float(raw.get("linear_deflection_ratio", 0.005)),
         angular_deflection_deg=float(raw.get("angular_deflection_deg", 20.0)),
-        analysis_angular_deflection_deg=float(raw.get("analysis_angular_deflection_deg", 1.0)),
+        analysis_angular_deflection_deg=float(raw.get("analysis_angular_deflection_deg", 0.1)),
         min_mesh_size=float(raw.get("min_mesh_size", 1.0)),
-        max_triangles=int(raw.get("max_triangles", 1_000_000)),
+        max_triangles=int(raw.get("max_triangles", 3_000_000)),
         surface_analysis=bool(raw.get("surface_analysis", True)),
     )
 
@@ -86,7 +86,7 @@ def _attach_diff(data: dict[str, Any], shape: Any, raw: dict[str, Any]) -> None:
         from src.cad.compare import CompareError, compare, load_previous
 
         old, label = load_previous(prev)
-        diff = compare(old, shape, data, _options(raw), int(raw.get("max_triangles", 1_000_000)))
+        diff = compare(old, shape, data, _options(raw), int(raw.get("max_triangles", 3_000_000)))
         diff["previous"] = label
     except ImportError as e:
         diff = {"error": f"cadquery is not installed ({e})"}
@@ -271,7 +271,7 @@ def main(argv: list[str] | None = None) -> None:
         try:
             data = stl_to_viewer_data(
                 path,
-                max_triangles=int(raw.get("max_triangles", 1_000_000)),
+                max_triangles=int(raw.get("max_triangles", 3_000_000)),
                 region_angle_deg=float(raw.get("stl_region_angle_deg", 1.0)),
                 analysis=bool(raw.get("surface_analysis", True)),
             )

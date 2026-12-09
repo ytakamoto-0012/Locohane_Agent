@@ -174,7 +174,7 @@ def base_surface_params(raw: dict[str, Any]) -> dict[str, Any]:
         # 偏差の誤差は弦の許容差（deflection_ratio）で決まるので、角度は表示用（angular_deflection_deg）によらず粗めにする
         # （表示用の細かい角度と細かい弦が重なると、小さいフィレット・穴の三角形が爆発的に増える）。
         "angular_deg": REFERENCE_ANGULAR_DEG,
-        "max_triangles": int(raw.get("max_triangles", 1_000_000)),
+        "max_triangles": int(raw.get("max_triangles", 3_000_000)),
     }
 
 

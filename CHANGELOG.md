@@ -12,6 +12,10 @@
 
 ## [Unreleased]
 
+### 変更
+
+- `[cad_viewer]` の既定値を変更しました。`datum_pad_radius` 0 → 5、`analysis_angular_deflection_deg` 1 → 0.1、`max_triangles` 1000000 → 3000000。
+
 ## [0.13.0] - 2026-12-09
 
 ### 追加

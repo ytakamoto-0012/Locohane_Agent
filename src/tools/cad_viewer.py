@@ -129,9 +129,9 @@ def _options(compare_with: str = "") -> dict[str, Any]:
     out: dict[str, Any] = {
         "linear_deflection_ratio": _setting("cad_viewer_linear_deflection_ratio", 0.005),
         "angular_deflection_deg": _setting("cad_viewer_angular_deflection_deg", 20.0),
-        "analysis_angular_deflection_deg": _setting("cad_viewer_analysis_angular_deflection_deg", 1.0),
+        "analysis_angular_deflection_deg": _setting("cad_viewer_analysis_angular_deflection_deg", 0.1),
         "min_mesh_size": _setting("cad_viewer_min_mesh_size", 1.0),
-        "max_triangles": _setting("cad_viewer_max_triangles", 1_000_000),
+        "max_triangles": _setting("cad_viewer_max_triangles", 3_000_000),
         "stl_region_angle_deg": _setting("cad_viewer_stl_region_angle_deg", 1.0),
         # 開いた形の穴とローカル AXIS（src/cad/topology.py）。キャッシュのキーにも入る。
         "hole_tolerance": _setting("cad_viewer_hole_topology_tolerance", 0.1),
@@ -2588,7 +2588,7 @@ async def _ask_selection(
                 "can_align": can_align,
                 "deviation_tolerance": _initial_tolerance(data),
                 # 点のデータムの当て面の半径の既定値（モデルの単位。0 ならビューアが基準モデルの大きさから決める）。
-                "datum_pad_radius": float(_setting("cad_viewer_datum_pad_radius", 0.0)),
+                "datum_pad_radius": float(_setting("cad_viewer_datum_pad_radius", 5.0)),
                 # 右のパネルの AI（app.py の cad_viewer_ai）を出すか、1 回の指示で「操作 → 結果を見る」を繰り返す上限。
                 "ai_enabled": ai_enabled,
                 "ai_max_rounds": int(_setting("cad_viewer_ai_max_rounds", 10)),

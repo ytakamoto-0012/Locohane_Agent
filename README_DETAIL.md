@@ -2767,11 +2767,11 @@ Claude Code から `/tune-prompt system_prompt` のように実行する。
 | `[user_response_timeouts]` | `show_cad_viewer_seconds` | 以前の 3D ビューアの待ち時間。`[cad_viewer] timeout_seconds` が無いときだけ使う（config.ini からは外した）。環境変数 `SHOW_CAD_VIEWER_TIMEOUT_SECONDS` は、`CAD_VIEWER_TIMEOUT_SECONDS` が無ければ config.ini の `timeout_seconds` より優先する | `SHOW_CAD_VIEWER_TIMEOUT_SECONDS` |
 | `[cad_viewer]` | `enabled` | 3D ビューア（`show_cad_viewer`）を使えるようにするか。`false` ならツールはエラーを返す | `CAD_VIEWER_ENABLED` |
 | `[cad_viewer]` | `timeout_seconds` | 3D ビューア専用のタイムアウト。ビューアの「確定」「閉じる」を待つ秒数（既定 43200 = 12 時間）。過ぎるとビューアを閉じる。ブラウザを閉じたまま待ち続けないよう、0 以下（無期限）は勧めない | `CAD_VIEWER_TIMEOUT_SECONDS` |
-| `[cad_viewer]` | `max_triangles` | ビューアへ送る三角形の上限（既定 1000000）。B-rep は超えたら粗く作り直し、それでも超えれば（STL は超えた時点で）エラー。0 以下で無制限。曲面の多い STL は三角形 100 万個でデータ約 500MB・変換に約 40 秒・メモリ 3〜4GB を使う。増やす場合は `[scripts] timeout` も合わせて延ばし、メモリの余裕を確かめる | `CAD_VIEWER_MAX_TRIANGLES` |
+| `[cad_viewer]` | `max_triangles` | ビューアへ送る三角形の上限（既定 3000000）。B-rep は超えたら粗く作り直し、それでも超えれば（STL は超えた時点で）エラー。0 以下で無制限。曲面の多い STL は三角形 100 万個でデータ約 500MB・変換に約 40 秒・メモリ 3〜4GB を使う。増やす場合は `[scripts] timeout` も合わせて延ばし、メモリの余裕を確かめる | `CAD_VIEWER_MAX_TRIANGLES` |
 | `[cad_viewer]` | `linear_deflection_ratio` | 曲面を三角形に分けるときの許容差（形の対角線の長さに対する割合、既定 0.005） | `CAD_VIEWER_LINEAR_DEFLECTION_RATIO` |
 | `[cad_viewer]` | `angular_deflection_deg` | 曲面を三角形に分けるときの角度の許容差（度、既定 20）。面の大きさによらず効くので `min_mesh_size` と組で使う | `CAD_VIEWER_ANGULAR_DEFLECTION_DEG` |
 | `[cad_viewer]` | `min_mesh_size` | CAD を三角形に分けるときの三角形の辺の最小の長さ（モデルの単位、既定 1）。細かい角度で小さい穴・フィレットの三角形が爆発的に増えるのを防ぐ。モデルの対角の 1% を上限にする（小さい部品の穴がつぶれないように）。0 以下で使わない | `CAD_VIEWER_MIN_MESH_SIZE` |
-| `[cad_viewer]` | `analysis_angular_deflection_deg` | `surface_analysis = true` のとき、CAD の曲面を三角形に分ける角度の許容差（度、既定 1）。表示用の `angular_deflection_deg` を粗くしたまま、ゼブラの縞が三角形の辺で折れないよう細かく分ける。`angular_deflection_deg` 以上なら効かない。`max_triangles` を超えるときは `angular_deflection_deg` に戻す | `CAD_VIEWER_ANALYSIS_ANGULAR_DEFLECTION_DEG` |
+| `[cad_viewer]` | `analysis_angular_deflection_deg` | `surface_analysis = true` のとき、CAD の曲面を三角形に分ける角度の許容差（度、既定 0.1）。表示用の `angular_deflection_deg` を粗くしたまま、ゼブラの縞が三角形の辺で折れないよう細かく分ける。`angular_deflection_deg` 以上なら効かない。`max_triangles` を超えるときは `angular_deflection_deg` に戻す | `CAD_VIEWER_ANALYSIS_ANGULAR_DEFLECTION_DEG` |
 | `[cad_viewer]` | `stl_region_angle_deg` | STL の三角形を 1 つの面（平面領域）にまとめる法線の角度差の上限（度、既定 1） | `CAD_VIEWER_STL_REGION_ANGLE_DEG` |
 | `[cad_viewer]` | `screenshot_enabled` | 指示付きで確定したときにビューアの画面を撮って LLM へ見せるか（既定 `true`。画像を読めないモデル・数値だけで足りるときは `false`） | `CAD_VIEWER_SCREENSHOT_ENABLED` |
 | `[cad_viewer]` | `screenshot_long_side_pixels` | 指示付きで確定したときに撮って LLM へ見せるビューアの画面の長辺（ピクセル、既定 512。0 以下で撮らない） | `CAD_VIEWER_SCREENSHOT_LONG_SIDE_PIXELS` |
@@ -2784,7 +2784,7 @@ Claude Code から `/tune-prompt system_prompt` のように実行する。
 | `[cad_viewer]` | `hole_normal_angle_deg` | 穴にマウスを乗せたとき、同じ向きとしてまとめる法線の角度差（度、既定 3。表裏は問わない。ビューアで変えられる） | `CAD_VIEWER_HOLE_NORMAL_ANGLE_DEG` |
 | `[cad_viewer]` | `hole_size_tolerance` | 穴をまとめるときの穴サイズ誤差（モデルの単位、既定 0.3。0 以下なら初めは外す。ビューアの「サイズ ±」で変えられる） | `CAD_VIEWER_HOLE_SIZE_TOLERANCE` |
 | `[cad_viewer]` | `connected_face_angle_deg` | 「連続面」で隣の面へ広げる境目の折れ角の上限（度、既定 0、上限 180。0 以下なら初めは外す。ビューアの「折れ角 ≤」で変えられる） | `CAD_VIEWER_CONNECTED_FACE_ANGLE_DEG` |
-| `[cad_viewer]` | `datum_pad_radius` | データムで合わせるとき ① の上の点のデータムを比較モデルの表面に当てる範囲（クリックした点の周りの半径、モデルの単位、既定 0 = 形の対角線の 1/50。ビューアの「当て面 R」で変えられる） | `CAD_VIEWER_DATUM_PAD_RADIUS` |
+| `[cad_viewer]` | `datum_pad_radius` | データムで合わせるとき ① の上の点のデータムを比較モデルの表面に当てる範囲（クリックした点の周りの半径、モデルの単位、既定 5。0 = 形の対角線の 1/50。ビューアの「当て面 R」で変えられる） | `CAD_VIEWER_DATUM_PAD_RADIUS` |
 | `[cad_viewer]` | `datum_d_weight` | データム D を「優先」で使うときの D の重み（A・B・C を 1 として、既定 0.3。「平均」では使わない） | `CAD_VIEWER_DATUM_D_WEIGHT` |
 | `[cad_viewer]` | `align_prewarm` | 比較モデル（②③④）のあるビューアを開いた直後に、位置合わせに使う ① の表面の索引と比較モデルの三角形を裏で作っておくか（既定 true。false なら初めて位置合わせしたときに作る） | `CAD_VIEWER_ALIGN_PREWARM` |
 | `[cad_viewer]` | `package_compression` | ブラウザへ送る 3D データを deflate で縮めるか（既定 true。全体で 1/3 ほどになり、LAN 越しの転送が短くなる。同じ PC でしか開かないなら false でもよい） | `CAD_VIEWER_PACKAGE_COMPRESSION` |

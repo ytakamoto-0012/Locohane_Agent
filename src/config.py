@@ -1721,10 +1721,10 @@ class Config:
     # --- 3D ビューア（[cad_viewer]、show_cad_viewer ツール） ---
     # 既定値付き（テスト等で Config を直接組み立てる箇所に影響させないため）。
     cad_viewer_enabled: bool = True
-    cad_viewer_max_triangles: int = 1_000_000
+    cad_viewer_max_triangles: int = 3_000_000
     cad_viewer_linear_deflection_ratio: float = 0.005
     cad_viewer_angular_deflection_deg: float = 20.0
-    cad_viewer_analysis_angular_deflection_deg: float = 1.0
+    cad_viewer_analysis_angular_deflection_deg: float = 0.1
     cad_viewer_min_mesh_size: float = 1.0
     cad_viewer_stl_region_angle_deg: float = 1.0
     cad_viewer_screenshot_enabled: bool = True
@@ -1745,7 +1745,7 @@ class Config:
     cad_viewer_surface_analysis: bool = True
     cad_viewer_reference_deflection_ratio: float = 0.0002
     cad_viewer_deviation_tolerance: float = 0.1
-    cad_viewer_datum_pad_radius: float = 0.0
+    cad_viewer_datum_pad_radius: float = 5.0
     cad_viewer_datum_d_weight: float = 0.3
     cad_viewer_align_prewarm: bool = True
     cad_viewer_package_compression: bool = True
@@ -4940,7 +4940,7 @@ def load_config(
             "[admin].assistant_reasoning_effort",
         ),
         cad_viewer_enabled=_as_bool(os.getenv("CAD_VIEWER_ENABLED", cad_viewer.get("enabled", True))),
-        cad_viewer_max_triangles=int(os.getenv("CAD_VIEWER_MAX_TRIANGLES", cad_viewer.get("max_triangles", 1_000_000))),
+        cad_viewer_max_triangles=int(os.getenv("CAD_VIEWER_MAX_TRIANGLES", cad_viewer.get("max_triangles", 3_000_000))),
         cad_viewer_linear_deflection_ratio=_positive_float(
             os.getenv("CAD_VIEWER_LINEAR_DEFLECTION_RATIO", cad_viewer.get("linear_deflection_ratio", 0.005)),
             "[cad_viewer].linear_deflection_ratio",
@@ -4950,7 +4950,7 @@ def load_config(
             "[cad_viewer].angular_deflection_deg",
         ),
         cad_viewer_analysis_angular_deflection_deg=_positive_float(
-            os.getenv("CAD_VIEWER_ANALYSIS_ANGULAR_DEFLECTION_DEG", cad_viewer.get("analysis_angular_deflection_deg", 1)),
+            os.getenv("CAD_VIEWER_ANALYSIS_ANGULAR_DEFLECTION_DEG", cad_viewer.get("analysis_angular_deflection_deg", 0.1)),
             "[cad_viewer].analysis_angular_deflection_deg",
         ),
         cad_viewer_min_mesh_size=float(os.getenv("CAD_VIEWER_MIN_MESH_SIZE", cad_viewer.get("min_mesh_size", 1))),
@@ -5014,7 +5014,7 @@ def load_config(
             os.getenv("CAD_VIEWER_DEVIATION_TOLERANCE", cad_viewer.get("deviation_tolerance", 0.1)),
             "[cad_viewer].deviation_tolerance",
         ),
-        cad_viewer_datum_pad_radius=max(0.0, float(os.getenv("CAD_VIEWER_DATUM_PAD_RADIUS", cad_viewer.get("datum_pad_radius", 0)))),
+        cad_viewer_datum_pad_radius=max(0.0, float(os.getenv("CAD_VIEWER_DATUM_PAD_RADIUS", cad_viewer.get("datum_pad_radius", 5)))),
         cad_viewer_datum_d_weight=max(0.0, float(os.getenv("CAD_VIEWER_DATUM_D_WEIGHT", cad_viewer.get("datum_d_weight", 0.3)))),
         cad_viewer_align_prewarm=_as_bool(os.getenv("CAD_VIEWER_ALIGN_PREWARM", cad_viewer.get("align_prewarm", True))),
         cad_viewer_package_compression=_as_bool(

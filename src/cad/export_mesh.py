@@ -76,14 +76,14 @@ class Options:
     # 三角形の辺の最小の長さ（モデルの単位）。角度の許容差は面の大きさによらず効くので、細かくすると小さいフィレット・穴まで
     # 1 周 360°÷角度 に分けて三角形が爆発的に増える。これより短い辺は作らない。0 以下なら OCCT 任せ（linear の 1/10 程度）。
     min_mesh_size: float = 1.0
-    max_triangles: int = 1_000_000
+    max_triangles: int = 3_000_000
     # CadQuery のセレクタの候補を求めるか（比べる前の形のように、選ばせない形では求めない）。
     selector_hints: bool = True
     # ゼブラ・曲率の表示に使う頂点ごとの法線と主曲率を求めるか（src/cad/analysis.py。比べる前の形・基準モデルでは求めない）。
     surface_analysis: bool = True
     # surface_analysis のときの角度の許容差（度）。ゼブラの縞は三角形の中で法線を線形に補間して描くので、
     # 表示用の角度が粗いと曲面の縞が三角形の辺で折れてガタガタになる。angular_deflection_deg 以上か 0 以下なら効かない。
-    analysis_angular_deflection_deg: float = 1.0
+    analysis_angular_deflection_deg: float = 0.1
 
 
 class CadLoadError(ValueError):

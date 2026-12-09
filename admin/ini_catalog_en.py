@@ -1505,9 +1505,9 @@ DESCRIPTIONS: dict[str, str] = {
         'The old [user_response_timeouts] show_cad_viewer_seconds is used only when this setting is missing.'
     ),
     'cad_viewer.max_triangles': (
-        'Upper limit of triangles sent to the viewer (default 1,000,000). A B-rep shape over it is tessellated again more coarsely, and it is an error if it is still over (an STL file is an error as soon as it is over). 0 or less means no limit.\n'
+        'Upper limit of triangles sent to the viewer (default 3,000,000). A B-rep shape over it is tessellated again more coarsely, and it is an error if it is still over (an STL file is an error as soon as it is over). 0 or less means no limit.\n'
         'The viewer data is about 0.3 MB per 10,000 triangles for B-rep, 0.65 MB for an STL with many flat faces, and 5-7 MB for an STL with many curved surfaces '
-        '(such as scan data; almost every triangle becomes its own face). With the default 1,000,000, a curved STL makes about 500 MB of data, and its conversion takes about 40 seconds and 3-4 GB of memory.\n'
+        '(such as scan data; almost every triangle becomes its own face). With the default 3,000,000, a curved STL makes about 500 MB of data, and its conversion takes about 40 seconds and 3-4 GB of memory.\n'
         'If you raise it, also raise [scripts] timeout (default 300 seconds) so that the conversion (a subprocess) is not cut off, and make sure there is enough memory (3-4 GB per 1,000,000 triangles of a curved STL).'
     ),
     'cad_viewer.linear_deflection_ratio': (
@@ -1609,7 +1609,7 @@ DESCRIPTIONS: dict[str, str] = {
     ),
     'cad_viewer.datum_pad_radius': (
         'In "Align by datums", the area that a point datum (A, B, C, D) picked on ① puts onto the surface of the compared model: the radius around the picked point (model units).\n'
-        'It is the size of a checking-fixture pad, and only the surface connected to the picked point is used. 0 or less means 1/50 of the diagonal of the shape.\n'
+        'It is the size of a checking-fixture pad, and only the surface connected to the picked point is used. Default 5. 0 or less means 1/50 of the diagonal of the shape.\n'
         'It can be changed in the viewer ("Pad R"; this is the value when it opens).'
     ),
     'cad_viewer.datum_d_weight': (
