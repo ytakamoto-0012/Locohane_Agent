@@ -12,6 +12,8 @@
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-10
+
 ### 追加
 
 - CAD ビューアに断面表示を追加しました（ツールバーの「断面」）。X・Y・Z に垂直な仮想の平面でモデルを切って片側だけを表示し、平面の板をマウスで
@@ -2243,7 +2245,8 @@ v0.1.1 の `config.ini`・データをそのまま使う場合は、以下を確
 
 - 最初の公開版です。
 
-[Unreleased]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.11.1...v0.12.0
 [0.11.1]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.11.0...v0.11.1
