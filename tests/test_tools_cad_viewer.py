@@ -2225,6 +2225,14 @@ async def test_viewer_ai_recompaction_keeps_the_current_request(env, tmp_path, m
 
     monkeypatch.setattr(llm, "build_model", fake_build_model)
     monkeypatch.setattr(tools._state, "_LLM_CONFIG", SimpleNamespace(bin_path=[]))
+    from src import context_compaction
+
+    counted: list[tuple[str, int]] = []
+
+    async def _listener(kind, role, usage):
+        counted.append((kind, usage.get("total_tokens")))
+
+    monkeypatch.setattr(context_compaction, "_usage_listener", _listener)
     log = [{"role": "user", "text": "穴をすべて赤くして"}]
     for i in range(4):
         log += [{"role": "ai", "text": f"手 {i}"}, {"role": "result", "text": f"1: colored {i}"}]
@@ -2247,6 +2255,8 @@ async def test_viewer_ai_recompaction_keeps_the_current_request(env, tmp_path, m
     assert not any(e["role"] == "user" for e in log[r2["log_base"] :])
     summary = step_inputs[2][1].content
     assert "いくつか操作した" in summary and "穴をすべて赤くして" in summary
+    # ビューアの AI の呼び出し（3 回）は会話累計へ足す（グラフの外なので on_chat_model_end では数えられない）。
+    assert [c for c in counted if c[0] == "cad_viewer_ai"] == [("cad_viewer_ai", 5000)] * 3
 
 
 @pytest.mark.asyncio

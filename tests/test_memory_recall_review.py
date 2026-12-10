@@ -144,7 +144,7 @@ def test_abuild_recall_messages_delegates_to_explore(tmp_path, monkeypatch):
     seen = {}
 
     class _FakeTool:
-        async def ainvoke(self, call):
+        async def ainvoke(self, call, config=None):
             seen.update(call)
             return ToolMessage(content="- monthly-report (mine): 売上は税抜で集計する", tool_call_id=call["id"])
 
@@ -168,7 +168,7 @@ def test_abuild_recall_messages_explore_skips_without_candidates(tmp_path, monke
     _seed(tmp_path)
 
     class _FailTool:
-        async def ainvoke(self, call):
+        async def ainvoke(self, call, config=None):
             raise AssertionError("must not delegate without candidates")
 
     monkeypatch.setattr(dispatch_module, "dispatch_agent", _FailTool())
@@ -182,7 +182,7 @@ def test_abuild_recall_messages_explore_error_inserts_nothing(tmp_path, monkeypa
     _seed(tmp_path)
 
     class _ErrorTool:
-        async def ainvoke(self, call):
+        async def ainvoke(self, call, config=None):
             return ToolMessage(content="Error: the sub-agent run failed: x", tool_call_id=call["id"])
 
     monkeypatch.setattr(dispatch_module, "dispatch_agent", _ErrorTool())

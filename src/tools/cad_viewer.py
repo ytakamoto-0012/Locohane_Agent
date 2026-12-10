@@ -1716,6 +1716,8 @@ async def viewer_ai_step(payload: dict[str, Any]) -> dict[str, Any]:
     from ..cad import viewer_ai
     from ..llm import ThinkingLoopDetected, aclose_model_client, build_model
     from ..llm.loop_guard import LLM_CONNECTION_ERRORS
+    # action_callback から単発で呼ぶ（グラフの外）ので、app.py の on_chat_model_end では数えられない。ここで会話累計へ足す。
+    from ..context_compaction import record_llm_usage
 
     if not _setting("cad_viewer_ai_enabled", True):
         return {"ok": False, "error": "The viewer AI is disabled in config.ini ([cad_viewer] ai_enabled=false)."}
@@ -1780,6 +1782,7 @@ async def viewer_ai_step(payload: dict[str, Any]) -> dict[str, Any]:
         bound = model.bind_tools([viewer_ai.tool_schema(), *viewer_tools], tool_choice="required")
         try:
             response = await bound.ainvoke(messages_for(images, image_note))
+            await record_llm_usage("cad_viewer_ai", role, getattr(response, "usage_metadata", None))
         except ThinkingLoopDetected:
             raise
         except Exception as e:
@@ -1792,6 +1795,7 @@ async def viewer_ai_step(payload: dict[str, Any]) -> dict[str, Any]:
             logger.warning("show_cad_viewer: the viewer AI call with images failed; retrying without images", exc_info=True)
             target.ai_images_rejected = True
             response = await bound.ainvoke(messages_for([], _AI_IMAGES_REJECTED_NOTE))
+            await record_llm_usage("cad_viewer_ai", role, getattr(response, "usage_metadata", None))
         # ツールを呼んだら、ここで実行して結果を返す（ブラウザがやり取りに足し、次の周回で AI が見る）。
         by_name = {tl.name: tl for tl in viewer_tools}
         for call in [c for c in (getattr(response, "tool_calls", None) or []) if isinstance(c, dict)]:

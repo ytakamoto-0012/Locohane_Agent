@@ -196,16 +196,24 @@ async def abuild_recall_messages(config, query: str, viewer: str | None) -> tupl
         return [], 0
     task = explore_task(query, hits, viewer, memory.policy_for(memory_root))
     call_id = f"{RECALL_ID_PREFIX}{uuid.uuid4().hex[:12]}"
+    # グラフの外で委譲するので、app.py の on_chat_model_end ではトークンを数えられない。配下の LLM 呼び出しを
+    # ここで足し上げ、終わったら（失敗しても）会話累計へ足す。
+    from .context_compaction import UsageCollector, record_llm_usage  # noqa: PLC0415
+
+    collector = UsageCollector()
     try:
         # src.tools は本モジュールを（間接的に）import するため、循環を避けて関数内で import する。
         from .tools.dispatch_agent import dispatch_agent  # noqa: PLC0415
 
         tool_message = await dispatch_agent.ainvoke(
-            {"name": "dispatch_agent", "args": {"task": task, "agent_type": "explore"}, "id": call_id, "type": "tool_call"}
+            {"name": "dispatch_agent", "args": {"task": task, "agent_type": "explore"}, "id": call_id, "type": "tool_call"},
+            config={"callbacks": [collector.handler]},
         )
     except Exception:  # noqa: BLE001 - 委譲できなくても依頼の処理は続ける
         logger.warning("Automatic memory search via explore failed", exc_info=True)
         return [], 0
+    finally:
+        await record_llm_usage("memory_recall", "sub", collector.usage)
     answer = str(getattr(tool_message, "content", tool_message)).strip()
     if not answer or answer.startswith("Error:"):
         logger.warning("Automatic memory search via explore returned no usable answer: %r", answer[:300])

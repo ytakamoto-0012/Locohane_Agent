@@ -154,6 +154,7 @@ MESSAGES: dict[str, dict[str, str]] = {
     "usage.main": {"ja": "リクエスト1回あたり（main）", "en": "Per request (main)"},
     "usage.total": {"ja": "会話累計", "en": "Conversation total"},
     "usage.compaction": {"ja": "圧縮処理（直近1回）", "en": "Compaction (last run)"},
+    "usage.memory_recall": {"ja": "会話の始めのメモリー検索", "en": "Memory search at the start"},
     # --- Step の表示名 ---
     "step.batch_suffix": {"ja": "（一括）", "en": " (batch)"},
     "step.group": {"ja": "グループ", "en": "group"},

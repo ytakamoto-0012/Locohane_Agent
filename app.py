@@ -3579,13 +3579,16 @@ async def _record_monthly_usage(usage: dict) -> None:
 
 
 async def _on_compaction_usage(kind: str, role: str, usage: dict) -> None:
-    """圧縮処理自身のLLM呼び出し（要約・write_thread_note 強制実行）のトークンを会話累計へ加算する。
+    """グラフ外の LLM 呼び出し（圧縮の要約・write_thread_note 強制実行・会話の始めの自動メモリー検索・
+    3D ビューアの AI）のトークンを会話累計へ加算する。
 
     これらはグラフ外の ainvoke のため on_chat_model_end では捕捉されず、従来は
     会話累計（トークン使用量カード・スレッドの token_usage_cumulative）に一切
-    含まれていなかった（src/context_compaction.py _record_compaction_usage 参照）。
+    含まれていなかった（src/context_compaction.py record_llm_usage 参照）。
     token_usage_cumulative_main（圧縮の発火判定用）には加算しない。圧縮の直後に
     0 へ戻す値であり、圧縮コストを含めると判定の意味が変わるため。
+    3D ビューアの AI（kind=cad_viewer_ai）は 1 つの指示で何十回も呼ぶので、使用量カードは送らない
+    （カードはメッセージとして会話に残るため。累計は保存し、次のカードに出る）。
     """
     try:
         cumulative = cl.user_session.get("token_usage_cumulative") or _new_usage_totals()
@@ -3596,8 +3599,13 @@ async def _on_compaction_usage(kind: str, role: str, usage: dict) -> None:
     cl.user_session.set("token_usage_cumulative", cumulative)
     await _persist_token_usage()
     await _record_monthly_usage(usage)
+    if kind == "cad_viewer_ai":
+        return
     call_totals = _new_usage_totals()
     _accumulate_usage(call_totals, usage)
+    if kind == "memory_recall":
+        await _send_token_usage({"memory_recall": {"label": i18n.t("usage.memory_recall"), **call_totals}})
+        return
     await _send_token_usage({"compaction": {"label": i18n.t("usage.compaction"), **call_totals}})
 
 

@@ -78,11 +78,93 @@ def _log_compaction_usage(kind: str, role: str, response) -> dict | None:
     return usage
 
 
+class UsageCollector:
+    """LangChain のコールバックで、配下の LLM 呼び出しのトークン使用量を足し上げる（グラフの外で動かす処理用）。
+
+    app.py の集計は、グラフの astream_events の on_chat_model_end で行う。グラフの外で dispatch_agent 等を
+    動かすとき（会話の始めの自動メモリー検索。src/memory_recall.py）は、これを config の callbacks に入れて
+    呼び、終わったら record_llm_usage で会話累計へ足す。これが見ている呼び出しの中で圧縮の要約が走っても、
+    _record_compaction_usage は二重に数えない（_counted_by_outer_handler）。
+    """
+
+    counts_llm_usage = True
+
+    def __init__(self) -> None:
+        from langchain_core.callbacks import AsyncCallbackHandler
+
+        collector = self
+
+        class _Handler(AsyncCallbackHandler):
+            counts_llm_usage = True
+
+            async def on_llm_end(self, response, **kwargs) -> None:  # noqa: ANN001 - LLMResult
+                for generation_list in getattr(response, "generations", None) or []:
+                    for generation in generation_list:
+                        usage = getattr(getattr(generation, "message", None), "usage_metadata", None)
+                        if isinstance(usage, dict):
+                            collector.add(usage)
+
+        self.usage = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
+        self.handler = _Handler()
+
+    def add(self, usage: dict) -> None:
+        for key in self.usage:
+            self.usage[key] += int(usage.get(key, 0) or 0)
+
+
+def _counted_by_outer_handler() -> bool:
+    """今の LLM 呼び出しが、外側のコールバック（グラフの astream_events か UsageCollector）で数えられるか。
+
+    サブエージェント（dispatch_agent）の中の圧縮の要約は、グラフの中で動くので app.py の on_chat_model_end でも
+    捕まる。リスナーでも足すと二重になる。
+    """
+    try:
+        from langchain_core.runnables.config import var_child_runnable_config
+    except ImportError:  # pragma: no cover - langchain_core の内部の移動に備える
+        return False
+    callbacks = (var_child_runnable_config.get() or {}).get("callbacks")
+    handlers = getattr(callbacks, "handlers", callbacks)
+    if not isinstance(handlers, (list, tuple)):
+        return False
+    return any(
+        getattr(h, "counts_llm_usage", False) or type(h).__name__ == "_AstreamEventsCallbackHandler" for h in handlers
+    )
+
+
+async def record_llm_usage(kind: str, role: str, usage: dict | None) -> None:
+    """グラフの外の LLM 呼び出しのトークン使用量（usage_metadata の形）をログへ残し、会話累計へ足す。
+
+    kind は出どころ（summary・thread_note・memory_recall・cad_viewer_ai 等。app.py のリスナーが使用量カードの
+    行の名前に使う）。集計の失敗で呼び出し元を失敗させないよう、リスナーの例外は握りつぶす。
+    """
+    if not isinstance(usage, dict) or not any(usage.get(k) for k in ("input_tokens", "output_tokens", "total_tokens")):
+        return
+    logger.info(
+        "compaction token usage kind=%s role=%s call(in=%d,out=%d,total=%d)",
+        kind,
+        role,
+        usage.get("input_tokens", 0) or 0,
+        usage.get("output_tokens", 0) or 0,
+        usage.get("total_tokens", 0) or 0,
+    )
+    if _usage_listener is None:
+        return
+    try:
+        await _usage_listener(kind, role, usage)
+    except Exception:  # noqa: BLE001 - 付帯の集計で本体を止めない
+        logger.warning("Failed to tally token usage (%s)", kind, exc_info=True)
+
+
 async def _record_compaction_usage(kind: str, role: str, response) -> None:
     """ログへ残した上で、登録済みのリスナー（app.py）でセッションの会話累計へ加算する。
 
     集計の失敗で要約・圧縮そのものを失敗させないよう、リスナーの例外は握りつぶす。
+    外側のコールバックがこの呼び出しを数える（グラフの中のサブエージェントの圧縮等）なら、二重にならないよう足さない。
     """
+    if _counted_by_outer_handler():
+        usage = getattr(response, "usage_metadata", None)
+        logger.debug("compaction usage kind=%s role=%s is counted by the caller: %s", kind, role, usage)
+        return
     usage = _log_compaction_usage(kind, role, response)
     if usage is None or _usage_listener is None:
         return
