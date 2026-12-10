@@ -1649,9 +1649,9 @@ DESCRIPTIONS: dict[str, str] = {
     'cad_viewer.ai_model_role': (
         'The connection that AI uses. main = the [llm] url, sub = the [llm] sub_url (the same as url if not set).'
     ),
-    'cad_viewer.ai_max_rounds': (
-        'The most rounds the AI is called for one request (1 or more; default 10000 = practically no limit). In one round the AI is called once and either operates the viewer or uses tools (file search, Read, skills ...); it sees the results in the next round (like one round of the ReAct loop of a sub-agent). To stop it, press Stop in the viewer.\n'
-        'When the conversation grows long, its older part is summarized like a sub-agent ([context_compaction.subagent]).'
+    'cad_viewer.max_iterations': (
+        'The most rounds the viewer AI runs for one request (1 or more). In one round the AI is called once and either operates the viewer or uses tools (file search, Read, skills ...), and sees the results in the next round, like one round of the ReAct loop of a sub-agent. Long conversations are summarized with [context_compaction.subagent].\n'
+        'It is counted like [subagent] max_iterations but kept separate, because that value also sets the batch size in the prompt. When the limit is reached it stops; another request continues from there. To stop it, press Stop in the viewer.'
     ),
     'cad_viewer.ai_screenshot_long_side_pixels': (
         'The long side (pixels) of the screens that AI takes with screenshot, shown to it as images in its next turn. It can check how the view looks, fix it and take it again.\n'

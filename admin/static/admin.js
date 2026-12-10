@@ -1204,6 +1204,7 @@ const CONFIG_PRESETS = [
     name: _t("スキル関係"),
     keys: [
       "paths.project_locohane_dir",
+      "cad_viewer.ai_skills_dir",
       "subagent.agent_type_run_script_allowlist",
       "main_agent_tool_guard.allow_entries",
       "plan.plan_approval_exempt_scripts",

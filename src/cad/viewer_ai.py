@@ -879,7 +879,7 @@ def parse_step(tool_calls: list[dict[str, Any]] | None, content: Any) -> dict[st
         actions = actions[:MAX_ACTIONS_PER_STEP]
     if whole_dropped:
         # 頼んだ操作が当てられずに終わると、AI は済んだつもりのまま利用者へ報告する。捨てた理由（dropped）を見て
-        # 直せるよう、もう 1 手続けさせる（繰り返しても ai_max_rounds で止まる）。
+        # 直せるよう、もう 1 手続けさせる（繰り返しても周回の上限 [cad_viewer] max_iterations で止まる）。
         done = False
     elif not actions:
         # 操作が 1 つも無いのに続けるのは、同じ手を繰り返すもとなので終える（質問か報告のはず）。

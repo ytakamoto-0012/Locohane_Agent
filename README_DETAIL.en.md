@@ -2007,7 +2007,7 @@ and does not stop at the top or bottom; in exchange, the up direction is not kep
   - **Loop**: the browser runs it. It sends the request, a summary of the model and the conversation so far → the LLM calls the function
     `viewer_step` once and returns operations (`actions`), a message for the user (`reply`) and whether it is finished (`done`) → the browser runs the
     operations and adds one result line per operation (counts, measured values, errors) to the conversation → if not `done`, it sends again. The
-    limit is `[cad_viewer] ai_max_rounds` (default 10). "Stop" stops it at any time, and an ambiguous request ends with a question. llama-server
+    limit is `[cad_viewer] max_iterations` (default 100, counted like a sub-agent's `[subagent] max_iterations`). "Stop" stops it at any time, and an ambiguous request ends with a question. llama-server
     ignores a `tool_choice` that names a function, so the tools are narrowed to that one function with `tool_choice="required"` (if the model writes
     JSON in the text instead of calling it, the text is read).
   - **No element lists are sent**: there can be thousands to hundreds of thousands of faces, so the LLM only gets a summary of the model (format,
@@ -2766,7 +2766,6 @@ The comments in config.ini are written in Japanese (authoritative). The settings
 | `[cad_viewer]` | `parallel_loads` | In a viewer with compared models, how many of ① ② ③ ④ and the fine triangles of ① for deviations are made at the same time (default 3; lower it when memory runs short; 1 makes them one at a time) | `CAD_VIEWER_PARALLEL_LOADS` |
 | `[cad_viewer]` | `ai_enabled` | Whether to show the "AI" in the viewer's right panel (the AI runs the operations you ask for in the viewer; default true) | `CAD_VIEWER_AI_ENABLED` |
 | `[cad_viewer]` | `ai_model_role` | The connection that AI uses (`main` = `[llm] url`, `sub` = `[llm] sub_url`, the same as url if not set; default sub) | `CAD_VIEWER_AI_MODEL_ROLE` |
-| `[cad_viewer]` | `ai_max_rounds` | How many times, at most, the AI repeats "operate, then look at the results" for one request (1 to 20, default 10) | `CAD_VIEWER_AI_MAX_ROUNDS` |
 | `[plan]` | `allow_badge_unlock` | Whether to allow switching the Plan Mode badge both ways | `PLAN_ALLOW_BADGE_UNLOCK` |
 | `[plan]` | `reset_approval_on_recreate` | Whether to reset `plan_approved` unconditionally back to Plan Mode when `create_plan` is called again in the approved (Edit Automatically) state. If `false`, only the steps are replaced while keeping the approval | `PLAN_RESET_APPROVAL_ON_RECREATE` |
 | `[plan]` | `reset_approval_on_new_message` | Whether to reset `plan_approved` unconditionally back to Plan Mode on every new user message. If `false`, the approval is kept across messages (after `thinking_loop_guard` reaches its retry limit, re-approval is not needed even when the user sends a message to continue) | `PLAN_RESET_APPROVAL_ON_NEW_MESSAGE` |

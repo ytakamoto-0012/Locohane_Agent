@@ -1693,7 +1693,7 @@ async def viewer_ai_step(payload: dict[str, Any]) -> dict[str, Any]:
     （[cad_viewer] ai_model_role の接続先）。ループはブラウザが回す（操作を当てた結果を log に足して、また呼ぶ）。
     1 手は LLM 1 回。ツール（Read・スキル等）を呼んだら、ここで実行して結果を found で返し、done を false にする
     （ブラウザが結果をやり取りに足して次の周回を頼む）。サブエージェントの ReAct ループの 1 周と同じで、回数の上限は
-    周回の上限（[cad_viewer] ai_max_rounds）だけ。やり取りの長さはサブエージェントと同じ圧縮（[context_compaction.subagent]）で収める。
+    周回の上限（[cad_viewer] max_iterations）だけ。やり取りの長さはサブエージェントと同じ圧縮（[context_compaction.subagent]）で収める。
 
     Args:
         payload: save_id、log（[{role: user|ai|result, text}]。要約した先頭の log_base 件を除いたもの）、
@@ -1803,7 +1803,7 @@ async def viewer_ai_step(payload: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "error": f"The AI could not be reached ({type(e).__name__}: {e}).", "log_base": base}
     finally:
         # 1 手ごとに作る使い捨てのモデルなので、成功・失敗にかかわらずその接続だけを閉じる（指示のたびに最大
-        # ai_max_rounds 個の接続が残らないように。タイムアウト等で応答の途中なら、llama-server 側の生成も止まる）。
+        # [cad_viewer] max_iterations 個の接続が残らないように。タイムアウト等で応答の途中なら、llama-server 側の生成も止まる）。
         if model is not None:
             await aclose_model_client(model)
         _state._GUARD_SCOPE.reset(scope_tokens[1])
@@ -3259,7 +3259,8 @@ async def _ask_selection(
                 "step_write_schema": _step_schema(None),
                 # 右のパネルの AI（app.py の cad_viewer_ai）を出すか、1 回の指示で「操作 → 結果を見る」を繰り返す上限。
                 "ai_enabled": ai_enabled,
-                "ai_max_rounds": int(_setting("cad_viewer_ai_max_rounds", 10000)),
+                # 1 回の指示で AI を呼ぶ周回の上限（[cad_viewer] max_iterations。サブエージェントの ReAct ループの 1 周と同じ数え方）。
+                "ai_max_rounds": max(1, int(_setting("cad_viewer_max_iterations", 100) or 1)),
                 # メインの AI が任せた指示（開いたらすぐ右のパネルの AI が実行する）と、終わったら自動で確定するか。
                 **(
                     {"ai_instruction": delegate.instruction, "ai_auto_confirm": delegate.auto_confirm}

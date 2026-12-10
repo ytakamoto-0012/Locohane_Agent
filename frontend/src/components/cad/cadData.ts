@@ -612,7 +612,7 @@ export interface CadViewerProps {
   step_write_schema?: string;
   /** 右のパネルの AI（app.py の action_callback "cad_viewer_ai"）を出すか（[cad_viewer].ai_enabled）。 */
   ai_enabled?: boolean;
-  /** 1 回の指示で AI が「操作 → 結果を見る」を繰り返す上限（[cad_viewer].ai_max_rounds）。 */
+  /** 1 回の指示で AI を呼ぶ周回の上限（[cad_viewer].max_iterations）。 */
   ai_max_rounds?: number;
   /** メインの AI が show_cad_viewer の viewer_ai_instruction で任せた指示（開いたらすぐ右のパネルの AI が実行する）。 */
   ai_instruction?: string;

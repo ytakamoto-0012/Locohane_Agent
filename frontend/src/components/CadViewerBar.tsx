@@ -334,7 +334,7 @@ export function CadViewerBar() {
       holeEdgeSigmaDefault={Math.max(0, props.datum_hole_edge_sigma ?? 3)}
       stepSchemaDefault={asStepSchema(props.step_write_schema)}
       aiEnabled={!!props.ai_enabled && !!props.save_id}
-      aiMaxRounds={Math.max(1, props.ai_max_rounds ?? 10000)}
+      aiMaxRounds={Math.max(1, props.ai_max_rounds ?? 100)}
       aiInstruction={props.ai_instruction?.trim() ?? ''}
       aiAutoConfirm={!!props.ai_auto_confirm}
       onSubmit={(selected, colors, message, view, screenshot, measurements) =>

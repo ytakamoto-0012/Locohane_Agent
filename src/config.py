@@ -1180,9 +1180,9 @@ class Config:
             使えるようにするか（[cad_viewer].ai_enabled）。
         cad_viewer_ai_model_role: その AI が使う接続先（main / sub。[cad_viewer].ai_model_role）。sub は [llm].sub_url が
             無ければメインと同じ接続先になる。
-        cad_viewer_ai_max_rounds: 1 回の指示で、AI が「考える → ビューアで操作する → 結果を見る」を繰り返す周回の上限
-            （[cad_viewer].ai_max_rounds。1 以上、既定 10000 = 実質無制限。ループはブラウザが回し、周回ごとに LLM を 1 回呼ぶ。
-            ツールを呼んだ周回も 1 周に数える。サブエージェントの ReAct ループの 1 周と同じ）。
+        cad_viewer_max_iterations: その AI が 1 回の指示で回す周回の上限（[cad_viewer].max_iterations。1 以上、既定 100）。
+            1 周は AI を 1 回呼んで、ビューアを操作するかツールを使う（サブエージェントの ReAct ループの 1 周と同じ数え方。
+            [subagent].max_iterations はプロンプトのバッチサイズも兼ねるので分けている）。
         cad_viewer_ai_screenshot_long_side_pixels: その AI が screenshot で撮った画面を、次の手番に画像として見せるときの長辺
             （ピクセル。[cad_viewer].ai_screenshot_long_side_pixels）。見て視点を直せるようにする。0 以下で見せない
             （画像を読めないモデル向け。見せようとして断られたら、そのビューアでは自動で画像なしにする）。
@@ -1769,7 +1769,7 @@ class Config:
     cad_viewer_parallel_loads: int = 3
     cad_viewer_ai_enabled: bool = True
     cad_viewer_ai_model_role: str = "sub"
-    cad_viewer_ai_max_rounds: int = 10000
+    cad_viewer_max_iterations: int = 100
     cad_viewer_ai_screenshot_long_side_pixels: int = 768
     cad_viewer_ai_write_enabled: bool = True
     cad_viewer_ai_skills_dirs: list[Path] = field(default_factory=list)
@@ -5080,7 +5080,7 @@ def load_config(
         ),
         cad_viewer_ai_enabled=_as_bool(os.getenv("CAD_VIEWER_AI_ENABLED", cad_viewer.get("ai_enabled", True))),
         cad_viewer_ai_model_role=_cad_ai_role(os.getenv("CAD_VIEWER_AI_MODEL_ROLE", cad_viewer.get("ai_model_role", "sub"))),
-        cad_viewer_ai_max_rounds=max(1, int(os.getenv("CAD_VIEWER_AI_MAX_ROUNDS", cad_viewer.get("ai_max_rounds", 10000)))),
+        cad_viewer_max_iterations=max(1, int(os.getenv("CAD_VIEWER_MAX_ITERATIONS", cad_viewer.get("max_iterations", 100)))),
         cad_viewer_ai_screenshot_long_side_pixels=max(
             0,
             int(os.getenv("CAD_VIEWER_AI_SCREENSHOT_LONG_SIDE_PIXELS", cad_viewer.get("ai_screenshot_long_side_pixels", 768))),
