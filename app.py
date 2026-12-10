@@ -1069,6 +1069,8 @@ _NON_CHAT_ACTION_NAMES = frozenset(
         "cad_viewer_save",
         "cad_viewer_views",
         "cad_viewer_sew",
+        "cad_viewer_normals",
+        "cad_viewer_screenshot",
         "cad_viewer_align",
         "cad_viewer_align_status",
         "cad_viewer_curvature_ref",
@@ -3745,6 +3747,42 @@ async def on_cad_viewer_sew(action: cl.Action) -> dict:
     from src.tools.cad_viewer import sew_viewer_data
 
     return await sew_viewer_data(dict(action.payload or {}))
+
+
+@cl.action_callback("cad_viewer_normals")
+async def on_cad_viewer_normals(action: cl.Action) -> dict:
+    """3D ビューア（CadViewerBar.tsx）の「法線を反転」「法線をそろえる」ボタンから呼ばれる action_callback。
+
+    ① の面の表裏を反転する・そろえる（src/tools/cad_viewer.py の normals_viewer_data、src/cad/normals.py）。
+    ビューアは回答待ちのまま（閉じない）。
+
+    Args:
+        action: payload に save_id・op（flip / unify）・faces（反転する面、そろえるときは基準の面）・tolerance が入る。
+
+    Returns:
+        {"ok": True, "flipped": [面の ID], "normal_flips": [元のファイルに対して反転している面]} か {"ok": False, "error"}。
+    """
+    from src.tools.cad_viewer import normals_viewer_data
+
+    return await normals_viewer_data(dict(action.payload or {}))
+
+
+@cl.action_callback("cad_viewer_screenshot")
+async def on_cad_viewer_screenshot(action: cl.Action) -> dict:
+    """3D ビューア（CadViewerBar.tsx）の「スクリーンショット」ボタン（とビューアの AI の screenshot）から呼ばれる action_callback。
+
+    今の画面の PNG を `_tmp_` フォルダに保存して @N に登録する（src/tools/cad_viewer.py の save_viewer_screenshot）。
+    確定したときにツールの戻り値の screenshots で LLM へ伝える。ビューアは回答待ちのまま（閉じない）。
+
+    Args:
+        action: payload に save_id・image（PNG の data URL）・label（任意のメモ）が入る。
+
+    Returns:
+        {"ok": True, "path", "token", "count"} か {"ok": False, "error"}。
+    """
+    from src.tools.cad_viewer import save_viewer_screenshot
+
+    return await save_viewer_screenshot(dict(action.payload or {}))
 
 
 @cl.action_callback("cad_viewer_align")

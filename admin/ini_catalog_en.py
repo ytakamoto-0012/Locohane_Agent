@@ -1536,7 +1536,7 @@ DESCRIPTIONS: dict[str, str] = {
         'Images use many tokens, so keep it small. Nothing is captured when the instruction is empty. 0 or less captures nothing (do so for a model that cannot read images).'
     ),
     'cad_viewer.step_write_schema': (
-        'Schema of the STEP file written by the viewer\'s "Save": auto (the same as the original STEP; AP242 when the original is not STEP), AP203, AP214 or AP242.\n'
+        'Schema of the STEP file written by the viewer\'s "Save": auto (the same as the original STEP; AP214 when the original is not STEP or its version is unknown), AP203, AP214 or AP242.\n'
         'PMI (dimensions, geometric tolerances, datums) can only be written in AP242. Use AP214 only when the receiving CAD is old and cannot read AP242.'
     ),
     'cad_viewer.cache_dir': (

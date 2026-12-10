@@ -60,6 +60,8 @@ import { patchEntry, patchValueAt, type PanelPatch } from './panelInspection';
 import { GIZMO_PIXELS, ZebraGizmo } from './zebraGizmo';
 import { AXIS_VECTORS, SectionPlaneVisual, type SectionSettings, sectionClipPlane, sectionDragDistance, sectionSegments } from './sectionPlane';
 
+// 「裏面を色分け」の裏面の色（表は面の色のまま）。
+const BACK_FACE_COLOR = '#d4542f';
 /** 比較モデル（② ③ ④）を重ねて描くときの、色を決めてもらう前の色。 */
 const COMPARISON_COLOR = '#e5484d';
 // 一度に重ねられる比較モデルの数（② ③ ④。three.js のレイヤー 1〜3 に置く）。
@@ -355,6 +357,8 @@ export class CadScene {
   private data: CadData;
   private readonly callbacks: CadSceneCallbacks;
   private colors: CadSceneColors;
+  // 「裏面を色分け」の uniform（どのモデルのふつうの表示の材質も同じものを見る）。
+  private readonly backFace = { on: { value: 0 }, color: { value: new THREE.Color(BACK_FACE_COLOR) } };
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene = new THREE.Scene();
   // 左下に出す XYZ 軸（本体のカメラの向きに合わせて回す）。
@@ -723,6 +727,18 @@ export class CadScene {
       polygonOffsetFactor: 1,
       polygonOffsetUnits: 1,
     });
+    // 「裏面を色分け」: 三角形の裏側（法線と反対の側）から見える所を裏面の色にする（法線の向きを確かめる）。
+    const backFace = this.backFace;
+    material.onBeforeCompile = (shader) => {
+      shader.uniforms.uBackTint = backFace.on;
+      shader.uniforms.uBackColor = backFace.color;
+      shader.fragmentShader = shader.fragmentShader
+        .replace('void main() {', 'uniform float uBackTint;\nuniform vec3 uBackColor;\nvoid main() {')
+        .replace(
+          '#include <color_fragment>',
+          '#include <color_fragment>\n  if (uBackTint > 0.5 && !gl_FrontFacing) diffuseColor.rgb = mix(diffuseColor.rgb, uBackColor, 0.8);'
+        );
+    };
     this.mesh = new THREE.Mesh(geometry, material);
     this.standardMaterial = material;
     this.scene.add(this.mesh);
@@ -2794,6 +2810,36 @@ export class CadScene {
     this.partialOverlay = new THREE.Mesh(geometry, material);
     this.partialOverlay.renderOrder = 2;
     this.scene.add(this.partialOverlay);
+    this.requestRender();
+  }
+
+  /** 「裏面を色分け」（ふつうの表示で、三角形の裏側から見える所を裏面の色で描く）。 */
+  setBackFaceTint(on: boolean): void {
+    this.backFace.on.value = on ? 1 : 0;
+    this.requestRender();
+  }
+
+  /**
+   * ① の面の表裏を反転した（cadData の flipFacesInData で data の三角形・法線を書き換えた後に呼ぶ）ときに、
+   * 三角形の並び・法線を作り直す。
+   */
+  reloadNormals(): void {
+    this.withModel(0, () => {
+      if (!this.mesh) return;
+      const indices = decodeUint32(this.data.mesh.indices);
+      this.baseIndices = indices;
+      const geometry = this.mesh.geometry;
+      const index = geometry.getIndex();
+      if (index) (index.array as Uint32Array).set(indices);
+      geometry.computeVertexNormals();
+      const exact = decodeInt16(this.data.analysis?.normals);
+      if (exact.length === this.meshPositions?.length) geometry.setAttribute('aNormal', new THREE.BufferAttribute(exact, 3, true));
+      else {
+        geometry.setAttribute('aNormal', geometry.getAttribute('normal'));
+        geometry.getAttribute('normal').needsUpdate = true;
+      }
+      this.applyVisibility(this.visibility);
+    });
     this.requestRender();
   }
 

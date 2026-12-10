@@ -608,7 +608,7 @@ export interface CadViewerProps {
   datum_hole_edge_fit?: number;
   /** 基準穴の縁の当てはめに使う点の既定値（当てはめからのずれが標準偏差のこの倍以内。0 で全点。[cad_viewer].datum_hole_edge_sigma）。 */
   datum_hole_edge_sigma?: number;
-  /** 「保存」の STEP のバージョンの初めの値（[cad_viewer].step_write_schema。auto は元と同じ、元が STEP でなければ AP242）。 */
+  /** 「保存」の STEP のバージョンの初めの値（[cad_viewer].step_write_schema。auto は元と同じ、元が STEP でない・版が分からなければ AP214）。 */
   step_write_schema?: string;
   /** 右のパネルの AI（app.py の action_callback "cad_viewer_ai"）を出すか（[cad_viewer].ai_enabled）。 */
   ai_enabled?: boolean;
@@ -636,6 +636,57 @@ export function replaceTopology(data: CadData, topology: CadTopology): void {
   delete stats.outers;
   data.stats = { ...stats, ...(topology.stats ?? {}) };
   loopPointCache.delete(data);
+}
+
+/**
+ * ① の面 ids の表裏を反転する（src/cad/normals.py の flip_viewer_faces と同じ書き換え）。data そのものを書き換える。
+ * 三角形の回り方・頂点の法線・主曲率（k1 ≥ k2 を保って符号を逆に）・面の情報の法線・円柱面の concave を裏返す。
+ * 配列は新しいバイト列に置き換える（同じものを見ている表示・解析の memo が作り直されるように）。
+ */
+export function flipFacesInData(data: CadData, ids: number[]): void {
+  const ranges = data.mesh.faceRanges;
+  const valid = ids.filter((id) => Number.isInteger(id) && id >= 0 && id < ranges.length);
+  if (!valid.length) return;
+  const indices = decodeUint32(data.mesh.indices).slice();
+  const verts = new Set<number>();
+  for (const id of valid) {
+    const [start, count] = ranges[id];
+    for (let t = start; t < start + count; t++) {
+      const b = indices[t * 3 + 1];
+      indices[t * 3 + 1] = indices[t * 3 + 2];
+      indices[t * 3 + 2] = b;
+      verts.add(indices[t * 3]).add(indices[t * 3 + 1]).add(indices[t * 3 + 2]);
+    }
+  }
+  data.mesh.indices = new Uint8Array(indices.buffer);
+  const analysis = data.analysis;
+  if (analysis?.normals) {
+    const normals = decodeInt16(analysis.normals).slice();
+    for (const v of verts) for (let k = 0; k < 3; k++) if (v * 3 + k < normals.length) normals[v * 3 + k] = -normals[v * 3 + k];
+    analysis.normals = new Uint8Array(normals.buffer);
+  }
+  if (analysis?.k1 && analysis.k2) {
+    const k1 = decodeFloat32(analysis.k1).slice();
+    const k2 = decodeFloat32(analysis.k2).slice();
+    for (const v of verts) {
+      if (v >= k1.length || v >= k2.length) continue;
+      const a = -k2[v];
+      k2[v] = -k1[v];
+      k1[v] = a;
+    }
+    analysis.k1 = new Uint8Array(k1.buffer);
+    analysis.k2 = new Uint8Array(k2.buffer);
+  }
+  for (const id of valid) {
+    const face = data.faces[id] as CadItemInfo & Record<string, unknown>;
+    if (!face) continue;
+    for (const key of ['normal', 'normalAtCenter']) {
+      const v = face[key];
+      if (Array.isArray(v) && v.length === 3) face[key] = v.map((x) => (typeof x === 'number' ? -x + 0 : x));
+    }
+    if (typeof face.planeOffset === 'number') face.planeOffset = -face.planeOffset + 0;
+    if (typeof face.concave === 'boolean') face.concave = !face.concave;
+  }
 }
 
 /** ローカル座標系。origin と単位ベクトル x・y・z はワールド座標（右手系でなければ rightHanded が false）。 */

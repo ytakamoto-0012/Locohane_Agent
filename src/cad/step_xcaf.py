@@ -474,15 +474,15 @@ def _validation_warnings(data: dict[str, Any], products: list[dict[str, Any]], p
 
 
 def write_schema_id(setting: str, source_ap: str | None) -> int:
-    """書き出すスキーマ（[cad_viewer] step_write_schema。auto は元と同じ、元が STEP でなければ AP242）の番号。"""
+    """書き出すスキーマ（[cad_viewer] step_write_schema。auto は元と同じ、元が STEP でない・版が分からなければ AP214）の番号。"""
     setting = (setting or "auto").upper()
     if setting in _SCHEMA_IDS:
         return _SCHEMA_IDS[setting]
     if source_ap and source_ap.startswith("AP203"):
         return _SCHEMA_IDS["AP203"]
-    if source_ap == "AP214":
-        return _SCHEMA_IDS["AP214"]
-    return _SCHEMA_IDS["AP242"]
+    if source_ap == "AP242":
+        return _SCHEMA_IDS["AP242"]
+    return _SCHEMA_IDS["AP214"]
 
 
 def fix_names(doc) -> None:
@@ -636,6 +636,33 @@ def export_step_xcaf(data: dict[str, Any], parts: list, face_map, out: Path, sch
             set_or_unset(sub, want)
             if explicit and n_uses > 1:
                 shared_defs.add(pi)
+    # ビューアで表裏を反転した面（edits.normal_flips）: 部品の定義の形の面の向きを逆にする。面に付いたラベル
+    # （色・PMI の参照）は向きによらず同じ面とみなされる（IsSame）ので残る。何回も使う定義はすべての配置に効く。
+    from .export_model import _normal_flips, reverse_faces
+
+    flips = _normal_flips(data, n_faces)
+    shared_flip_defs = False
+    # 定義のラベルごとに (ラベル, 定義の形, 反転する定義の面の番号, その定義を使う配置の数)。
+    flipped_defs: list[tuple[Any, Any, set[int], int]] = []
+    for pi, part in enumerate(parts):
+        if not flips or pi in hidden or part.label is None:
+            continue
+        definition = st.GetShape_s(part.label)
+        dmap = _index_map(definition, TopAbs_FACE)
+        lmap = _index_map(part.shape, TopAbs_FACE)
+        js = {j for j in range(1, min(dmap.Extent(), lmap.Extent()) + 1) if face_map.FindIndex(lmap.FindKey(j)) - 1 in flips}
+        if not js:
+            continue
+        same = next((d for d in flipped_defs if d[0].IsEqual(part.label)), None)
+        if same is not None:
+            same[2].update(js)
+            continue
+        flipped_defs.append((part.label, definition, js, uses(part)))
+    for lab, definition, js, n_uses in flipped_defs:
+        dmap = _index_map(definition, TopAbs_FACE)
+        st.SetShape(lab, reverse_faces(definition, [dmap.FindKey(j) for j in sorted(js)]))
+        if n_uses > 1:
+            shared_flip_defs = True
     for pi in sorted(hidden):
         part = parts[pi]
         if part.instance is not None:
@@ -686,6 +713,10 @@ def export_step_xcaf(data: dict[str, Any], parts: list, face_map, out: Path, sch
             notes.append("PMI kept: " + ", ".join(f"{len(v)} {k}" for k, v in pmi.items()) + ".")
         else:
             notes.append(f"PMI (GD&T) is not written in {ap}; set [cad_viewer] step_write_schema = AP242 to keep it.")
+    if flipped_defs:
+        notes.append(f"{len(flips)} face(s) are written with their normals reversed.")
+    if shared_flip_defs:
+        notes.append("Some reversed faces belong to a part used several times, so they are reversed in every copy of it.")
     if n_attrs:
         notes.append(f"{n_attrs} user-defined attribute(s) written.")
     if hidden:

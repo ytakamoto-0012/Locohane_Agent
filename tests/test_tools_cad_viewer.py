@@ -1828,3 +1828,57 @@ def test_triangle_runs_clamps_and_merges_runs() -> None:
     assert cad_viewer._triangle_runs([["a", 1], [True, 2], [5, 0]], 10) is None
     runs = cad_viewer._triangle_runs([[8, 5], [0, 2], [1, 2], [-3, 1]], 10)
     assert runs.tolist() == [0, 1, 2, 8, 9]
+
+
+@pytest.mark.asyncio
+async def test_normals_flip_and_unify_in_the_viewer_are_saved(env, tmp_path) -> None:
+    """ビューアの「法線を反転」「法線をそろえる」は ① の面の表裏を変え、「保存」の STL と自動保存のビューア用データに残る。"""
+    from src.cad.normals import unify_flips
+    from src.cad.stl_reader import read_stl
+
+    async def press(props):
+        flipped = await cad_viewer.normals_viewer_data({"save_id": props["save_id"], "op": "flip", "faces": [1, 99, "x"]})
+        no_faces = await cad_viewer.normals_viewer_data({"save_id": props["save_id"], "op": "flip", "faces": []})
+        bad_op = await cad_viewer.normals_viewer_data({"save_id": props["save_id"], "op": "spin"})
+        saved = await cad_viewer.save_viewer_edits({"save_id": props["save_id"], "format": "stl"})
+        unified = await cad_viewer.normals_viewer_data({"save_id": props["save_id"], "op": "unify", "faces": []})
+        return flipped, no_faces, bad_op, saved, unified
+
+    _viewer.on_show = press
+    _viewer.response = {"submitted": True, "selected": [], "normals_changed": True}
+    out = json.loads(await _call(file_path=str(_cube_stl(tmp_path))))
+    flipped, no_faces, bad_op, saved, unified = _viewer.on_show_result
+    assert flipped == {"ok": True, "flipped": [1], "normal_flips": [1]}
+    assert not no_faces["ok"] and not bad_op["ok"]
+    # 書き出した STL は面 1 の三角形が逆向き（ほかの面とそろわない）。
+    stl = read_stl(saved["path"])
+    assert len(stl.triangles) == 12
+    # そろえると面 1 が元に戻り、反転している面は無くなる。
+    assert unified["ok"] and unified["flipped"] == [1] and unified["normal_flips"] == []
+    assert any("reversed or unified face normals" in n for n in out["notes"])
+    data = json.loads(open(out["viewer_data"], encoding="utf-8").read())
+    assert unify_flips(data) == [] and "normal_flips" not in (data.get("edits") or {})
+
+
+@pytest.mark.asyncio
+async def test_screenshot_button_saves_png_and_tells_the_ai(env, tmp_path) -> None:
+    """ビューアの「スクリーンショット」は PNG を作業フォルダに保存して @N に登録し、閉じたときに LLM へ一覧を伝える。"""
+    png = "data:image/png;base64," + base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\0" * 32).decode()
+
+    async def press(props):
+        first = await cad_viewer.save_viewer_screenshot({"save_id": props["save_id"], "image": png, "label": "  top   view "})
+        second = await cad_viewer.save_viewer_screenshot({"save_id": props["save_id"], "image": png})
+        bad = await cad_viewer.save_viewer_screenshot({"save_id": props["save_id"], "image": "data:image/jpeg;base64,AAAA"})
+        return first, second, bad
+
+    _viewer.on_show = press
+    _viewer.response = {"submitted": True, "selected": []}
+    out = json.loads(await _call(file_path=str(_cube_stl(tmp_path))))
+    first, second, bad = _viewer.on_show_result
+    assert first["ok"] and second["ok"] and second["count"] == 2 and first["path"] != second["path"]
+    assert not bad["ok"]
+    shots = sorted(tools._state._DEFAULT_WORKDIR.glob("_tmp_*/cube_screenshot_*.png"))
+    assert len(shots) == 2 and shots[0].read_bytes().startswith(b"\x89PNG")
+    note = next(n for n in out["notes"] if "screenshot(s) of the viewer" in n)
+    assert first["token"] in note and "(top view)" in note
+    assert not (await cad_viewer.save_viewer_screenshot({"save_id": _viewer.shown[0]["save_id"], "image": png}))["ok"]

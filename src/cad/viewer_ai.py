@@ -87,6 +87,9 @@ _OPS: dict[str, dict[str, str]] = {
         "panes": "ints",
     },
     "save": {},
+    "screenshot": {"label": "str"},
+    "normals": {"mode": "normals_mode"},
+    "back_faces": {"on": "bool"},
     # 右のパネル・ツールバーの設定（数値・オン/オフ・選択肢）。どれも省いた項目は今の値のまま。
     "zebra": {
         "show": "bool",
@@ -172,6 +175,7 @@ _ENUMS: dict[str, tuple[str, ...]] = {
     "panel_reference": ("shape", "deviation"),
     "zebra_overlay": ("off", "stripes", "lines"),
     "box_mode": ("off", "window", "crossing"),
+    "normals_mode": ("flip", "unify"),
 }
 
 # where（要素を選ぶ条件）で受け付ける項目。範囲は {"min", "max"}、向きは {"dir": [x, y, z] か "+Z" 等, "tol_deg"}。
@@ -274,6 +278,8 @@ _REQUIRED: dict[str, tuple[str, ...]] = {
     "save_view": ("name",),
     "delete_view": ("name",),
     "panel_check": ("kind",),
+    "normals": ("mode",),
+    "back_faces": ("on",),
 }
 
 
@@ -381,6 +387,12 @@ Operations (fields other than 'op' are optional unless marked required):
 - compare {opacity 0..1, split: single|lr2|tb2|..., visible: [true, false, ...] (②③④), edges (draw edges of ②③④), base_edges (split view: overlay the edges of ① on the ②③④ panes; true also hides the edges of ②③④),
     model_visible (①), model_color "#rrggbb" (①), colors: ["#rrggbb", ...] (②③④), panes: [model per pane, 0 = ①, 1..3 = ②③④]}
 - save: export the model with the current colors and hidden parts (a download button appears in the chat)
+- screenshot {label}: save the viewer as it looks now as a PNG (a download button appears in the chat; the main AI gets the
+    list when the viewer closes, for reports). Set up the view first (view, fit, analysis, ...); label says what it shows
+- normals {mode: flip|unify}: flip = reverse the front / back of the selected faces of ① (parts = all their faces);
+    unify = make neighboring faces of ① face the same way (the selected faces keep their direction; with nothing selected,
+    closed shapes face outward and open ones follow the larger area). Saving writes the reversed faces
+- back_faces {on}: color the back sides of faces (shows which way the normals face)
 
 Settings of the panels (every field is optional; fields you leave out keep their current value, shown in state.settings):
 - zebra {show (default true: switch the display to zebra), light: dome|cylinder|plane, orientation: horizontal|vertical (stripe
@@ -812,6 +824,12 @@ def validate_actions(raw: Any) -> tuple[list[dict[str, Any]], list[str]]:
             continue
         if op == "panel_check" and "kind" not in out:
             dropped.append(f"#{i + 1} panel_check: 'kind' must be gauge or stoning")
+            continue
+        if op == "normals" and "mode" not in out:
+            dropped.append(f"#{i + 1} normals: 'mode' must be flip or unify")
+            continue
+        if op == "back_faces" and "on" not in out:
+            dropped.append(f"#{i + 1} back_faces: 'on' must be true or false")
             continue
         actions.append(out)
     return actions, dropped

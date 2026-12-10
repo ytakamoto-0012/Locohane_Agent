@@ -2226,6 +2226,24 @@ three.js はビューアを開いたときだけ読み込む（`frontend/src/com
   - STL → **色付きバイナリ STL**（VisCAM / SolidView 方式。面＝平面領域ごとの色。色の無い面は色なし）。
   書き出したファイルの `@N` はツールの戻り値の `notes` で LLM へ伝える。書き出したファイルはそのまま `file_path` に渡して開き直せる。
   ボタンはアプリの action_callback `cad_viewer_save`（`src/tools/cad_viewer.py` の `save_viewer_edits`）を呼び、そのビューアが回答待ちの間だけ受け付ける。
+- **法線（面の表裏）**: ツールバーの「法線」で ① の面の表裏を変える（面単位。B-rep の面・STL の平面領域。部品を選ぶとその面すべて）。
+  「反転」は選んだ面の表裏を逆にする。「そろえる」は隣り合う面と表裏がそろうように面を反転する: 面の境目の辺を、両側の三角形がどちら向きに回るかで
+  比べ（そろっていれば共有する辺を逆向きに回る。トポロジートレランスと、縫合していればその縫合トレランス以内の隙間の辺どうしも組にする）、辺の長さで
+  重みを付けた投票で面の組ごとに「同じ／逆」を決め、確かな組から順に面のまとまりの向きを決める（`src/cad/normals.py`）。面を選んでいれば
+  その面の向きに合わせ（その面を含むまとまりだけを変える）、選んでいなければ閉じた形は外向き（符号付き体積が正）、開いた形は面積の多い側に合わせる。
+  「裏面を色分け」をオンにすると、ふつうの表示で面の裏側（法線と反対の側）から見える所を橙色で描く（ビューアは両面を描くので、法線の向きを
+  目で確かめるため）。反転は三角形の回り方・頂点の法線・主曲率（符号と大小）・面の情報の法線・円柱面の `concave` に当て、ビューア用データの
+  `edits.normal_flips`（元のファイルに対して反転している面の ID）に残す。「保存」は STL なら三角形の回り方のまま、STEP・IGES なら B-rep の面の
+  向き（`TopAbs_Orientation`）を逆にして書く（元が STEP のときは XCAF の部品の定義の形を置き換える。何回も使う部品はすべての配置に効く）。
+  閉じた立体や縫い合わせた殻の一部の面だけを逆向きにしたファイルは、読み込む側（Open CASCADE を含む多くの CAD）の修復で向きがそろえ直される
+  ことがある（殻全体の反転・向きのそろえはそのまま残る）。反転した後の偏差・曲率の「① との差」は、次に位置合わせ・計算をしたときに新しい向きで
+  求める。ボタンはアプリの action_callback `cad_viewer_normals`（`src/tools/cad_viewer.py` の `normals_viewer_data`）を呼ぶ。右のパネルの AI は
+  `normals {mode: flip|unify}`・`back_faces {on}` で同じことができる。
+- **スクリーンショット**: 下の「スクショ」で、今の画面（PMI・計測・値の吹き出しの文字を含む）を画面の大きさのまま（長辺 4096 ピクセルまで）PNG にし、
+  作業フォルダ（書き込めなければこのスレッドの `_tmp_` フォルダ）の `<元のファイル名>_screenshot_<日時>.png` に保存して `@N` に登録し、
+  チャットにダウンロードボタンを出す（ビューアは閉じない）。撮ったものは確定・閉じたときにツールの戻り値の `notes` で一覧（`@N` とメモ）を
+  LLM へ伝えるので、レポートや説明の画像に使える。右のパネルの AI は `screenshot {label}` で視点・表示を整えてから撮れる（label は何を撮ったかのメモ）。
+  ボタンはアプリの action_callback `cad_viewer_screenshot`（`src/tools/cad_viewer.py` の `save_viewer_screenshot`）を呼ぶ。1 つのビューアで 200 枚まで。
 - **前に開いたときの状態を戻す**（`frontend/src/components/cad/viewerMemory.ts`）: 視点・解析の表示とその設定（ゼブラ・曲率・偏差・
   3 点ゲージ・砥石・カラーマップ・値の吹き出しの設定）・画面分割と画面ごとのモデル・比較モデルの表示と色と不透明度・面／エッジ／頂点の表示・
   原点の軸・PMI・左のパネル・選ぶ種類・穴や連続面の設定・位置合わせの欄の設定・AI のパネルを、モデルの組（① と ②③④ のファイル）ごとに
@@ -2656,7 +2674,7 @@ Three Point Gauging・仮想ストーニングと同じ考え方）。ツール�
 **STEP の保存**: 元が STEP なら、元のファイルを同じ設定で読み直した XCAF の文書に、変えた色・隠した部品を当てて書く
 （隠した部品はインスタンスを外し、使われなくなった定義も消す）。OCCT が PMI・レイヤー・検証プロパティを書き、OCCT が書かないユーザー定義属性
 （編集後のもの）・材料と、元のヘッダーの作成者・組織・作成システム・承認は P21 の本文に足す（前処理系は `Locohane 3D viewer (Open CASCADE)`）。
-ASCII 以外の文字は `\X2\` で書き、本文を ASCII だけにする。スキーマは `[cad_viewer] step_write_schema`（`auto` = 元と同じ、元が STEP でなければ AP242）。
+ASCII 以外の文字は `\X2\` で書き、本文を ASCII だけにする。スキーマは `[cad_viewer] step_write_schema`（`auto` = 元と同じ、元が STEP でない・版が分からなければ AP214）。
 PMI は AP242 でだけ書け、AP203・AP214 で書くときや、OCCT が PMI を書けなかったとき（NIST の CTC-01 等、実際の CAD が書いた PMI の一部）は、
 PMI を除いて書きその旨を `notes` で伝える（元のファイルの PMI はそのまま）。STEP 以外（IGES・BREP・CadQuery コード）の保存も同じスキーマの設定に従う。
 
@@ -2858,7 +2876,7 @@ Claude Code から `/tune-prompt system_prompt` のように実行する。
 | `[cad_viewer]` | `stl_region_angle_deg` | STL の三角形を 1 つの面（平面領域）にまとめる法線の角度差の上限（度、既定 1） | `CAD_VIEWER_STL_REGION_ANGLE_DEG` |
 | `[cad_viewer]` | `screenshot_enabled` | 指示付きで確定したときにビューアの画面を撮って LLM へ見せるか（既定 `true`。画像を読めないモデル・数値だけで足りるときは `false`） | `CAD_VIEWER_SCREENSHOT_ENABLED` |
 | `[cad_viewer]` | `screenshot_long_side_pixels` | 指示付きで確定したときに撮って LLM へ見せるビューアの画面の長辺（ピクセル、既定 512。0 以下で撮らない） | `CAD_VIEWER_SCREENSHOT_LONG_SIDE_PIXELS` |
-| `[cad_viewer]` | `step_write_schema` | 「保存」で書く STEP のスキーマ。`auto`（元の STEP と同じ、元が STEP でなければ AP242・既定）・`AP203`・`AP214`・`AP242`。PMI は AP242 でだけ書ける | `CAD_VIEWER_STEP_WRITE_SCHEMA` |
+| `[cad_viewer]` | `step_write_schema` | 「保存」で書く STEP のスキーマ。`auto`（元の STEP と同じ、元が STEP でない・版が分からなければ AP214・既定）・`AP203`・`AP214`・`AP242`。PMI は AP242 でだけ書ける | `CAD_VIEWER_STEP_WRITE_SCHEMA` |
 | `[cad_viewer]` | `cache_dir` | CAD ファイルから作ったビューア用データのキャッシュの置き場（既定 `${common_data_dir}/cad_cache`）。同じファイル・同じ設定なら形を読み直さずに使う | `CAD_VIEWER_CACHE_DIR` |
 | `[cad_viewer]` | `cache_max_mb` | そのキャッシュの合計の上限（MB、既定 2048）。超えたら使った時刻の古いものから消す。0 以下で使わない（溜まっていた分は本体の起動時に消す） | `CAD_VIEWER_CACHE_MAX_MB` |
 | `[cad_viewer]` | `hole_topology_tolerance` | 開いたサーフェース・メッシュの穴を探すトポロジートレランス（モデルの単位、既定 0.1）。隙間がこれ以下の境目はつながっているとみなす。0 以下で探さない | `CAD_VIEWER_HOLE_TOPOLOGY_TOLERANCE` |

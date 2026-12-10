@@ -2168,6 +2168,27 @@ and does not stop at the top or bottom; in exchange, the up direction is not kep
   - STL → **colored binary STL** (VisCAM / SolidView style, one color per face = planar region; faces without a color stay uncolored).
   The `@N` of the exported file reaches the LLM in the `notes` of the tool's return value. The exported file can be passed as `file_path` to open it again.
   The button calls the app's action_callback `cad_viewer_save` (`save_viewer_edits` in `src/tools/cad_viewer.py`), which is accepted only while that viewer waits for an answer.
+- **Normals (front / back of faces)**: "Normals" in the toolbar changes the front / back of faces of ① (per face: B-rep faces, STL planar regions;
+  selecting a part means all its faces). "Flip" reverses the selected faces. "Unify" reverses faces so that neighboring faces face the same way: the
+  edges between faces are compared by the direction the triangles on both sides run along them (consistent faces run along a shared edge in opposite
+  directions; edges across gaps within the topology tolerance, and the sewing tolerance when sewn, are paired too), a vote weighted by edge length
+  decides "same / opposite" per pair of faces, and the most certain pairs fix the direction inside each group of connected faces first
+  (`src/cad/normals.py`). With faces selected, their direction is kept (only the groups that include them change); with nothing selected, closed
+  shapes face outward (positive signed volume) and open ones follow the larger area. "Color back faces" draws the back side of faces (opposite to
+  the normal) in orange in the normal display (the viewer draws both sides, so this shows which way the normals face). A flip is applied to the
+  triangle winding, vertex normals, principal curvatures (sign and order), the face normals and `concave` of cylinders, and recorded in
+  `edits.normal_flips` of the viewer data (faces reversed against the original file). "Save" writes STL with the triangle winding and STEP / IGES
+  with the B-rep face orientation (`TopAbs_Orientation`) reversed (for a STEP source the XCAF part definition shape is replaced; a part used several
+  times changes in every copy). A file where only some faces of a closed solid or sewn shell are reversed may be oriented consistently again by the
+  reader's healing (Open CASCADE and many CAD systems); reversing or unifying a whole shell is kept. Deviations and the curvature "difference to ①"
+  use the new direction the next time they are computed. The buttons call the app's action_callback `cad_viewer_normals` (`normals_viewer_data` in
+  `src/tools/cad_viewer.py`). The AI in the right panel can do the same with `normals {mode: flip|unify}` and `back_faces {on}`.
+- **Screenshot**: "Screenshot" at the bottom saves the current view (with the PMI, measurement and value callout labels) as a PNG at screen size
+  (long side up to 4096 pixels) to `<original file name>_screenshot_<date time>.png` in the working folder (the thread's `_tmp_` folder if it cannot be
+  written), registers it as `@N` and puts a download button in the chat (the viewer stays open). When the viewer is confirmed or closed, the list
+  (`@N` and notes) reaches the LLM in the `notes` of the tool's return value, for reports and explanations. The AI in the right panel can set up the
+  view and take one with `screenshot {label}` (label says what it shows). The button calls the app's action_callback `cad_viewer_screenshot`
+  (`save_viewer_screenshot` in `src/tools/cad_viewer.py`). Up to 200 per viewer.
 - **Restoring the previous state** (`frontend/src/components/cad/viewerMemory.ts`): the view, the analysis display and its settings (zebra,
   curvature, deviation, 3-point gauge, stoning, color maps, value callouts), split view and pane models, visibility / colors / opacity of compared
   models, face / edge / vertex display, origin axes, PMI, the left panel, the selection kind, hole and connected-face settings, alignment panel
@@ -2558,7 +2579,7 @@ file, and in the viewer data saved automatically).
 parts are applied (hidden parts are removed as instances, and definitions no longer used are removed too) and it is written. OCCT writes PMI, layers and
 validation properties; user-defined attributes (as edited), materials and the original header's author, organization, originating system and
 authorization, which OCCT does not write, are added to the P21 text (preprocessor `Locohane 3D viewer (Open CASCADE)`). Non-ASCII characters are written
-as `\X2\`, so the text is ASCII only. The schema is `[cad_viewer] step_write_schema` (`auto` = the same as the original, AP242 when the original is not STEP).
+as `\X2\`, so the text is ASCII only. The schema is `[cad_viewer] step_write_schema` (`auto` = the same as the original, AP214 when the original is not STEP or its version is unknown).
 PMI can only be written in AP242; when writing AP203 / AP214, or when OCCT cannot write the PMI (some PMI written by real CAD systems, such as NIST CTC-01),
 the file is written without PMI and `notes` says so (the original file keeps its PMI). Saving from other sources (IGES, BREP, CadQuery code) follows the
 same schema setting.
@@ -2727,7 +2748,7 @@ The comments in config.ini are written in Japanese (authoritative). The settings
 | `[cad_viewer]` | `stl_region_angle_deg` | Upper limit of the angle between normals when grouping STL triangles into one face (planar region) (degrees, default 1) | `CAD_VIEWER_STL_REGION_ANGLE_DEG` |
 | `[cad_viewer]` | `screenshot_enabled` | Whether to capture the viewer screen and show it to the LLM when confirming with an instruction (default `true`; `false` for a model that cannot read images or when the numbers are enough) | `CAD_VIEWER_SCREENSHOT_ENABLED` |
 | `[cad_viewer]` | `screenshot_long_side_pixels` | Long side (pixels) of the viewer screenshot captured and shown to the LLM when confirming with an instruction (default 512; 0 or less captures nothing) | `CAD_VIEWER_SCREENSHOT_LONG_SIDE_PIXELS` |
-| `[cad_viewer]` | `step_write_schema` | Schema of the STEP file written by "Save": `auto` (the same as the original STEP, AP242 when the original is not STEP; default), `AP203`, `AP214` or `AP242`. PMI can only be written in AP242 | `CAD_VIEWER_STEP_WRITE_SCHEMA` |
+| `[cad_viewer]` | `step_write_schema` | Schema of the STEP file written by "Save": `auto` (the same as the original STEP, AP214 when the original is not STEP or its version is unknown; default), `AP203`, `AP214` or `AP242`. PMI can only be written in AP242 | `CAD_VIEWER_STEP_WRITE_SCHEMA` |
 | `[cad_viewer]` | `cache_dir` | Folder for the cache of viewer data made from CAD files (default `${common_data_dir}/cad_cache`). The same file with the same settings is shown without reading the shape again | `CAD_VIEWER_CACHE_DIR` |
 | `[cad_viewer]` | `cache_max_mb` | Upper limit of the cache's total size (MB, default 2048). Least recently used entries are deleted beyond it. 0 or less disables it | `CAD_VIEWER_CACHE_MAX_MB` |
 | `[cad_viewer]` | `timeout_seconds` | Timeout only for the 3D viewer: seconds to wait for "Confirm" or "Close" (default 3600). After it the viewer closes. No limit (0 or less) is not recommended, so that work does not keep waiting after the browser is closed | `CAD_VIEWER_TIMEOUT_SECONDS` |

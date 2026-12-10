@@ -771,6 +771,12 @@ async def _show_cad_viewer(
         )
         if target.notes:
             extra.append("Notes on the exported file (tell the user if they matter): " + " / ".join(target.notes))
+    if target is not None and target.screenshots:
+        shots = ", ".join(f"{tok} ({label})" if label else tok for tok, label in target.screenshots)
+        extra.append(
+            f"The user took {len(target.screenshots)} screenshot(s) of the viewer (PNG, as shown on the screen): {shots}. "
+            "Use them when the user asks for a report or a picture of the model (the download buttons are already in the chat)."
+        )
     if isinstance(answer, str):
         return "\n".join([answer, *extra])
     swap = _swap_target(answer[0].get("swap_models"), data)
@@ -854,6 +860,13 @@ def _finish_answer_body(
     if edited_token:
         data_token = edited_token
         extra.append("viewer_data has the user's color and display changes (saved automatically).")
+    if res.get("normals_changed") is True:
+        from ..cad.normals import normal_flips
+
+        extra.append(
+            f"The user reversed or unified face normals in the viewer: {len(normal_flips(data))} face(s) are now reversed against the "
+            "original file (edits.normal_flips in viewer_data; the viewer's Save writes them reversed)."
+        )
     screenshot_token = ""
     if message:
         saved = _save_screenshot(res.get("screenshot"))
@@ -968,6 +981,8 @@ class _SaveTarget:
     exports: dict[str, tuple[Path, str]] = field(default_factory=dict)
     # 最後に保存したときの書き出しの注意書き（確定したときに LLM にも伝える）。
     notes: list[str] = field(default_factory=list)
+    # ビューアの「スクリーンショット」で保存した画面（(@N, メモ) の並び。確定・閉じたときに LLM へ伝える）。
+    screenshots: list[tuple[str, str]] = field(default_factory=list)
     # 書き出しの最中に持つ（同じビューアの保存を 1 つずつにし、確定したときに書き出しの終わりを待つため）。
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
@@ -1049,6 +1064,8 @@ def _view_edits(data: dict, payload: dict[str, Any], colors: list[dict[str, Any]
     attrs = _valid_attributes(data, payload.get("attributes"))
     # ビューアで「縫合」をした（data の穴・外周・面のまとまりは sew_viewer_data が求め直してある）。
     changed = changed or bool(attrs) or payload.get("sewn") is True
+    # ビューアで面の表裏を反転した（data の三角形・法線は normals_viewer_data が反転してある）。
+    changed = changed or payload.get("normals_changed") is True
     edited = apply_view_edits(
         data,
         face_colors={c["id"]: c["to"] for c in colors if c["kind"] == "face"},
@@ -1154,6 +1171,133 @@ async def sew_viewer_data(payload: dict[str, Any]) -> dict[str, Any]:
                 data[key] = topo[key]
         stats.update(topo.get("stats") or {})
     return {"ok": True, **{k: topo[k] for k in TOPOLOGY_KEYS if k in topo}, "stats": topo.get("stats") or {}}
+
+
+# 「法線をそろえる」「法線を反転」で一度に受け取る面の ID の数の上限。
+_NORMALS_MAX_FACES = 1_000_000
+
+
+async def normals_viewer_data(payload: dict[str, Any]) -> dict[str, Any]:
+    """ビューアの「法線を反転」「法線をそろえる」（app.py の action_callback "cad_viewer_normals"。src/cad/normals.py）。
+
+    ① の面の表裏を、ビューアを出している間のデータ（target.data）で反転する（三角形の回り方・頂点の法線・主曲率・
+    面の法線。edits.normal_flips に残し、「保存」で書き出すファイルにも反映する）。payload の op が "flip" なら faces を
+    反転し、"unify" なら隣り合う面と表裏がそろうように反転する面を求めて反転する（faces は向きを変えない基準の面。
+    空なら閉じた形は外向き、開いた形は面積の多い側に合わせる）。tolerance は境目の隙間をつなぐ縫合トレランス
+    （省くとビューアの縫合の値、無ければトポロジートレランスだけ）。
+
+    Returns:
+        {"ok": True, "flipped": [反転した面の ID], "normal_flips": [元のファイルに対して反転している面]} か {"ok": False, "error"}。
+    """
+    from ..cad.normals import flip_viewer_faces, normal_flips, unify_flips, valid_face_ids
+
+    save_id = str(payload.get("save_id") or "")
+    target = _SAVE_TARGETS.get(save_id)
+    if target is None:
+        return {"ok": False, "error": "This viewer is no longer waiting for an answer."}
+    if (cl.user_session.get("thread_id") or "_no_session") != target.thread_id:
+        return {"ok": False, "error": "This viewer belongs to another conversation."}
+    op = payload.get("op")
+    if op not in ("flip", "unify"):
+        return {"ok": False, "error": "op must be flip or unify."}
+    data = target.data
+    if not (data.get("mesh") or {}).get("indices"):
+        return {"ok": False, "error": "The model has no faces."}
+    faces = valid_face_ids(data, payload.get("faces"), _NORMALS_MAX_FACES)
+    if op == "flip" and not faces:
+        return {"ok": False, "error": "Select the faces to reverse."}
+    raw = payload.get("tolerance")
+    sew = float(raw) if isinstance(raw, (int, float)) and not isinstance(raw, bool) and math.isfinite(raw) and raw > 0 else 0.0
+    sew = sew or float((data.get("holes") or {}).get("sewTolerance") or 0.0)
+    hole_tol = float(_setting("cad_viewer_hole_topology_tolerance", 0.1))
+    if target.lock.locked():
+        return {"ok": False, "error": "The model is being saved. Wait until it finishes."}
+    align_state = _ALIGN_STATES.get(save_id)
+    async with target.lock:
+        if align_state is not None and align_state.lock.locked():
+            return {"ok": False, "error": "The models are being aligned. Wait until it finishes."}
+
+        def run() -> list[int]:
+            ids = faces if op == "flip" else unify_flips(data, faces, hole_tol, sew)
+            flipped = flip_viewer_faces(data, ids)
+            if flipped and align_state is not None:
+                # ① の表面の索引は法線を持つので作り直させる（偏差・曲率の「① との差」は次に求めるときに新しい向きで）。
+                with align_state.build_lock:
+                    align_state.base_index = None
+                    align_state.base_target = None
+                    align_state.base_faces_index = None
+                for model in align_state.models:
+                    _drop_curvature_reference(model)
+            return flipped
+
+        try:
+            flipped = await asyncio.to_thread(run)
+        except Exception as e:  # noqa: BLE001 - 失敗はビューアに出す
+            logger.warning("show_cad_viewer: could not change the normals", exc_info=True)
+            return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+    logger.info("show_cad_viewer: %s normals of %d face(s)", op, len(flipped))
+    return {"ok": True, "flipped": flipped, "normal_flips": sorted(normal_flips(data))}
+
+
+# ビューアの「スクリーンショット」で受け取る画面の画像の大きさの上限（画面の大きさのまま撮るので大きめ）。
+_SCREENSHOT_SAVE_MAX_BYTES = 40 * 1024 * 1024
+# 1 つのビューアで撮れるスクリーンショットの数の上限。
+_SCREENSHOT_MAX_COUNT = 200
+
+
+def _png_from_data_url(raw: Any, max_bytes: int) -> bytes | None:
+    """PNG の data URL のバイト列（形がおかしい・大きすぎるときは None）。"""
+    if not isinstance(raw, str) or not raw.startswith(_PNG_DATA_URL_PREFIX):
+        return None
+    b64 = raw[len(_PNG_DATA_URL_PREFIX) :]
+    if len(b64) > max_bytes * 4 // 3 + 4:
+        return None
+    try:
+        png = base64.b64decode(b64, validate=True)
+    except ValueError:
+        return None
+    return png if png.startswith(_PNG_SIGNATURE) else None
+
+
+async def save_viewer_screenshot(payload: dict[str, Any]) -> dict[str, Any]:
+    """ビューアの「スクリーンショット」（app.py の action_callback "cad_viewer_screenshot"）。
+
+    payload の image（今の画面の PNG の data URL）を作業フォルダ（書き込めなければこのスレッドの `_tmp_` フォルダ）の
+    `<元のファイル名>_screenshot_<日時>.png` に保存して @N に登録し、チャットにダウンロードボタンを出す。label は任意の
+    メモ（ビューアの AI が撮ったときは何を撮ったか）。撮ったものは確定・閉じたときにツールの戻り値で LLM へ伝える
+    （レポート・説明の画像に使えるように）。ビューアは閉じない。
+
+    Returns:
+        {"ok": True, "path", "token", "count"} か {"ok": False, "error"}。
+    """
+    save_id = str(payload.get("save_id") or "")
+    target = _SAVE_TARGETS.get(save_id)
+    if target is None:
+        return {"ok": False, "error": "This viewer is no longer waiting for an answer."}
+    if (cl.user_session.get("thread_id") or "_no_session") != target.thread_id:
+        return {"ok": False, "error": "This viewer belongs to another conversation."}
+    if len(target.screenshots) >= _SCREENSHOT_MAX_COUNT:
+        return {"ok": False, "error": f"At most {_SCREENSHOT_MAX_COUNT} screenshots can be taken in one viewer."}
+    png = _png_from_data_url(payload.get("image"), _SCREENSHOT_SAVE_MAX_BYTES)
+    if png is None:
+        return {"ok": False, "error": "The screenshot is not a PNG image or is too large."}
+    raw_label = payload.get("label")
+    label = " ".join(raw_label.split())[:200] if isinstance(raw_label, str) else ""
+    out = _model_path(target, ".png", label="screenshot")
+    try:
+        await asyncio.to_thread(out.parent.mkdir, parents=True, exist_ok=True)
+        await asyncio.to_thread(out.write_bytes, png)
+    except OSError as e:
+        logger.warning("show_cad_viewer: could not save the screenshot to %s", out, exc_info=True)
+        return {"ok": False, "error": str(e)}
+    token = next(
+        iter(_register_path_memory([str(out)], description="3D viewer screenshot (show_cad_viewer)", thread_id=target.thread_id)),
+        str(out),
+    )
+    target.screenshots.append((token, label))
+    logger.info("show_cad_viewer: saved a screenshot to %s", out)
+    await _offer_download(out)
+    return {"ok": True, "path": str(out), "token": token, "count": len(target.screenshots)}
 
 
 async def save_viewer_edits(payload: dict[str, Any]) -> dict[str, Any]:
@@ -2714,7 +2858,7 @@ async def _ask_selection(
                 # 基準穴の縁の当てはめ（縁の位置の係数・使う点）の初めの値（[cad_viewer] datum_hole_edge_fit・datum_hole_edge_sigma）。
                 "datum_hole_edge_fit": _hole_edge_settings(None, None)[0],
                 "datum_hole_edge_sigma": _hole_edge_settings(None, None)[1],
-                # 「保存」の STEP のバージョンの初めの値（[cad_viewer] step_write_schema。auto は元と同じ、元が STEP でなければ AP242）。
+                # 「保存」の STEP のバージョンの初めの値（[cad_viewer] step_write_schema。auto は元と同じ、元が STEP でない・版が分からなければ AP214）。
                 "step_write_schema": _step_schema(None),
                 # 右のパネルの AI（app.py の cad_viewer_ai）を出すか、1 回の指示で「操作 → 結果を見る」を繰り返す上限。
                 "ai_enabled": ai_enabled,

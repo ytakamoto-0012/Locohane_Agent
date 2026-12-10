@@ -375,6 +375,10 @@ def apply_view_edits(
         except (KeyError, TypeError, ValueError):
             continue
     out["edits"] = {"saved_at": saved_at, "color_changes": merge_color_changes(previous, color_changes, face_parts)}
+    # 表裏を反転した面（src/cad/normals.py。data の三角形・法線はもう反転してある）は、そのまま引き継ぐ。
+    flips = (data.get("edits") or {}).get("normal_flips")
+    if isinstance(flips, list) and flips:
+        out["edits"]["normal_flips"] = list(flips)
     return out
 
 

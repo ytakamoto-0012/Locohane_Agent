@@ -17,7 +17,7 @@
   shapes_to_viewer_data と同じ順になるので、ビューア用データの面の色をそのまま当てられる。cadquery が要る。
   元が STEP なら、読み直した XCAF の文書に変更を当てて書くので、PMI（GD&T）・レイヤー・材料・検証プロパティ・
   ユーザー定義属性・ヘッダー（作成者・組織・作成システム）も残る（src/cad/step_xcaf.py）。スキーマは
-  ``data["exportOptions"]["step_write_schema"]``（[cad_viewer] step_write_schema。auto は元と同じ、元が STEP でなければ AP242）。
+  ``data["exportOptions"]["step_write_schema"]``（[cad_viewer] step_write_schema。auto は元と同じ、元が STEP でない・版が分からなければ AP214）。
 - DXF → DXF（元のファイルの写しのレイヤーの色を変え、隠したレイヤーを非表示にする。面ごとの色は書けない）。
 - STL → 色付きバイナリ STL（VisCAM / SolidView 方式。面＝平面領域ごとの色）。numpy だけで動く。
 """
@@ -233,6 +233,56 @@ def _load_parts(data: dict[str, Any]):
     return parts
 
 
+def _normal_flips(data: dict[str, Any], n_faces: int) -> set[int]:
+    """ビューアで表裏を反転した面（edits.normal_flips。src/cad/normals.py）のうち、このモデルにあるもの。"""
+    from .normals import normal_flips
+
+    return {f for f in normal_flips(data) if f < n_faces}
+
+
+def reverse_faces(shape: Any, faces: list[Any]) -> Any:
+    """shape の中の面 faces（shape の中に出てくる面。向き・配置は問わない）の向きを逆にした形。
+
+    BRepTools_ReShape は向きだけの置き換えを無視するので、面を含む殻・立体・複合を作り直し、その面だけを
+    逆向きにして入れる（面・エッジの TShape はそのまま = 面に付いた色・PMI のラベルは同じ面として残る）。
+    """
+    from OCP.BRep import BRep_Builder
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopoDS import TopoDS_Iterator
+
+    targets = {f.TShape() for f in faces}
+    if not targets:
+        return shape
+    builder = BRep_Builder()
+
+    def contains(s: Any) -> bool:
+        from OCP.TopExp import TopExp_Explorer
+
+        e = TopExp_Explorer(s, TopAbs_FACE)
+        while e.More():
+            if e.Current().TShape() in targets:
+                return True
+            e.Next()
+        return False
+
+    def rebuild(s: Any) -> Any:
+        if s.ShapeType() == TopAbs_FACE:
+            return s.Reversed() if s.TShape() in targets else s
+        if not contains(s):
+            return s
+        # 子は親からの相対の向き・配置のまま（cumOri・cumLoc = False）取り出し、親の空の写しに入れ直す。
+        copy = s.EmptyCopied()
+        it = TopoDS_Iterator(s, False, False)
+        while it.More():
+            builder.Add(copy, rebuild(it.Value()))
+            it.Next()
+        copy.Closed(s.Closed())
+        copy.Orientable(s.Orientable())
+        return copy
+
+    return rebuild(shape)
+
+
 def _location(transform: np.ndarray):
     """4×4 の剛体変換 → cadquery の Location（部品の配置として書く）。"""
     import cadquery as cq
@@ -278,6 +328,7 @@ def _export_step(data: dict[str, Any], out: Path, fmt: str = "step", transform: 
     if part_info and len(part_info) != len(parts):
         raise ExportError("The original file has changed since it was shown (the number of parts differs). Show it again and save.")
     schema = str((data.get("exportOptions") or {}).get("step_write_schema") or "auto")
+    flips = _normal_flips(data, len(faces))
     if fmt == "step" and transform is None and (data.get("source") or {}).get("format") == "STEP" and parts and parts[0].label is not None:
         # 元が STEP なら、読み直した XCAF の文書に変更を当てて書く（PMI・レイヤー・材料・属性・ヘッダーを残す）。
         from .step_xcaf import export_step_xcaf
@@ -286,6 +337,13 @@ def _export_step(data: dict[str, Any], out: Path, fmt: str = "step", transform: 
             return export_step_xcaf(data, parts, face_map, out, schema)
         except ValueError as e:
             raise ExportError(str(e)) from e
+
+    if flips:
+        # ビューアで表裏を反転した面（edits.normal_flips）は、面の向きを逆にして書く。
+        for part in parts:
+            ids = [fi for fi in _ids_in(part.shape, TopAbs_FACE, face_map) if fi in flips]
+            if ids:
+                part.shape = reverse_faces(part.shape, [face_map.FindKey(fi + 1) for fi in ids])
 
     stem = Path((data.get("source") or {}).get("path") or "model").stem or "model"
     # 位置合わせした位置で書くときは、全体を 1 つの配置で動かす（面は元のまま = 面の色を当てられる）。
@@ -325,6 +383,8 @@ def _export_step(data: dict[str, Any], out: Path, fmt: str = "step", transform: 
     if fmt == "iges":
         _write_iges(doc, out, str(data.get("units") or "mm"))
         notes = ["Written as IGES (exact surfaces with colors and names; PMI is not written)."]
+        if flips:
+            notes.append(f"{len(flips)} face(s) are written with their normals reversed.")
         if transform is not None:
             notes.append("Written at the position aligned to ①.")
         if hidden:
@@ -338,6 +398,8 @@ def _export_step(data: dict[str, Any], out: Path, fmt: str = "step", transform: 
     text, _enc = step_p21.read_text(out)
     out.write_bytes(step_p21.escape_non_ascii(text).encode("ascii", "replace"))
     notes = [f"Written as STEP {({3: 'AP203', 4: 'AP214', 5: 'AP242'})[schema_id]}."]
+    if flips:
+        notes.append(f"{len(flips)} face(s) are written with their normals reversed.")
     if transform is not None:
         notes.append("Written at the position aligned to ①.")
     if hidden:

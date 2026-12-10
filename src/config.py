@@ -1154,7 +1154,7 @@ class Config:
         cad_viewer_screenshot_long_side_pixels: 指示付きで確定したときに撮るビューアの画面の長辺
             （ピクセル。[cad_viewer].screenshot_long_side_pixels）。PNG に保存して指示と一緒に LLM へ見せる。0 以下で撮らない。
         cad_viewer_step_write_schema: ビューアの「保存」で書く STEP のスキーマ（[cad_viewer].step_write_schema）。
-            auto（元の STEP と同じ、元が STEP でなければ AP242）・AP203・AP214・AP242。PMI（GD&T）は AP242 でだけ書ける。
+            auto（元の STEP と同じ、元が STEP でない・版が分からなければ AP214）・AP203・AP214・AP242。PMI（GD&T）は AP242 でだけ書ける。
         cad_viewer_cache_dir: CAD ファイルから作ったビューア用データのキャッシュの置き場（[cad_viewer].cache_dir。
             既定 ${common_data_dir}/cad_cache。src/cad/viewer_cache.py）。
         cad_viewer_hole_topology_tolerance: 開いたサーフェース・メッシュの穴を探すときのトポロジートレランス

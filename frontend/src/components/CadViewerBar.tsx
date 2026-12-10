@@ -53,7 +53,8 @@ import {
   MODEL_MARKS,
   splitGrid,
   splitLayoutsFor,
-  type SplitLayout
+  type SplitLayout,
+  flipFacesInData
 } from './cad/cadData';
 import type { CadScene, CadSceneColors, ViewName } from './cad/CadScene';
 import { applyView, captureView, type SavedView } from './cad/savedViews';
@@ -131,6 +132,8 @@ const BOX_MODES: { id: BoxMode; label: MessageKey; title: MessageKey }[] = [
 
 // 覚えておく計測の数の上限（古いものから消す。src/tools/cad_viewer.py の _MEASUREMENTS_MAX と同じ）。
 const MEASUREMENTS_MAX = 50;
+// 「スクリーンショット」で撮る画面の長辺の上限（ピクセル。画面がこれより小さければ画面の大きさのまま）。
+const SCREENSHOT_MAX_LONG_SIDE = 4096;
 
 // 要素の情報のうち、点（位置）と向きの項目（比較モデルの要素を ① の座標にするとき変換する）。
 // （円錐の apex・球の sphereCenter も計測の R に使うので変換する。動かさないと位置合わせ後の値が狂う。）
@@ -484,6 +487,8 @@ interface CadViewState {
   local_axis?: number;
   /** 「縫合」で穴・外周を求め直した（backend は求め直したデータを自動で保存する）。 */
   sewn?: boolean;
+  /** 「法線を反転」「法線をそろえる」で面の表裏を変えた（backend は変えたデータを自動で保存する）。 */
+  normals_changed?: boolean;
   /** 基準モデルとの偏差の公差（±）。基準モデルがあるときだけ（backend は統計をこの公差で求める）。 */
   deviation_tolerance?: number;
   /** 右のパネルの AI とのやり取り（確定のときだけ。backend はメインの AI へ伝える）。 */
@@ -681,7 +686,7 @@ function clampSection(data: CadData, axis: 0 | 1 | 2, v: number): number {
   return Math.min(hi, Math.max(lo, v));
 }
 
-/** STEP で書くときのスキーマ（src/tools/cad_viewer.py の _STEP_SCHEMAS。auto は元と同じ、元が STEP でなければ AP242）。 */
+/** STEP で書くときのスキーマ（src/tools/cad_viewer.py の _STEP_SCHEMAS。auto は元と同じ、元が STEP でない・版が分からなければ AP214）。 */
 type StepSchema = 'auto' | 'AP203' | 'AP214' | 'AP242';
 const STEP_SCHEMAS: StepSchema[] = ['auto', 'AP203', 'AP214', 'AP242'];
 function asStepSchema(v: string | undefined): StepSchema {
@@ -862,6 +867,19 @@ function CadViewerPanel({
   const [sewState, setSewState] = useState<{ kind: 'idle' } | { kind: 'sewing' } | { kind: 'error'; message: string }>({ kind: 'idle' });
   const [appliedSew, setAppliedSew] = useState(data.holes?.sewTolerance ?? 0);
   const sewnRef = useRef(false);
+  // 「法線を反転」「法線をそろえる」で面の表裏を変えたか（確定・閉じたときに backend へ伝える）と、変えた回数
+  // （data の三角形・法線・曲率を置き換えたので、それを読む memo を作り直す）。
+  const normalsChangedRef = useRef(false);
+  const [normalsVersion, setNormalsVersion] = useState(0);
+  const [normalsState, setNormalsState] = useState<{ kind: 'idle' } | { kind: 'busy' } | { kind: 'done'; count: number } | { kind: 'error'; message: string }>({
+    kind: 'idle'
+  });
+  // 「裏面を色分け」（三角形の裏側から見える所を裏面の色で描く）。
+  const [backFaces, setBackFaces] = useState(false);
+  // 「スクリーンショット」の状態（保存した @N と数、または失敗の理由）。
+  const [shotState, setShotState] = useState<{ kind: 'idle' } | { kind: 'busy' } | { kind: 'saved'; token: string; count: number } | { kind: 'error'; message: string }>({
+    kind: 'idle'
+  });
   // 縫合で data の穴・外周を書き換えたら増やす（穴・外周の一覧を使う表示を描き直すため）。
   const [topologyVersion, setTopologyVersion] = useState(0);
   // PMI の 3D ラベルを出すか（既定でオン。PMI の無いモデルでは何も出ない。モデルの組ごとに前回の状態を戻す）。
@@ -1049,7 +1067,9 @@ function CadViewerPanel({
   const loadedCurvature = useMemo(() => {
     if (!data.analysis?.k1 || !data.analysis.k2) return null;
     return { k1: decodeFloat32(data.analysis.k1), k2: decodeFloat32(data.analysis.k2) };
-  }, [data]);
+    // normalsVersion: 面の表裏を反転すると data.analysis の曲率を置き換える。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data, normalsVersion]);
   // 比較モデル ②③④ の曲率（① と同じ読み込みで求めた主曲率から。曲率の表示中だけ）。
   const loadedCompareCurvature = useMemo(
     () => comparisons.map((c, i) => (usable[i] && c.analysis?.k1 && c.analysis.k2 ? { k1: decodeFloat32(c.analysis.k1), k2: decodeFloat32(c.analysis.k2) } : null)),
@@ -1070,7 +1090,8 @@ function CadViewerPanel({
       loadedCurvature ? readPanelMesh(data.mesh, data.analysis?.normals, false) : null,
       ...comparisons.map((c, i) => (loadedCompareCurvature[i] ? readPanelMesh(c.mesh, c.analysis?.normals, false) : null))
     ];
-  }, [curvSmoothOn, data, comparisons, loadedCurvature, loadedCompareCurvature]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [curvSmoothOn, data, comparisons, loadedCurvature, loadedCompareCurvature, normalsVersion]);
   const curvSmoothKey = curvMeshes ? `${curvSmooth}|${curvMeshes.map((m) => m?.key ?? '').join('#')}` : '';
   const curvPool = useRef<PanelComputePool | null>(null);
   useEffect(() => {
@@ -1284,7 +1305,8 @@ function CadViewerPanel({
   const panelMeshes = useMemo<(PanelModelMesh | null)[] | null>(() => {
     if (!panelOpen) return null;
     return [readPanelMesh(data.mesh, data.analysis?.normals, true, data.source?.format), ...comparisons.map((c, i) => (usable[i] ? readPanelMesh(c.mesh, c.analysis?.normals, false) : null))];
-  }, [panelOpen, data, comparisons, usable]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [panelOpen, data, comparisons, usable, normalsVersion]);
   // 今の設定で求めるもの（モデルごとの仕事とキャッシュのキー）。求められないときはその理由。
   const panelRequest = useMemo(() => {
     if (!panel || !panelMeshes) return null;
@@ -2161,6 +2183,97 @@ function CadViewerPanel({
           ? t('cad.sewn', { tol: fmt(appliedSew), holes: data.holeList?.length ?? 0, outers: data.outerList?.length ?? 0 })
           : '';
 
+  // 法線（面の表裏）: 反転・そろえ（app.py の cad_viewer_normals、src/cad/normals.py）。backend が反転した面を返すので、
+  // 同じ書き換えを data にも当て（flipFacesInData）、三角形・法線を作り直す。対象は ① だけ（部品を選んでいればその面すべて）。
+  const selectedNormalFaces = useMemo(() => {
+    const out = new Set<number>();
+    for (const s of selection) {
+      if (s.model) continue;
+      if (s.kind === 'face') out.add(s.id);
+      else if (s.kind === 'part') data.faces.forEach((f, i) => f?.part === s.id && out.add(i));
+    }
+    return [...out];
+  }, [selection, data]);
+  const changeNormals = async (op: 'flip' | 'unify'): Promise<{ ok: boolean; count: number; message?: string }> => {
+    if (!saveId || normalsState.kind === 'busy') return { ok: false, count: 0, message: 'busy' };
+    if (op === 'flip' && !selectedNormalFaces.length) return { ok: false, count: 0, message: t('cad.normalsNoFaces') };
+    setNormalsState({ kind: 'busy' });
+    const action: IAction = {
+      id: '',
+      name: 'cad_viewer_normals',
+      payload: { save_id: saveId, op, faces: selectedNormalFaces },
+      label: '',
+      tooltip: '',
+      forId: '',
+      onClick: () => {}
+    };
+    try {
+      const r = (await client.callAction(action, sessionId))?.response;
+      if (!r?.ok) {
+        const message = String(r?.error ?? t('cad.normalsFailed'));
+        setNormalsState({ kind: 'error', message });
+        return { ok: false, count: 0, message };
+      }
+      const flipped = (Array.isArray(r.flipped) ? r.flipped : []).filter((x: unknown): x is number => typeof x === 'number');
+      if (flipped.length) {
+        flipFacesInData(data, flipped);
+        sceneRef.current?.reloadNormals();
+        normalsChangedRef.current = true;
+        setNormalsVersion((v) => v + 1);
+      }
+      setNormalsState({ kind: 'done', count: flipped.length });
+      return { ok: true, count: flipped.length };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : t('cad.normalsFailed');
+      setNormalsState({ kind: 'error', message });
+      return { ok: false, count: 0, message };
+    }
+  };
+  const normalsText =
+    normalsState.kind === 'busy'
+      ? t('cad.normalsBusy')
+      : normalsState.kind === 'error'
+        ? `${t('cad.normalsFailed')} ${normalsState.message}`
+        : normalsState.kind === 'done'
+          ? t('cad.normalsDone', { count: normalsState.count })
+          : '';
+  useEffect(() => {
+    sceneRef.current?.setBackFaceTint(backFaces);
+  }, [backFaces]);
+
+  // スクリーンショット（app.py の cad_viewer_screenshot）: 今の画面を画面の大きさのまま PNG にして保存し、@N に登録する
+  // （チャットにダウンロードボタンが出る。確定・閉じたときにメインの AI へ一覧を伝える）。label は何を撮ったかのメモ。
+  const takeScreenshot = async (label = ''): Promise<{ ok: boolean; token?: string; message?: string }> => {
+    if (!saveId || shotState.kind === 'busy') return { ok: false, message: 'busy' };
+    const image = sceneRef.current?.snapshot(SCREENSHOT_MAX_LONG_SIDE) ?? null;
+    if (!image) {
+      setShotState({ kind: 'error', message: t('cad.screenshotFailed') });
+      return { ok: false, message: t('cad.screenshotFailed') };
+    }
+    setShotState({ kind: 'busy' });
+    const action: IAction = { id: '', name: 'cad_viewer_screenshot', payload: { save_id: saveId, image, label }, label: '', tooltip: '', forId: '', onClick: () => {} };
+    try {
+      const r = (await client.callAction(action, sessionId))?.response;
+      if (!r?.ok) {
+        const message = String(r?.error ?? t('cad.screenshotFailed'));
+        setShotState({ kind: 'error', message });
+        return { ok: false, message };
+      }
+      setShotState({ kind: 'saved', token: String(r.token ?? r.path ?? ''), count: Number(r.count ?? 1) });
+      return { ok: true, token: String(r.token ?? r.path ?? '') };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : t('cad.screenshotFailed');
+      setShotState({ kind: 'error', message });
+      return { ok: false, message };
+    }
+  };
+  const shotText =
+    shotState.kind === 'saved'
+      ? t('cad.screenshotSaved', { token: shotState.token, count: shotState.count })
+      : shotState.kind === 'error'
+        ? `${t('cad.screenshotFailed')} ${shotState.message}`
+        : '';
+
   // 表示・非表示（CAD の「表示/非表示」と「表示/非表示空間の切り替え」）。
   const hiddenCount = hiddenItems.size + hiddenParts.size;
   /** 選んでいる要素を隠す（部品は部品ごと、ほかは要素ごと）。隠したものは選択から外す。 */
@@ -2279,6 +2392,7 @@ function CadViewerPanel({
       ...(saved ? { history: saved } : {}),
       ...(localAxis ? { local_axis: localAxis.id } : {}),
       ...(sewnRef.current ? { sewn: true } : {}),
+      ...(normalsChangedRef.current ? { normals_changed: true } : {}),
       ...(hasReference ? { deviation_tolerance: tolerance } : {})
     };
   };
@@ -2512,7 +2626,7 @@ function CadViewerPanel({
     };
     // deviationValues は位置を合わせ直すと変わる（そのときの位置で取り直す）。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [curvDiffOn, deviationValues]);
+  }, [curvDiffOn, deviationValues, normalsVersion]);
   // 位置合わせの「キャンセル」: backend の計算を止める（止まると cad_viewer_align が cancelled を返す）。
   const cancelAlign = () => {
     if (!saveId) return;
@@ -2789,6 +2903,8 @@ function CadViewerPanel({
   ];
   // 操作を当てる途中の await の後は、最新の描画の値・関数を読む（このレンダーの値は古くなる）。
   const aiLive = {
+    changeNormals,
+    takeScreenshot,
     selection,
     colors,
     hiddenParts,
@@ -3553,6 +3669,33 @@ function CadViewerPanel({
             lines.push(st.kind === 'saved' ? `${n}: saved ${st.path}${st.notes.length ? ` (${st.notes.join(' / ')})` : ''}` : st.kind === 'error' ? `${n}: error: ${st.message}` : `${n}: done`);
             break;
           }
+          case 'screenshot': {
+            if (!saveId) {
+              lines.push(`${n}: error: screenshots are not available`);
+              break;
+            }
+            await commit();
+            await waitRender();
+            const r = await aiLiveRef.current.takeScreenshot(typeof a.label === 'string' ? a.label : '');
+            lines.push(r.ok ? `${n}: saved screenshot ${r.token}` : `${n}: error: ${r.message}`);
+            break;
+          }
+          case 'normals': {
+            if (!saveId) {
+              lines.push(`${n}: error: changing normals is not available`);
+              break;
+            }
+            await commit();
+            await waitRender();
+            const r = await aiLiveRef.current.changeNormals(a.mode === 'flip' ? 'flip' : 'unify');
+            lines.push(r.ok ? `${n}: ${a.mode === 'flip' ? 'reversed' : 'unified, reversed'} ${r.count} face(s)` : `${n}: error: ${r.message}`);
+            break;
+          }
+          case 'back_faces': {
+            setBackFaces(a.on === true);
+            lines.push(`${n}: back faces ${a.on === true ? 'colored' : 'not colored'}`);
+            break;
+          }
           case 'zebra': {
             const L = aiLiveRef.current;
             let z: ZebraSettings = { ...L.zebra };
@@ -4189,6 +4332,33 @@ function CadViewerPanel({
               <button type="button" className="cad-viewer-chip" title={t('cad.showTitle')} disabled={hiddenCount === 0} onClick={enterHiddenSpace}>
                 {t('cad.show')}
               </button>
+              {saveId && kinds.includes('face') && (
+                <span className="cad-viewer-chip cad-viewer-normals" title={normalsText || t('cad.normalsTitle')}>
+                  {t('cad.normals')}
+                  <button
+                    type="button"
+                    className="cad-viewer-chip"
+                    title={t('cad.normalsFlipTitle')}
+                    disabled={!selectedNormalFaces.length || normalsState.kind === 'busy' || !!closing}
+                    onClick={() => void changeNormals('flip')}
+                  >
+                    {t('cad.normalsFlip')}
+                  </button>
+                  <button
+                    type="button"
+                    className="cad-viewer-chip"
+                    title={t('cad.normalsUnifyTitle')}
+                    disabled={normalsState.kind === 'busy' || !!closing}
+                    onClick={() => void changeNormals('unify')}
+                  >
+                    {normalsState.kind === 'busy' ? t('cad.normalsBusy') : t('cad.normalsUnify')}
+                  </button>
+                  <label title={t('cad.backFacesTitle')}>
+                    <input type="checkbox" checked={backFaces} onChange={(e) => setBackFaces(e.target.checked)} />
+                    {t('cad.backFaces')}
+                  </label>
+                </span>
+              )}
             </>
           )}
           {mode === 'hole' && (
@@ -4949,6 +5119,16 @@ function CadViewerPanel({
           {t('cad.close')}
         </button>
         <div className="cad-viewer-actions-right">
+          {(shotText || normalsText) && (
+            <span className={`cad-viewer-save-status${shotState.kind === 'error' || normalsState.kind === 'error' ? ' error' : ''}`} title={[normalsText, shotText].filter(Boolean).join(' / ')}>
+              {[normalsText, shotText].filter(Boolean).join(' / ')}
+            </span>
+          )}
+          {saveId && (
+            <button type="button" className="ask-form-cancel" title={t('cad.screenshotTitle')} disabled={shotState.kind === 'busy' || !!closing} onClick={() => void takeScreenshot()}>
+              {shotState.kind === 'busy' ? t('cad.screenshotBusy') : t('cad.screenshot')}
+            </button>
+          )}
           {saveText && (
             <span className={`cad-viewer-save-status${saveState.kind === 'error' || (saveState.kind === 'saved' && saveState.notes.length) ? ' error' : ''}`} title={saveText}>
               {saveText}
