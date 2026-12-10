@@ -1660,12 +1660,20 @@ async def _viewer_ai_compacted(
     if not should_compact(None, target.ai_last_usage, len(current), cfg):
         return current, base
     request = next((e["text"] for e in reversed(entries) if e["role"] == "user"), "")
+    if not request and target.ai_guard is not None:
+        # 今の指示が前の要約に入って送られてこない（同じ指示の続き）。前の手番で覚えた指示を使う
+        # （ai_guard[0] は "位置:文"）。空のまま渡すと、要約し直すたびに指示が要約の書きぶりで薄まる。
+        request = target.ai_guard[0].split(":", 1)[-1]
     messages = [AIMessage(content=e["text"]) if e["role"] == "ai" else HumanMessage(content=e["text"]) for e in current]
     model = None
     try:
         model = await build_model(_state._LLM_CONFIG, role=role)
         new = await maybe_compact(
-            messages, model, cfg, role="sub" if role == "sub" else "main", pinned_instruction="The user's current request in the 3D viewer: " + request
+            messages,
+            model,
+            cfg,
+            role="sub" if role == "sub" else "main",
+            pinned_instruction="The user's current request in the 3D viewer: " + request if request else None,
         )
     except Exception:  # noqa: BLE001 - 要約に失敗しても AI は動かす
         logger.warning("show_cad_viewer: could not compact the viewer AI conversation", exc_info=True)
@@ -1707,6 +1715,7 @@ async def viewer_ai_step(payload: dict[str, Any]) -> dict[str, Any]:
 
     from ..cad import viewer_ai
     from ..llm import ThinkingLoopDetected, aclose_model_client, build_model
+    from ..llm.loop_guard import LLM_CONNECTION_ERRORS
 
     if not _setting("cad_viewer_ai_enabled", True):
         return {"ok": False, "error": "The viewer AI is disabled in config.ini ([cad_viewer] ai_enabled=false)."}
@@ -1773,8 +1782,10 @@ async def viewer_ai_step(payload: dict[str, Any]) -> dict[str, Any]:
             response = await bound.ainvoke(messages_for(images, image_note))
         except ThinkingLoopDetected:
             raise
-        except Exception:
-            if not images:
+        except Exception as e:
+            # 接続の失敗・タイムアウトは画像のせいではない（画像なしでやり直すと待ち時間が倍になり、以後このビューアで
+            # 画像を見せられなくなる）ので、そのまま失敗にする。
+            if not images or isinstance(e, (*LLM_CONNECTION_ERRORS, asyncio.TimeoutError)):
                 raise
             # 画像を読めないモデル（llama-server を --mmproj なしで起動した等）は画像付きの呼び出しを断る。
             # 画像なしでやり直し、このビューアでは以後添えない。

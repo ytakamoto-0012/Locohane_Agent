@@ -418,17 +418,19 @@ def _clip(text: Any, limit: int) -> str:
 
 
 def validate_log(raw: Any) -> list[dict[str, str]]:
-    """ブラウザから来たやり取り（[{role: user|ai|result, text}]）を確かめる（知らない role・空は捨て、1 件ずつ縮める）。"""
+    """ブラウザから来たやり取り（[{role: user|ai|result, text}]）を確かめる（1 件ずつ縮める）。
+
+    件数は変えない（形の壊れた項目・空の発言は "(empty)" の結果に置き換える）。ブラウザは要約した先頭の件数
+    （log_base）を自分のやり取りの位置で数えるので、ここで捨てると要約した範囲がずれる。
+    """
     out: list[dict[str, str]] = []
     for item in raw if isinstance(raw, list) else []:
-        if not isinstance(item, dict):
+        role = item.get("role") if isinstance(item, dict) else None
+        text = _clip(item.get("text"), MAX_ENTRY_CHARS).strip() if isinstance(item, dict) else ""
+        if role not in ("user", "ai", "result") or not text:
+            out.append({"role": "result", "text": "(empty)"})
             continue
-        role = item.get("role")
-        if role not in ("user", "ai", "result"):
-            continue
-        text = _clip(item.get("text"), MAX_ENTRY_CHARS).strip()
-        if text:
-            out.append({"role": role, "text": text})
+        out.append({"role": role, "text": text})
     return out
 
 

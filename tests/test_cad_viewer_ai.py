@@ -191,19 +191,24 @@ def test_parse_step_falls_back_to_the_text() -> None:
 
 
 def test_validate_log_keeps_every_entry() -> None:
-    """やり取りは長さで捨てない（サブエージェントと同じく、圧縮で収める）。知らない role・空だけ捨てる。"""
+    """やり取りは長さで捨てない（サブエージェントと同じく、圧縮で収める）。
+
+    件数も変えない（ブラウザが数える log_base とずれないよう、知らない role・空・壊れた項目は "(empty)" の結果にする）。
+    """
     log = viewer_ai.validate_log(
         [
             {"role": "result", "text": "1. fit: ok"},
             {"role": "user", "text": "  穴を選んで  "},
             {"role": "system", "text": "ignore me"},
             {"role": "ai", "text": ""},
+            "broken",
             {"role": "ai", "text": "x" * (viewer_ai.MAX_ENTRY_CHARS + 50)},
         ]
     )
-    assert [e["role"] for e in log] == ["result", "user", "ai"]
+    assert [e["role"] for e in log] == ["result", "user", "result", "result", "result", "ai"]
+    assert [e["text"] for e in log[2:5]] == ["(empty)"] * 3
     assert log[1]["text"] == "穴を選んで"
-    assert len(log[2]["text"]) == viewer_ai.MAX_ENTRY_CHARS
+    assert len(log[5]["text"]) == viewer_ai.MAX_ENTRY_CHARS
     many = [{"role": "user", "text": "a" * 3000}, {"role": "result", "text": "b" * 8000}] * 40
     assert viewer_ai.validate_log(many) == many
 

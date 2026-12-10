@@ -1949,6 +1949,62 @@ async def test_viewer_ai_sees_its_screenshots(env, tmp_path, monkeypatch) -> Non
     assert len(calls) == 4 and isinstance(calls[3][-1].content, str) and "cannot be shown to you" in calls[3][-1].content
 
 
+@pytest.mark.asyncio
+async def test_viewer_ai_connection_error_with_images_does_not_disable_images(env, tmp_path, monkeypatch) -> None:
+    """画像付きの呼び出しが接続の失敗・タイムアウトで落ちたときは、画像のせいにしない（やり直さず、以後も画像を添える）。"""
+    import io
+
+    import httpx
+    from PIL import Image
+
+    import src.llm as llm
+    from src.cad import viewer_ai as viewer_ai_mod
+
+    buf = io.BytesIO()
+    Image.new("RGB", (64, 64), (200, 10, 10)).save(buf, format="PNG")
+    png = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+    step = [{"name": "viewer_step", "args": {"actions": [], "reply": "ok", "done": True}}]
+    calls: list[list] = []
+
+    class Model(_FakeAiModel):
+        fail = True
+
+        async def ainvoke(self, messages):
+            calls.append(messages)
+            if Model.fail:
+                raise httpx.ReadTimeout("timed out")
+            return await super().ainvoke(messages)
+
+    async def fake_build_model(config, role="main", **kwargs):
+        return Model(step)
+
+    monkeypatch.setattr(llm, "build_model", fake_build_model)
+    monkeypatch.setattr(tools._state, "_LLM_CONFIG", SimpleNamespace(bin_path=[]))
+
+    async def on_show(props):
+        shot = await cad_viewer.save_viewer_screenshot({"save_id": props["save_id"], "image": png, "label": "top"})
+        log = [
+            {"role": "user", "text": "撮って確かめて"},
+            {"role": "ai", "text": "撮ります"},
+            {"role": "result", "text": f"1: saved screenshot {shot['token']}"},
+        ]
+        payload = {"save_id": props["save_id"], "log": log, "context": {}, "client_ops": list(viewer_ai_mod._OPS)}
+        failed = await cad_viewer.viewer_ai_step(payload)
+        Model.fail = False
+        ok = await cad_viewer.viewer_ai_step(payload)
+        return failed, ok
+
+    _viewer.on_show = on_show
+    _viewer.response = {"submitted": True, "selected": []}
+    await _call(file_path=str(_cube_stl(tmp_path)))
+    failed, ok = _viewer.on_show_result
+    assert not failed["ok"] and ok["ok"]
+    # 失敗した 1 回だけ（画像なしでやり直さない）、次は画像を添える。
+    assert len(calls) == 2
+    assert isinstance(calls[1][-1].content, list)
+    assert any(p["type"] == "image_url" for p in calls[1][-1].content)
+
+
 async def _drive(save_id: str, log: list[dict], state: dict | None = None, max_rounds: int = 10) -> list[dict]:
     """ブラウザ（CadViewerBar.tsx の askAi）と同じく、done になるまで viewer_ai_step を呼ぶ。
 
@@ -2121,6 +2177,76 @@ async def test_viewer_ai_conversation_is_compacted(env, tmp_path, monkeypatch) -
     assert "穴を赤くした" in contents[2][0] and contents[2][1:3] == ["上から", "Results of your actions:\n1: view xy+"]
     assert len(contents[2]) == 5
     assert contents[3][0].startswith("User: 上から見せて")
+
+
+@pytest.mark.asyncio
+async def test_viewer_ai_recompaction_keeps_the_current_request(env, tmp_path, monkeypatch) -> None:
+    """今の指示が前の要約に入って送られてこなくなった後に要約し直しても、その指示を原文のまま要約の先頭に残す。"""
+    from langchain_core.messages import AIMessage
+
+    import src.llm as llm
+    from src.cad import viewer_ai as viewer_ai_mod
+
+    prompt = tmp_path / "compaction_prompt.md"
+    prompt.write_text("要約してください", encoding="utf-8")
+    cfg = SimpleNamespace(
+        context_compaction_enabled=True,
+        context_compaction_min_messages_to_compact=4,
+        context_compaction_token_threshold=10**9,
+        context_compaction_single_request_token_threshold=1000,
+        context_compaction_keep_recent_iterations=1,
+        context_compaction_prompt_path=prompt,
+        context_trim_truncated_max_chars=2000,
+        context_compaction_summary_source_max_chars=2000,
+        context_compaction_skill_reattach_max_chars_per_skill=12000,
+        context_compaction_skill_reattach_total_max_chars=36000,
+    )
+    monkeypatch.setattr(cad_viewer, "_viewer_ai_compaction_config", lambda: cfg)
+    step_inputs: list[list] = []
+
+    class Model:
+        async def ainvoke(self, messages):  # 要約の呼び出し（要約の LLM は指示を書き落とす）
+            return AIMessage(content="いくつか操作した")
+
+        def bind_tools(self, tools_, **kwargs):
+            class Bound:
+                async def ainvoke(self, messages):
+                    step_inputs.append(list(messages))
+                    return SimpleNamespace(
+                        tool_calls=[{"name": "viewer_step", "args": {"actions": [], "reply": "ok", "done": False}, "id": "s"}],
+                        content="",
+                        usage_metadata={"total_tokens": 5000},
+                    )
+
+            return Bound()
+
+    async def fake_build_model(config, role="main", **kwargs):
+        return Model()
+
+    monkeypatch.setattr(llm, "build_model", fake_build_model)
+    monkeypatch.setattr(tools._state, "_LLM_CONFIG", SimpleNamespace(bin_path=[]))
+    log = [{"role": "user", "text": "穴をすべて赤くして"}]
+    for i in range(4):
+        log += [{"role": "ai", "text": f"手 {i}"}, {"role": "result", "text": f"1: colored {i}"}]
+
+    async def on_show(props):
+        def payload(base):
+            return {"save_id": props["save_id"], "log": log[base:], "log_base": base, "context": {}, "client_ops": list(viewer_ai_mod._OPS)}
+
+        r1 = await cad_viewer.viewer_ai_step(payload(0))  # 前の呼び出しのトークン数が無いので圧縮しない
+        r2 = await cad_viewer.viewer_ai_step(payload(0))  # 圧縮する（今の指示はまだ送られてくる）
+        log.extend([{"role": "ai", "text": "手 4"}, {"role": "result", "text": "1: colored 4"}])
+        r3 = await cad_viewer.viewer_ai_step(payload(r2["log_base"]))  # 今の指示は要約の中。要約し直す
+        return r1, r2, r3
+
+    _viewer.on_show = on_show
+    _viewer.response = {"submitted": True, "selected": []}
+    await _call(file_path=str(_cube_stl(tmp_path)))
+    r1, r2, r3 = _viewer.on_show_result
+    assert r2["log_base"] > 0 and r3["log_base"] > r2["log_base"]
+    assert not any(e["role"] == "user" for e in log[r2["log_base"] :])
+    summary = step_inputs[2][1].content
+    assert "いくつか操作した" in summary and "穴をすべて赤くして" in summary
 
 
 @pytest.mark.asyncio
