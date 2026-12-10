@@ -22,10 +22,9 @@ from typing import Any
 
 # 1 回の手で受け付ける操作の数の上限（これを超えた分は捨てる）。
 MAX_ACTIONS_PER_STEP = 24
-# ブラウザから受け取るやり取りの数・1 件の文字数・全体の文字数の上限（古いものから捨てる）。
-MAX_LOG_ENTRIES = 60
-MAX_ENTRY_CHARS = 4000
-MAX_LOG_CHARS = 24000
+# ブラウザから受け取るやり取りの 1 件の文字数の上限（おかしな入力に備えるだけ。ツールの結果は 1 回 8000 文字までで、
+# 1 手で複数呼べば 1 件にまとまる）。やり取り全体の長さは、サブエージェントと同じ圧縮（context_compaction）で収める。
+MAX_ENTRY_CHARS = 200000
 # モデルの概要（ブラウザが作る JSON）の文字数の上限。
 MAX_CONTEXT_CHARS = 16000
 # 利用者への返事の文字数の上限。
@@ -34,6 +33,8 @@ MAX_REPLY_CHARS = 2000
 MAX_SCREENSHOT_IMAGES = 3
 # 結果の行のうち、スクリーンショットを撮った行（frontend の CadViewerBar.tsx が書く "N: saved screenshot @N"）。
 _SCREENSHOT_RESULT = re.compile(r"saved screenshot (\S+)")
+# 結果の行のうち、ツールを呼んだ行（src/tools/cad_viewer.py の _found_line が書く "tool 名前 {引数}: 結果"）。
+_TOOL_RESULT = re.compile(r"^tool (\S+) ", re.M)
 
 KINDS = ("face", "edge", "vertex", "part", "hole", "outer")
 VIEWS = ("iso", "xy+", "yz+", "zx+", "xy-", "yz-", "zx-")
@@ -431,66 +432,9 @@ def validate_log(raw: Any) -> list[dict[str, str]]:
     return out
 
 
-def normalize_log(raw: Any) -> list[dict[str, str]]:
-    """ブラウザから来たやり取りを確かめ、上限に収める（validate_log の後に fit_log）。"""
-    return fit_log(validate_log(raw))
-
-
 def with_summary(entries: list[dict[str, str]], summary: str, covered: int) -> list[dict[str, str]]:
     """先頭の covered 件を要約（role "summary"。context_compaction で作ったもの）に置き換えたやり取り。"""
     return [{"role": "summary", "text": summary}, *entries[covered:]]
-
-
-def fit_log(entries: list[dict[str, str]]) -> list[dict[str, str]]:
-    """やり取りを上限（MAX_LOG_CHARS・MAX_LOG_ENTRIES）に収める（古いものから捨てる）。
-
-    先頭が要約（role "summary"）なら、要約は必ず残し、残りをその分だけ小さい上限に収める。
-    """
-    if entries and entries[0]["role"] == "summary":
-        summary = entries[0]
-        rest = _fit(entries[1:], MAX_LOG_CHARS - len(summary["text"]), MAX_LOG_ENTRIES - 1, need_user_first=False)
-        return [summary, *rest]
-    return _fit(entries, MAX_LOG_CHARS, MAX_LOG_ENTRIES, need_user_first=True)
-
-
-def _fit(out: list[dict[str, str]], max_chars: int, max_entries: int, need_user_first: bool) -> list[dict[str, str]]:
-    # 最後の利用者の指示（今こなしている指示）は必ず残す。手を重ねると結果（query の一覧等）で上限を超え、
-    # 古いものから捨てると今の指示まで消えて、AI が何を頼まれたか分からなくなる（前の指示と取り違える）ため。
-    pin = max((i for i, item in enumerate(out) if item["role"] == "user"), default=None)
-    budget_chars = max_chars - (len(out[pin]["text"]) if pin is not None else 0)
-    budget_entries = max_entries - (1 if pin is not None else 0)
-    kept_idx: list[int] = []
-    total = 0
-    full = False
-    for idx in range(len(out) - 1, -1, -1):
-        if idx == pin:
-            kept_idx.append(idx)
-            continue
-        if full:
-            if pin is None or idx < pin:
-                break
-            continue
-        n = len(out[idx]["text"])
-        others = len(kept_idx) - (1 if pin is not None and pin in kept_idx else 0)
-        if (total + n > budget_chars or others >= budget_entries) and (kept_idx or pin is not None):
-            full = True
-            if pin is None or idx < pin:
-                break
-            continue
-        total += n
-        kept_idx.append(idx)
-    kept_idx.reverse()
-    kept: list[dict[str, str]] = []
-    for k, idx in enumerate(kept_idx):
-        kept.append(out[idx])
-        # 今の指示の直後の手を捨てたら、捨てたことを書いておく（結果の番号が飛んで見えるため）。
-        if idx == pin and k + 1 < len(kept_idx) and kept_idx[k + 1] != idx + 1:
-            kept.append({"role": "result", "text": "(the earlier steps for this request were omitted to save space)"})
-    # 先頭が利用者の発言になるまで捨てる（前の指示への返事・結果だけでは文脈が分からない）。要約の後ろなら
-    # 要約が文脈になるので捨てない。
-    while need_user_first and kept and kept[0]["role"] != "user":
-        kept.pop(0)
-    return kept
 
 
 def context_text(raw: Any) -> str:
@@ -525,6 +469,12 @@ def context_text(raw: Any) -> str:
     # それでも長ければ、状態を先に置いてから切る（切れるのはモデルの概要の側）。
     ordered = {"state": ctx.get("state"), **{k: v for k, v in ctx.items() if k != "state"}} if "state" in ctx else ctx
     return dump(ordered)[:MAX_CONTEXT_CHARS] + " …(truncated)"
+
+
+def latest_results_have_tool(log: list[dict[str, str]], name: str) -> bool:
+    """直前の手（最後の AI の発言より後の結果）に、ツール name を呼んだ行があるか。"""
+    last_ai = max((i for i, item in enumerate(log) if item["role"] == "ai"), default=-1)
+    return any(name in _TOOL_RESULT.findall(item["text"]) for item in log[last_ai + 1 :] if item["role"] == "result")
 
 
 def latest_screenshot_tokens(log: list[dict[str, str]]) -> list[str]:

@@ -1181,13 +1181,11 @@ class Config:
         cad_viewer_ai_model_role: その AI が使う接続先（main / sub。[cad_viewer].ai_model_role）。sub は [llm].sub_url が
             無ければメインと同じ接続先になる。
         cad_viewer_ai_max_rounds: 1 回の指示で、AI が「考える → ビューアで操作する → 結果を見る」を繰り返す周回の上限
-            （[cad_viewer].ai_max_rounds。1 以上、既定 10000 = 実質無制限。ループはブラウザが回し、周回ごとに LLM を 1 回呼ぶ）。
+            （[cad_viewer].ai_max_rounds。1 以上、既定 10000 = 実質無制限。ループはブラウザが回し、周回ごとに LLM を 1 回呼ぶ。
+            ツールを呼んだ周回も 1 周に数える。サブエージェントの ReAct ループの 1 周と同じ）。
         cad_viewer_ai_screenshot_long_side_pixels: その AI が screenshot で撮った画面を、次の手番に画像として見せるときの長辺
             （ピクセル。[cad_viewer].ai_screenshot_long_side_pixels）。見て視点を直せるようにする。0 以下で見せない
             （画像を読めないモデル向け。見せようとして断られたら、そのビューアでは自動で画像なしにする）。
-        cad_viewer_ai_tool_max_calls: その 1 周の中で、ビューアを操作する前にサーバーで呼べるツール（Read・Glob・Grep・Write・Edit・
-            analyze_image・スキル・ナレッジ）の回数の上限（[cad_viewer].ai_tool_max_calls。0 以上、既定 10000 = 実質無制限）。
-            0 でツールを持たせない（ビューアの操作だけ）。
         cad_viewer_ai_write_enabled: その AI に Write・Edit を持たせるか（[cad_viewer].ai_write_enabled）。持たせても、
             計画が承認されていなければ書けない（メインの AI と同じ）。
         cad_viewer_ai_skills_dirs: その AI 専用のスキルの置き場（[cad_viewer].ai_skills_dir。単一のパスか、
@@ -1773,7 +1771,6 @@ class Config:
     cad_viewer_ai_model_role: str = "sub"
     cad_viewer_ai_max_rounds: int = 10000
     cad_viewer_ai_screenshot_long_side_pixels: int = 768
-    cad_viewer_ai_tool_max_calls: int = 10000
     cad_viewer_ai_write_enabled: bool = True
     cad_viewer_ai_skills_dirs: list[Path] = field(default_factory=list)
     show_cad_viewer_timeout_seconds: int = 43200
@@ -5087,9 +5084,6 @@ def load_config(
         cad_viewer_ai_screenshot_long_side_pixels=max(
             0,
             int(os.getenv("CAD_VIEWER_AI_SCREENSHOT_LONG_SIDE_PIXELS", cad_viewer.get("ai_screenshot_long_side_pixels", 768))),
-        ),
-        cad_viewer_ai_tool_max_calls=max(
-            0, int(os.getenv("CAD_VIEWER_AI_TOOL_MAX_CALLS", cad_viewer.get("ai_tool_max_calls", 10000)))
         ),
         cad_viewer_ai_write_enabled=_as_bool(os.getenv("CAD_VIEWER_AI_WRITE_ENABLED", cad_viewer.get("ai_write_enabled", True))),
         cad_viewer_ai_skills_dirs=_as_dir_list_with_placeholders(

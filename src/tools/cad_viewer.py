@@ -761,6 +761,8 @@ async def _show_cad_viewer(
     finally:
         target = _SAVE_TARGETS.pop(save_id, None)
         _ALIGN_STATES.pop(save_id, None)
+        if target is not None and target.ai_guard is not None:
+            _clear_viewer_ai_guard(target.ai_guard[1])
         if align_state is not None:
             # 位置合わせの計算の途中で確定・閉じたときは、終わるのを待つ（終わった結果を LLM へ返す）。
             async with align_state.lock:
@@ -1002,9 +1004,16 @@ class _SaveTarget:
     screenshot_paths: dict[str, Path] = field(default_factory=dict)
     # ビューアの AI の接続先が画像付きの呼び出しを受け付けなかった（以後はこのビューアで画像を添えない）。
     ai_images_rejected: bool = False
-    # ビューアの AI のやり取りの要約（context_compaction）。(要約したブラウザのやり取りの件数, その部分の指紋, 要約)。
-    # ループはブラウザが回し、毎回やり取り全体を送ってくるので、先頭が同じならその部分を要約に置き換えて LLM へ渡す。
-    ai_summary: tuple[int, str, str] | None = None
+    # ビューアの AI のやり取りの要約（context_compaction）。(要約したやり取りの件数, 要約)。ブラウザは要約した先頭の
+    # 件数（log_base）を覚え、次からはその後ろだけを送ってくるので、ここで要約を先頭に付けて LLM へ渡す。
+    ai_summary: tuple[int, str] | None = None
+    # analyze_image で読み込んだ画像（(説明, data URL) の並び）。ツールは 1 周で実行して結果をブラウザへ返すので、
+    # 画像は次の周回に添える。
+    ai_pending_images: list[tuple[str, str]] = field(default_factory=list)
+    # 重複呼び出しのガードの記録の範囲（(今の指示の位置と文, 範囲の名前)）。サブエージェントの 1 回の実行と同じく、1 つの指示の間だけ効かせる。
+    ai_guard: tuple[str, str] | None = None
+    # 前の手番のやり取りの件数（要約した分を含む）。減ったら「会話を消す」をしたので、ガードの記録も消す。
+    ai_log_total: int = 0
     # ビューアの AI の直前の呼び出しのトークン数（usage_metadata。圧縮するかを決める）。
     ai_last_usage: dict | None = None
     # 書き出しの最中に持つ（同じビューアの保存を 1 つずつにし、確定したときに書き出しの終わりを待つため）。
@@ -1405,14 +1414,19 @@ async def _viewer_ai_images(target: _SaveTarget, log: list[dict[str, str]]) -> t
     """
     from ..cad import viewer_ai
 
+    # 前の周回で analyze_image が読み込んだ画像（その結果の行が、今の手番の直前にあるときだけ。停止して別の指示に
+    # なったら添えない）。
+    pending, target.ai_pending_images = target.ai_pending_images, []
+    images: list[tuple[str, str]] = pending if pending and viewer_ai.latest_results_have_tool(log, "analyze_image") else []
+    if images and target.ai_images_rejected:
+        images = []
     tokens = viewer_ai.latest_screenshot_tokens(log)
     if not tokens:
-        return [], ""
+        return images, ""
     long_side = _ai_screenshot_long_side()
     if long_side <= 0 or target.ai_images_rejected:
-        return [], "" if long_side <= 0 else _AI_IMAGES_REJECTED_NOTE
+        return images, "" if long_side <= 0 else _AI_IMAGES_REJECTED_NOTE
     labels = dict(target.screenshots)
-    images: list[tuple[str, str]] = []
     for token in tokens:
         path = target.screenshot_paths.get(token)
         if path is None:
@@ -1427,11 +1441,8 @@ async def _viewer_ai_images(target: _SaveTarget, log: list[dict[str, str]]) -> t
     return images, ""
 
 
-# ビューアの AI がツール（検索・書き込み）を呼んだ結果を、その手番で見せる長さの上限（1 回分）。
+# ビューアの AI がツールを呼んだ結果の長さの上限（1 回分）。結果はやり取りに残し、次の周回の AI が見る。
 _AI_TOOL_RESULT_MAX_CHARS = 8000
-# そのうち、やり取りに残す（次の手番に見せる）長さの上限（1 回分と、1 手の合計）。
-_AI_FOUND_LINE_MAX_CHARS = 1500
-_AI_FOUND_MAX_CHARS = 3500
 
 
 # Write・Edit が計画の承認が無いときに返すエラーの頭（src/tools/file_edit_tools.py の _NOT_APPROVED）。
@@ -1446,11 +1457,6 @@ _AI_WRITE_NOT_APPROVED = (
 
 def _clip_text(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
-
-
-def _viewer_ai_tool_max_calls() -> int:
-    """ビューアの AI が 1 周の中でツールを呼べる回数（[cad_viewer] ai_tool_max_calls。0 で持たせない）。"""
-    return max(0, int(_setting("cad_viewer_ai_tool_max_calls", 10000) or 0))
 
 
 def _viewer_ai_skill_roots() -> list[Path]:
@@ -1491,8 +1497,6 @@ def _viewer_ai_tools(skills: list[Any] | None = None) -> list[Any]:
     スキルに絞った複製）・read_skill_file・run_script（と、コードの実行が有効なら execute_python_code）。
     スキルの置き場は呼ぶ側が _state._SKILL_SCOPE で手番の間だけ差し替える。
     """
-    if _viewer_ai_tool_max_calls() <= 0:
-        return []
     from .glob_tool import glob_tool
     from .grep_tool import grep_tool
     from .read_tool import read_tool
@@ -1554,8 +1558,8 @@ _AI_IMAGE_UNREADABLE = (
 async def _run_viewer_ai_tool(tool_obj: Any, args: Any, target: _SaveTarget) -> tuple[str, dict | None]:
     """ツールを 1 回実行した結果（文字列。失敗も "Error: ..." の文字列にする）と、見せる画像（analyze_image。無ければ None）。"""
     if tool_obj.name == "analyze_image":
-        # メインの AI の analyze_image は同じ画像の 2 回目を断る（会話全体で 1 回）。ビューアの AI は手番ごとに会話を
-        # 組み直し、見せた画像は次の手番に残らないので、ガードを通さずに読み込む（チャットへの表示もしない）。
+        # メインの AI の analyze_image は同じ画像の 2 回目を断る（会話全体で 1 回）。ビューアの AI は周回ごとに会話を
+        # 組み直し、見せた画像は次の周回の 1 回だけ添えるので、ガードを通さずに読み込む（チャットへの表示もしない）。
         if target.ai_images_rejected:
             return _AI_IMAGE_UNREADABLE, None
         from .analyze_image import load_image
@@ -1581,15 +1585,31 @@ async def _run_viewer_ai_tool(tool_obj: Any, args: Any, target: _SaveTarget) -> 
 
 
 def _found_line(name: str, args: Any, out: str) -> str:
-    """やり取りに残すツールの 1 件（"tool Grep {...}: 結果の頭"）。"""
+    """やり取りに残すツールの 1 件（"tool Grep {...}: 結果"。結果は _run_viewer_ai_tool で上限に収めたもの）。"""
     arg_text = json.dumps(args if isinstance(args, dict) else {}, ensure_ascii=False)
-    return _clip_text(f"tool {name} {_clip_text(arg_text, 300)}: {out}", _AI_FOUND_LINE_MAX_CHARS)
+    return f"tool {name} {_clip_text(arg_text, 300)}: {out}"
 
 
-def _log_fingerprint(entries: list[dict[str, str]]) -> str:
-    import hashlib
+def _clear_viewer_ai_guard(scope: str) -> None:
+    """重複呼び出しのガードの記録（ビューアの AI の 1 つの指示の分）を消す。"""
+    for base_key in ("file_tools_call_signatures", "analyze_image_call_signatures"):
+        try:
+            cl.user_session.set(f"{base_key}_{scope}", None)
+        except Exception:  # noqa: BLE001 - 記録の片付けに失敗しても動かす
+            pass
 
-    return hashlib.sha256(json.dumps(entries, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+def _viewer_ai_guard_scope(target: _SaveTarget, request: str) -> str:
+    """重複呼び出しのガードの記録の範囲。サブエージェントの 1 回の実行と同じく、1 つの指示の間だけ効かせる
+    （指示が変わったら前の記録を消して新しい範囲にする）。"""
+    if target.ai_guard is not None and target.ai_guard[0] == request:
+        return target.ai_guard[1]
+    if target.ai_guard is not None:
+        _clear_viewer_ai_guard(target.ai_guard[1])
+    scope = f"viewer_ai_{uuid.uuid4().hex}"
+    target.ai_guard = (request, scope)
+    return scope
+
 
 
 def _viewer_ai_compaction_config() -> Any:
@@ -1604,38 +1624,41 @@ def _viewer_ai_compaction_config() -> Any:
         from ..subagent import _subagent_compaction_config
 
         return _subagent_compaction_config(cfg)
-    except Exception:  # noqa: BLE001 - 圧縮できなくても AI は動かす（fit_log で古いものから捨てる）
+    except Exception:  # noqa: BLE001 - 圧縮できなくても AI は動かす
         logger.warning("show_cad_viewer: could not prepare the compaction settings for the viewer AI", exc_info=True)
         return None
 
 
-async def _viewer_ai_compacted(target: _SaveTarget, entries: list[dict[str, str]], role: str) -> list[dict[str, str]]:
-    """ビューアの AI のやり取りに要約（context_compaction）を当てたもの。
+async def _viewer_ai_compacted(
+    target: _SaveTarget, entries: list[dict[str, str]], base: int, role: str
+) -> tuple[list[dict[str, str]], int]:
+    """ビューアの AI のやり取りに要約（context_compaction）を当てたものと、要約した先頭の件数（log_base）。
 
-    前に要約した部分（ブラウザが送ってくるやり取りの先頭）は要約に置き換える。直前の呼び出しのトークン数が
-    [context_compaction.subagent] の閾値を超えていたら、src/context_compaction.py の maybe_compact で古い部分を
-    要約し直す（今の指示は原文のまま要約の先頭に付ける）。「会話を消す」等でやり取りの先頭が変わったら要約は捨てる。
+    ブラウザは前に要約した先頭の base 件を送らないので、その分は要約を先頭に付ける。直前の呼び出しのトークン数が
+    [context_compaction.subagent] の閾値を超えていたら、サブエージェントと同じく src/context_compaction.py の
+    maybe_compact で古い部分を要約し直す（今の指示は原文のまま要約の先頭に付ける）。base が 0（「会話を消す」の後等）
+    なら前の要約は捨てる。
     """
     from ..cad import viewer_ai
 
-    covered = 0
-    if target.ai_summary is not None:
-        n, fingerprint, _text = target.ai_summary
-        if len(entries) >= n and _log_fingerprint(entries[:n]) == fingerprint:
-            covered = n
-        else:
-            target.ai_summary = None
-    current = viewer_ai.with_summary(entries, target.ai_summary[2], covered) if target.ai_summary else entries
+    if base <= 0:
+        target.ai_summary = None
+        base = 0
+    elif target.ai_summary is None or target.ai_summary[0] != base:
+        # サーバーを再起動した等で要約が無い。送られてきた分だけで続ける（ブラウザは base を覚えたまま）。
+        logger.warning("show_cad_viewer: the viewer AI summary for the first %d entries is missing", base)
+    summary = target.ai_summary[1] if target.ai_summary is not None and target.ai_summary[0] == base else ""
+    current = viewer_ai.with_summary(entries, summary, 0) if summary else entries
     cfg = _viewer_ai_compaction_config()
     if cfg is None:
-        return current
+        return current, base
     from langchain_core.messages import AIMessage, HumanMessage
 
     from ..context_compaction import maybe_compact, should_compact
     from ..llm import aclose_model_client, build_model
 
     if not should_compact(None, target.ai_last_usage, len(current), cfg):
-        return current
+        return current, base
     request = next((e["text"] for e in reversed(entries) if e["role"] == "user"), "")
     messages = [AIMessage(content=e["text"]) if e["role"] == "ai" else HumanMessage(content=e["text"]) for e in current]
     model = None
@@ -1646,20 +1669,21 @@ async def _viewer_ai_compacted(target: _SaveTarget, entries: list[dict[str, str]
         )
     except Exception:  # noqa: BLE001 - 要約に失敗しても AI は動かす
         logger.warning("show_cad_viewer: could not compact the viewer AI conversation", exc_info=True)
-        return current
+        return current, base
     finally:
         if model is not None:
             await aclose_model_client(model)
     if not new:
-        return current
-    summary = new[0].content if isinstance(new[0].content, str) else str(new[0].content)
-    # 要約に置き換えたのは current の先頭の (len(current) - 残した件数) 件。前の要約があれば、その 1 件がブラウザの covered 件に当たる。
+        return current, base
+    text = new[0].content if isinstance(new[0].content, str) else str(new[0].content)
+    # 要約に置き換えたのは current の先頭の (len(current) - 残した件数) 件。前の要約があれば、そのうち 1 件は前の要約。
     replaced = len(current) - (len(new) - 1)
-    raw_covered = covered + replaced - (1 if covered else 0)
-    target.ai_summary = (raw_covered, _log_fingerprint(entries[:raw_covered]), summary)
+    covered = min(len(entries), max(0, replaced - (1 if summary else 0)))
+    new_base = base + covered
+    target.ai_summary = (new_base, text)
     target.ai_last_usage = None
-    logger.info("show_cad_viewer: compacted the viewer AI conversation (%d of %d entries summarized)", raw_covered, len(entries))
-    return viewer_ai.with_summary(entries, summary, raw_covered)
+    logger.info("show_cad_viewer: compacted the viewer AI conversation (%d entries summarized)", new_base)
+    return viewer_ai.with_summary(entries, text, covered), new_base
 
 
 async def viewer_ai_step(payload: dict[str, Any]) -> dict[str, Any]:
@@ -1667,18 +1691,21 @@ async def viewer_ai_step(payload: dict[str, Any]) -> dict[str, Any]:
 
     ビューアを出している間、メインの AI はこのツールの答えを待って止まっているので、ここで LLM を単発で呼ぶ
     （[cad_viewer] ai_model_role の接続先）。ループはブラウザが回す（操作を当てた結果を log に足して、また呼ぶ）。
+    1 手は LLM 1 回。ツール（Read・スキル等）を呼んだら、ここで実行して結果を found で返し、done を false にする
+    （ブラウザが結果をやり取りに足して次の周回を頼む）。サブエージェントの ReAct ループの 1 周と同じで、回数の上限は
+    周回の上限（[cad_viewer] ai_max_rounds）だけ。やり取りの長さはサブエージェントと同じ圧縮（[context_compaction.subagent]）で収める。
 
     Args:
-        payload: save_id、log（[{role: user|ai|result, text}]）、context（ブラウザが作ったモデルの概要と今の状態）。
+        payload: save_id、log（[{role: user|ai|result, text}]。要約した先頭の log_base 件を除いたもの）、
+            log_base（要約した先頭の件数）、context（ブラウザが作ったモデルの概要と今の状態）。
 
     Returns:
-        {"ok": True, "actions", "reply", "done", "dropped", "found"} か {"ok": False, "error"}。found は検索のツールで
-        調べたこと（ツール・引数・結果の頭。無ければ空文字）。
+        {"ok": True, "actions", "reply", "done", "dropped", "found", "log_base"} か {"ok": False, "error"}。
+        found は呼んだツールとその結果（無ければ空文字）。log_base は要約した先頭の件数（ブラウザは次からその後ろだけを送る）。
     """
-    from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+    from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
     from ..cad import viewer_ai
-    from ..images import image_followup_message
     from ..llm import ThinkingLoopDetected, aclose_model_client, build_model
 
     if not _setting("cad_viewer_ai_enabled", True):
@@ -1695,21 +1722,32 @@ async def viewer_ai_step(payload: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(client_ops, list) or not viewer_ai.client_supports_all(client_ops):
         return {"ok": False, "error": t("cad.ai_reload")}
     entries = viewer_ai.validate_log(payload.get("log"))
-    if not any(item["role"] == "user" for item in entries):
+    raw_base = payload.get("log_base")
+    base = raw_base if isinstance(raw_base, int) and not isinstance(raw_base, bool) and raw_base > 0 else 0
+    if not any(item["role"] == "user" for item in entries) and not (base and target.ai_summary):
         return {"ok": False, "error": "There is no request for the AI."}
     if _state._LLM_CONFIG is None:
         return {"ok": False, "error": "The LLM is not configured."}
     role = "sub" if str(_setting("cad_viewer_ai_model_role", "sub")) == "sub" else "main"
-    log = viewer_ai.fit_log(await _viewer_ai_compacted(target, entries, role))
+    sent_base = base
+    log, base = await _viewer_ai_compacted(target, entries, base, role)
     kinds = {"system": SystemMessage, "user": HumanMessage, "assistant": AIMessage}
     context = viewer_ai.context_text(payload.get("context"))
     images, image_note = await _viewer_ai_images(target, log)
-    skill_roots, skills = (await asyncio.to_thread(_viewer_ai_skills)) if _viewer_ai_tool_max_calls() > 0 else ([], [])
+    skill_roots, skills = await asyncio.to_thread(_viewer_ai_skills)
     viewer_tools = _viewer_ai_tools(skills)
     extra_system = await asyncio.to_thread(_viewer_ai_tools_note, target, viewer_tools, skills) if viewer_tools else ""
-    # この手番の間だけ、スキルの置き場をビューアの AI のもの（専用・同梱）にし、重複ガードの記録を手番ごとに分ける
-    # （手番ごとに会話を組み直すので、前の手番で読んだスキル・ファイル・画像をもう一度読めるように）。
-    guard_scope = f"viewer_ai_{uuid.uuid4().hex}"
+    # この手番の間だけ、スキルの置き場をビューアの AI のもの（専用・同梱）にし、重複ガードの記録を今の指示の分にする
+    # （サブエージェントの 1 回の実行と同じく、1 つの指示の間だけ効かせる）。
+    total = sent_base + len(entries)
+    if total < target.ai_log_total and target.ai_guard is not None:
+        _clear_viewer_ai_guard(target.ai_guard[1])
+        target.ai_guard = None
+    target.ai_log_total = total
+    last_user = max((i for i, e in enumerate(entries) if e["role"] == "user"), default=None)
+    # 今の指示が要約に入った（送られてこない）ときは、前の手番と同じ指示の続き。
+    request = f"{sent_base + last_user}:{entries[last_user]['text']}" if last_user is not None else (target.ai_guard[0] if target.ai_guard else "")
+    guard_scope = _viewer_ai_guard_scope(target, request)
     scope_tokens = (
         # スキルの置き場が 1 つも無い（専用・同梱ともフォルダが無い）ときは差し替えない（空にすると analyze_image の
         # 相対パスの解決等が init_tools 前と同じ扱いになる。スキルのツールは持たせないので、メインの置き場は見えない）。
@@ -1725,16 +1763,14 @@ async def viewer_ai_step(payload: dict[str, Any]) -> dict[str, Any]:
 
     model = None
     found: list[str] = []
+    pending: list[tuple[str, str]] = []
     try:
         model = await build_model(_state._LLM_CONFIG, role=role)
-        # llama-server は特定の関数名を指す tool_choice を無視するので、関数を 1 つに絞って "required" にする
-        # （src/context_compaction.py の force_thread_note と同じ）。検索のツールを持たせるときも "required" にして、
-        # 本文だけの返事（何もしない）を減らす。検索の回数を使い切ったら viewer_step だけにする。
-        step_only = model.bind_tools([viewer_ai.tool_schema()], tool_choice="required")
-        bound = model.bind_tools([viewer_ai.tool_schema(), *viewer_tools], tool_choice="required") if viewer_tools else step_only
-        messages = messages_for(images, image_note)
+        # llama-server は特定の関数名を指す tool_choice を無視するので、"required" にして本文だけの返事（何もしない）を減らす
+        # （src/context_compaction.py の force_thread_note と同じ）。
+        bound = model.bind_tools([viewer_ai.tool_schema(), *viewer_tools], tool_choice="required")
         try:
-            response = await bound.ainvoke(messages)
+            response = await bound.ainvoke(messages_for(images, image_note))
         except ThinkingLoopDetected:
             raise
         except Exception:
@@ -1742,54 +1778,29 @@ async def viewer_ai_step(payload: dict[str, Any]) -> dict[str, Any]:
                 raise
             # 画像を読めないモデル（llama-server を --mmproj なしで起動した等）は画像付きの呼び出しを断る。
             # 画像なしでやり直し、このビューアでは以後添えない。
-            logger.warning("show_cad_viewer: the viewer AI call with screenshot images failed; retrying without images", exc_info=True)
+            logger.warning("show_cad_viewer: the viewer AI call with images failed; retrying without images", exc_info=True)
             target.ai_images_rejected = True
-            messages = messages_for([], _AI_IMAGES_REJECTED_NOTE)
-            response = await bound.ainvoke(messages)
-        # 検索のツールを呼んだら、ここで実行して結果を見せ、もう一度考えさせる（viewer_step を呼ぶまで、上限の回数まで）。
+            response = await bound.ainvoke(messages_for([], _AI_IMAGES_REJECTED_NOTE))
+        # ツールを呼んだら、ここで実行して結果を返す（ブラウザがやり取りに足し、次の周回で AI が見る）。
         by_name = {tl.name: tl for tl in viewer_tools}
-        budget = _viewer_ai_tool_max_calls()
-        # 回数を使い切った後も検索を呼び続けるモデルで止まらないよう、考え直させる回数にも上限を置く。
-        for _ in range(budget + 2 if viewer_tools else 0):
-            calls = [c for c in (getattr(response, "tool_calls", None) or []) if isinstance(c, dict)]
-            searches = [c for c in calls if c.get("name") in by_name]
-            if not searches or any(c.get("name") == "viewer_step" for c in calls):
-                break
-            messages = [*messages, response]
-            followups: list[Any] = []
-            for call in calls:
-                artifact = None
-                if call.get("name") in by_name and budget > 0:
-                    budget -= 1
-                    out, artifact = await _run_viewer_ai_tool(by_name[call["name"]], call.get("args"), target)
-                    found.append(_found_line(call["name"], call.get("args"), out))
-                elif call.get("name") in by_name:
-                    out = "Error: no more tool calls in this turn. Call viewer_step now with what you found."
-                else:
-                    out = f"Error: unknown function {call.get('name')!r}."
-                messages.append(ToolMessage(content=out, tool_call_id=str(call.get("id") or "")))
-                if (followup := image_followup_message(artifact)) is not None:
-                    followups.append(followup)
-            # analyze_image で読み込んだ画像は、メインの AI と同じくツールの結果の直後に画像付きの発言として見せる。
-            current = step_only if budget <= 0 else bound
-            try:
-                response = await current.ainvoke([*messages, *followups])
-                messages = [*messages, *followups]
-            except ThinkingLoopDetected:
-                raise
-            except Exception:
-                if not followups:
-                    raise
-                logger.warning("show_cad_viewer: the viewer AI call with images failed; retrying without images", exc_info=True)
-                target.ai_images_rejected = True
-                messages = [*messages, HumanMessage(content=_AI_IMAGE_UNREADABLE)]
-                response = await current.ainvoke(messages)
+        for call in [c for c in (getattr(response, "tool_calls", None) or []) if isinstance(c, dict)]:
+            name = call.get("name")
+            if name == "viewer_step":
+                continue
+            if name not in by_name:
+                found.append(_found_line(str(name), call.get("args"), f"Error: unknown function {name!r}."))
+                continue
+            out, artifact = await _run_viewer_ai_tool(by_name[name], call.get("args"), target)
+            found.append(_found_line(name, call.get("args"), out))
+            if isinstance(artifact, dict) and artifact.get("image_url"):
+                pending.append((f"Image loaded by analyze_image ({artifact.get('ref') or call.get('args')}):", artifact["image_url"]))
     except ThinkingLoopDetected:
         logger.warning("show_cad_viewer: the viewer AI got stuck in a thinking loop")
-        return {"ok": False, "error": "The AI got stuck while thinking. Try a shorter or clearer request."}
+        return {"ok": False, "error": "The AI got stuck while thinking. Try a shorter or clearer request.", "log_base": base}
     except Exception as e:  # noqa: BLE001 - LLM の接続・応答の失敗はビューアに出す（ビューアは閉じない）
         logger.warning("show_cad_viewer: the viewer AI call failed", exc_info=True)
-        return {"ok": False, "error": f"The AI could not be reached ({type(e).__name__}: {e})."}
+        # 要約した後で失敗しても、要約した件数は返す（ブラウザが次に送るやり取りを要約に合わせる）。
+        return {"ok": False, "error": f"The AI could not be reached ({type(e).__name__}: {e}).", "log_base": base}
     finally:
         # 1 手ごとに作る使い捨てのモデルなので、成功・失敗にかかわらずその接続だけを閉じる（指示のたびに最大
         # ai_max_rounds 個の接続が残らないように。タイムアウト等で応答の途中なら、llama-server 側の生成も止まる）。
@@ -1798,15 +1809,14 @@ async def viewer_ai_step(payload: dict[str, Any]) -> dict[str, Any]:
         _state._GUARD_SCOPE.reset(scope_tokens[1])
         if scope_tokens[0] is not None:
             _state._SKILL_SCOPE.reset(scope_tokens[0])
-        for base_key in ("file_tools_call_signatures", "analyze_image_call_signatures"):
-            try:
-                cl.user_session.set(f"{base_key}_{guard_scope}", None)
-            except Exception:  # noqa: BLE001 - 記録の片付けに失敗しても答えは返す
-                pass
+    target.ai_pending_images = pending
     usage = getattr(response, "usage_metadata", None)
     target.ai_last_usage = dict(usage) if isinstance(usage, dict) else None
     step_calls = [c for c in (getattr(response, "tool_calls", None) or []) if isinstance(c, dict) and c.get("name") == "viewer_step"]
-    step = viewer_ai.parse_step(step_calls, getattr(response, "content", ""))
+    step = viewer_ai.parse_step(step_calls, getattr(response, "content", "") if not found or step_calls else "")
+    if found:
+        # ツールの結果をまだ見ていないので、終えずにもう 1 周させる。
+        step["done"] = False
     logger.info(
         "show_cad_viewer: viewer AI step: %d tool call(s), %d action(s) %s, done=%s, dropped=%d",
         len(found),
@@ -1815,9 +1825,7 @@ async def viewer_ai_step(payload: dict[str, Any]) -> dict[str, Any]:
         step["done"],
         len(step["dropped"]),
     )
-    # 検索で分かったことはブラウザが結果（result）としてやり取りに残す（ループはブラウザが回すので、ここで見せた
-    # ツールの結果は次の手番に残らない。残さないと同じ検索を繰り返す）。
-    return {"ok": True, **step, "found": _clip_text("\n".join(found), _AI_FOUND_MAX_CHARS)}
+    return {"ok": True, **step, "found": "\n".join(found), "log_base": base}
 
 
 _STEP_SCHEMAS = ("auto", "AP203", "AP214", "AP242")

@@ -2889,6 +2889,10 @@ function CadViewerPanel({
   const [aiLog, setAiLog] = useState<AiLogEntry[]>([]);
   const [aiBusy, setAiBusy] = useState<CadAiBusy | null>(null);
   const aiLogRef = useRef<AiLogEntry[]>([]);
+  // サーバーが要約した、AI へ送るやり取り（logForAi）の先頭の件数（log_base）。次からはその後ろだけを送る。
+  const aiLogBase = useRef(0);
+  // 「会話を消す」の回数（消す前に頼んだ答えの log_base を使わないため）。
+  const aiClears = useRef(0);
   // 走っているループの番号（停止・会話を消す・確定で進め、古いループの答えを捨てる）。
   const aiRun = useRef(0);
   const pushAi = (e: AiLogEntry) => {
@@ -4036,14 +4040,23 @@ function CadViewerPanel({
     const action: IAction = {
       id: '',
       name: 'cad_viewer_ai',
-      payload: { save_id: saveId, log: logForAi(aiLogRef.current), context, client_ops: CLIENT_OPS },
+      payload: {
+        save_id: saveId,
+        log: logForAi(aiLogRef.current).slice(aiLogBase.current),
+        log_base: aiLogBase.current,
+        context,
+        client_ops: CLIENT_OPS
+      },
       label: '',
       tooltip: '',
       forId: '',
       onClick: () => {}
     };
+    const clears = aiClears.current;
     try {
       const r = (await client.callAction(action, sessionId))?.response;
+      // 要約した件数は失敗の答えにも付く（要約した後で AI を呼べなかったとき）。
+      if (typeof r?.log_base === 'number' && r.log_base >= 0 && aiClears.current === clears) aiLogBase.current = r.log_base;
       if (!r?.ok) return { ok: false, error: String(r?.error ?? t('cad.ai.failedUnknown')) };
       return {
         ok: true,
@@ -4080,9 +4093,9 @@ function CadViewerPanel({
           return 'failed';
         }
         const { actions, reply, done, dropped, found } = r.step;
-        // 検索で分かったこと（backend が 1 手の中で調べたもの）は結果としてやり取りに残す（次の手番の AI が使う）。
-        if (found) pushAi({ role: 'result', text: found });
         pushAi({ role: 'ai', text: reply, actions });
+        // AI が呼んだツール（backend がその手の中で実行したもの）の結果は、AI の発言の後に結果として残す（次の周回の AI が見る）。
+        if (found) pushAi({ role: 'result', text: found });
         const lines = dropped.map((d) => `ignored: ${d}`);
         if (actions.length) {
           setAiBusy({ round, phase: 'running' });
@@ -4127,6 +4140,8 @@ function CadViewerPanel({
   const clearAi = () => {
     aiRun.current++;
     aiLogRef.current = [];
+    aiLogBase.current = 0;
+    aiClears.current++;
     setAiLog([]);
     setAiBusy(null);
   };

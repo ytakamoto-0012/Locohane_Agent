@@ -23,12 +23,12 @@
   （`[cad_viewer] ai_screenshot_long_side_pixels`、既定 768。0 で見せない。画像を読めないモデルでは自動で画像なしにします）。
 - CAD ビューアの右のパネルの AI が、メインの AI と同じツールを使えるようになりました。作業ディレクトリ・指定したフォルダのファイル（Read・Glob・Grep）と
   ナレッジ（`[vector_db] enabled = true` のとき）を検索したり、ファイルを書いたり（Write・Edit。作業ディレクトリの下だけ。
-  `[cad_viewer] ai_write_enabled`）してからビューアを操作できます（`[cad_viewer] ai_tool_max_calls`、既定 10000 = 実質無制限。0 でツールを持たせない）。
+  `[cad_viewer] ai_write_enabled`）してからビューアを操作できます（回数の制限はありません）。
   画像ファイル（図面・写真など）も `analyze_image` で見られます。
 - CAD ビューアの右のパネルの AI がスキルを使えるようになりました。メインの AI とは別枠の専用の置き場（`[cad_viewer] ai_skills_dir`。複数指定可、既定
   `${common_data_dir}/cad_viewer_skills`）に置いたスキルと、同梱スキル（`skills/`）のすべてを使えます。ビューアの AI の拡張に使えます。
-- CAD ビューアの右のパネルの AI のやり取りが長くなったら、メインの AI と同じ自動要約（context_compaction。`[context_compaction.subagent]` の設定）で
-  古い部分を要約するようにしました（以前は古いものから捨てるだけでした）。
+- CAD ビューアの右のパネルの AI のやり取りが長くなったら、サブエージェントと同じ自動要約（context_compaction。`[context_compaction.subagent]` の設定）で
+  古い部分を要約するようにしました（以前は 24000 文字・60 件を超えたら古いものから捨てていました。その上限は無くしました）。
 
 ### 変更
 
@@ -36,6 +36,7 @@
   右のパネルの AI がファイルの書き込みやスキルを使うので、ビューアを開いてから「Plan Mode なので書けない」で止まらないようにするためです。
 
 - CAD ビューアの右のパネルの AI の周回の上限（`[cad_viewer] ai_max_rounds`）の既定を 10 から 10000（実質無制限）にし、20 までの制限を外しました。
+  サブエージェントの ReAct ループと同じく 1 周は AI を 1 回呼ぶだけにし、ツールを呼んだ周回も 1 周に数えます。
   止めたいときはビューアの「停止」を押してください。
 - CAD ビューアの右のパネルの AI のシステムプロンプトを、コードから `system_prompt/cad_viewer_ai.md`（ツールの説明は `cad_viewer_ai_tools.md`）へ
   移しました。`[paths] system_prompt_path` と同じフォルダに置いたものが優先され、書き換えは再起動なしで効きます。

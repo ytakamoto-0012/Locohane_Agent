@@ -2106,24 +2106,24 @@ three.js はビューアを開いたときだけ読み込む（`frontend/src/com
     `Write`・`Edit`（`[cad_viewer] ai_write_enabled`、既定 true）と、`[vector_db] enabled = true` ならナレッジの `search_documents`・
     `search_document_paths`・`list_document_collections` を呼べる。仕様書の公差や図面などを調べたり、測った値をファイルに書いたりしてから
     ビューアを操作できる。`Write`・`Edit` が書けるのは作業ディレクトリの下だけ。ビューア自体が計画の承認の後だけ開くので、そのまま書ける
-    （開いた後で承認が取り消されたときだけ、ツールのエラーをビューア向けの文面＝利用者に Plan Mode であることを伝える、に言い換える）。ツールは `viewer_step` を
-    呼ぶまで、1 手の中でサーバーが実行して結果を見せる（回数は `[cad_viewer] ai_tool_max_calls`、既定 10000 = 実質無制限。0 でツールを持たせない。使い切ったら
-    `viewer_step` だけにする）。ループはブラウザが回すので、行ったこと（ツール・引数・結果の頭）は答えの `found` で返し、ブラウザがやり取りに
-    `tool ...` の結果の行として残す（次の手番でも使う）。画像は `analyze_image` で見られる（メインの AI と同じ読み込み。重複のガードは
-    通さない＝手番ごとに会話を組み直すので同じ画像をもう一度見られる。画像を読めないモデルでは画像なしでやり直し、以後は読み込まない）。
+    （開いた後で承認が取り消されたときだけ、ツールのエラーをビューア向けの文面＝利用者に Plan Mode であることを伝える、に言い換える）。
+    サブエージェントの ReAct ループと同じく、1 周（1 手）は LLM 1 回: ツールを呼んだらサーバーがその場で実行し、結果（ツール・引数・結果。
+    1 回 8000 文字まで）を答えの `found` で返して `done` を false にする。ブラウザはそれを `tool ...` の結果の行としてやり取りに足し、
+    次の周回で AI が見る。ツールの回数の制限は無い（周回の上限 `ai_max_rounds` だけ）。画像は `analyze_image` で見られる（メインの AI と
+    同じ読み込み。読み込んだ画像は次の周回に添える。重複のガードは通さない。画像を読めないモデルでは画像なしでやり直し、以後は読み込まない）。
   - **スキル（ビューアの AI 専用の拡張）**: `[cad_viewer] ai_skills_dir`（既定 `${common_data_dir}/cad_viewer_skills`。`[paths] project_locohane_dir` と同じリスト形式で複数指定でき、同じ名前はリストの後方を優先）に置いたスキルと、
     同梱スキル（`[paths] skills_dir` = `skills/`。無条件ですべて）を使える。メインの AI のスキル（`.locohane/skills/`・インスタンス専用・
     ドラフト）は使わず、ビューアの AI のスキルはメインの AI には出ない。同じ名前なら専用の置き場のものを使う。一覧（名前と説明）は
     `system_prompt/cad_viewer_ai_tools.md` の `{{skills}}` に入り、`read_skill`（名前の選択肢をこの AI のスキルに絞った複製）・
     `read_skill_file`・`run_script`（コードの実行が有効なら `execute_python_code` も）で使う。ツールはメインの AI と同じもので、
     手番の間だけスキルの置き場を `_state._SKILL_SCOPE`（ContextVar）で差し替える（モジュールの設定は書き換えないので、同じ時に
-    動いているメインの会話には影響しない）。重複呼び出しのガードの記録も手番ごとに分ける（`_state._GUARD_SCOPE`）。スキルは手番ごとに
+    動いているメインの会話には影響しない）。重複呼び出しのガードの記録は、サブエージェントの 1 回の実行と同じく 1 つの指示の間だけ効かせる（`_state._GUARD_SCOPE`。指示が変わったら・ビューアを閉じたら消す）。スキルは手番ごとに
     走査するので、置いたらすぐ使える。`run_script`・`Write` 等の書き込みに計画の承認が要るのもメインの AI と同じ。
   - **やり取りの圧縮**: やり取りが長くなったら、メインの AI と同じ `src/context_compaction.py` の `maybe_compact` で古い部分を要約する
     （閾値・直近に残す反復数・要約の指示は `[context_compaction.subagent]` の値。直前の呼び出しのトークン数で判定し、今の指示は原文のまま
-    要約の先頭に付ける）。ブラウザは毎回やり取り全体を送ってくるので、要約は手番をまたいでビューアごとにサーバーが覚え、送られてきた
-    やり取りの先頭が要約した部分と同じなら要約に置き換えて渡す（「会話を消す」等で先頭が変わったら捨てる）。それでも長ければ
-    古いものから捨てる（`fit_log`。要約と今の指示は残す）。
+    要約の先頭に付ける）。サブエージェントと同じく、やり取りの長さの上限は持たず、この圧縮だけで収める。要約はビューアごとにサーバーが覚え、
+    要約した先頭の件数を答えの `log_base` で返す。ブラウザは次からその後ろだけを `log` として `log_base` と一緒に送る（記録が
+    大きくなり続けないように）。「会話を消す」では `log_base` を 0 に戻し、サーバーは前の要約を捨てる。
     パネルとツールバーの数値・オン／オフ・選択肢もすべて設定できる: ゼブラ（`zebra`: 光源の種類・向き・ピッチ（ドームは度）と幅・回転・平面の光源の基準点と位置・
     大きさ・視点／モデルに固定・艶・ぼかし・投影の固定・境界線・光源のリセット）、曲率（`curvature`: 種類・範囲）、偏差（`deviation`: 公差・範囲）、
     3 点ゲージ・砥石（`panel_check`: 長さ・幅・向き（2 点の代わりに向きのベクトルでも）・調べる側・基準・選択した面のみ・縁で縮めるか・平滑化半径・しきい値・範囲。当てた後で計算する）、
@@ -2928,9 +2928,8 @@ Claude Code から `/tune-prompt system_prompt` のように実行する。
 | `[cad_viewer]` | `parallel_loads` | 比較モデルのあるビューアで、① ② ③ ④ と偏差を測る ① の細かい三角形を同時に作る数の上限（既定 3。メモリーが足りなければ下げる。1 で 1 つずつ） | `CAD_VIEWER_PARALLEL_LOADS` |
 | `[cad_viewer]` | `ai_enabled` | ビューアの右のパネルの「AI」（指示した操作を AI がビューアで実行する）を出すか（既定 true） | `CAD_VIEWER_AI_ENABLED` |
 | `[cad_viewer]` | `ai_model_role` | その AI が使う接続先（`main` = `[llm] url`、`sub` = `[llm] sub_url`。無ければ url と同じ。既定 sub） | `CAD_VIEWER_AI_MODEL_ROLE` |
-| `[cad_viewer]` | `ai_max_rounds` | 1 回の指示で AI が「考える → ビューアを操作する → 結果を見る」を繰り返す周回の上限（周回ごとにブラウザが AI を 1 回呼ぶ。1 以上、既定 10000 = 実質無制限） | `CAD_VIEWER_AI_MAX_ROUNDS` |
+| `[cad_viewer]` | `ai_max_rounds` | 1 回の指示で AI を呼ぶ周回の上限（1 周は AI を 1 回呼んで、ビューアを操作するかツールを使う。サブエージェントの ReAct ループの 1 周と同じ。1 以上、既定 10000 = 実質無制限） | `CAD_VIEWER_AI_MAX_ROUNDS` |
 | `[cad_viewer]` | `ai_screenshot_long_side_pixels` | その AI が `screenshot` で撮った画面を、次の手番に画像として見せるときの長辺（既定 768。0 で見せない。画像を読めないモデルではそうする） | `CAD_VIEWER_AI_SCREENSHOT_LONG_SIDE_PIXELS` |
-| `[cad_viewer]` | `ai_tool_max_calls` | その 1 周の中で、ビューアを操作する前にサーバーで使えるツール（Read・Glob・Grep・Write・Edit・analyze_image・スキル、ナレッジが有効なら search_documents 等）の回数の上限（0 以上、既定 10000 = 実質無制限。0 でツールを持たせない） | `CAD_VIEWER_AI_TOOL_MAX_CALLS` |
 | `[cad_viewer]` | `ai_skills_dir` | その AI 専用のスキルの置き場（既定 `["${common_data_dir}/cad_viewer_skills"]`。`project_locohane_dir` と同じリスト形式で複数指定でき、同じ名前はリストの後方を優先。存在しないフォルダは無視。空で使わない）。同梱スキル（`skills/`）は無条件ですべて使え、同じ名前ならこちらが優先 | `CAD_VIEWER_AI_SKILLS_DIR` |
 | `[cad_viewer]` | `ai_write_enabled` | その AI に Write・Edit を持たせるか（既定 true。書けるのは作業ディレクトリの下だけ。ビューアは計画の承認の後だけ開くので、承認のための中断は無い） | `CAD_VIEWER_AI_WRITE_ENABLED` |
 | `[plan]` | `allow_badge_unlock` | Plan Mode バッジの双方向切り替えを許可するか | `PLAN_ALLOW_BADGE_UNLOCK` |

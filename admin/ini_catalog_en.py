@@ -1650,18 +1650,12 @@ DESCRIPTIONS: dict[str, str] = {
         'The connection that AI uses. main = the [llm] url, sub = the [llm] sub_url (the same as url if not set).'
     ),
     'cad_viewer.ai_max_rounds': (
-        'There are two limits. One request goes "the AI thinks (using tools such as file search, Read and skills a few times) -> operates the viewer -> looks at the results and thinks again -> ...".\n'
-        'ai_max_rounds: the most rounds of "think -> operate the viewer" (1 or more). The browser calls the AI once per round.\n'
-        'ai_tool_max_calls: the most tool calls within one round, before it operates the viewer (0 or more; 0 = no tools).\n'
-        'Both default to 10000 (practically no limit). To stop it, press Stop in the viewer.'
+        'The most rounds the AI is called for one request (1 or more; default 10000 = practically no limit). In one round the AI is called once and either operates the viewer or uses tools (file search, Read, skills ...); it sees the results in the next round (like one round of the ReAct loop of a sub-agent). To stop it, press Stop in the viewer.\n'
+        'When the conversation grows long, its older part is summarized like a sub-agent ([context_compaction.subagent]).'
     ),
     'cad_viewer.ai_screenshot_long_side_pixels': (
         'The long side (pixels) of the screens that AI takes with screenshot, shown to it as images in its next turn. It can check how the view looks, fix it and take it again.\n'
         'Images use many tokens. 0 = do not show them (set this for models that cannot read images; if the model refuses images, they are left out automatically for that viewer).'
-    ),
-    'cad_viewer.ai_tool_max_calls': (
-        'ai_tool_max_calls in the description of ai_max_rounds. The tools are Read, Glob, Grep (the working directory or any folder named), Write, Edit and analyze_image like the main AI, skills, and the knowledge search (search_documents etc.) when [vector_db] enabled = true.\n'
-        'It can look up a tolerance in a specification or a drawing, or write measured values to a file, before operating the viewer. The results stay in the AI conversation as "tool ..." lines for later rounds.'
     ),
     'cad_viewer.ai_skills_dir': (
         'The folders of skills only for that AI (skill folders with a SKILL.md). They are separate from the skills of the main AI and only this AI uses them.\n'

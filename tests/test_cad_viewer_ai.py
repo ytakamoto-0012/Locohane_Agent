@@ -190,8 +190,9 @@ def test_parse_step_falls_back_to_the_text() -> None:
     assert step == {"actions": [], "reply": "できません", "done": True, "dropped": []}
 
 
-def test_normalize_log_limits_and_starts_with_the_user() -> None:
-    log = viewer_ai.normalize_log(
+def test_validate_log_keeps_every_entry() -> None:
+    """やり取りは長さで捨てない（サブエージェントと同じく、圧縮で収める）。知らない role・空だけ捨てる。"""
+    log = viewer_ai.validate_log(
         [
             {"role": "result", "text": "1. fit: ok"},
             {"role": "user", "text": "  穴を選んで  "},
@@ -200,35 +201,22 @@ def test_normalize_log_limits_and_starts_with_the_user() -> None:
             {"role": "ai", "text": "x" * (viewer_ai.MAX_ENTRY_CHARS + 50)},
         ]
     )
-    assert [e["role"] for e in log] == ["user", "ai"]
-    assert log[0]["text"] == "穴を選んで"
-    assert len(log[1]["text"]) == viewer_ai.MAX_ENTRY_CHARS
-    # 全体の上限を超えたら古いものから捨てる。
-    many = [{"role": "user", "text": "a" * 3000}, {"role": "result", "text": "b" * 3000}] * 20
-    kept = viewer_ai.normalize_log(many)
-    assert sum(len(e["text"]) for e in kept) <= viewer_ai.MAX_LOG_CHARS + 3000
-    assert kept[0]["role"] == "user"
+    assert [e["role"] for e in log] == ["result", "user", "ai"]
+    assert log[1]["text"] == "穴を選んで"
+    assert len(log[2]["text"]) == viewer_ai.MAX_ENTRY_CHARS
+    many = [{"role": "user", "text": "a" * 3000}, {"role": "result", "text": "b" * 8000}] * 40
+    assert viewer_ai.validate_log(many) == many
 
 
-def test_normalize_log_keeps_the_current_request() -> None:
-    # 1 つの指示で手を重ね、query の大きな結果で上限を超えても、今の指示は消さない（前の指示と取り違えない）。
-    log = [{"role": "user", "text": "前の指示"}, {"role": "ai", "text": "済み"}, {"role": "user", "text": "今の指示"}]
-    for k in range(10):
-        log += [{"role": "ai", "text": f"step {k} [actions] " + "a" * 500}, {"role": "result", "text": f"{k}. query: " + "r" * 4000}]
-    kept = viewer_ai.normalize_log(log)
-    assert kept[0] == {"role": "user", "text": "今の指示"}
-    assert not any(e["text"] == "前の指示" for e in kept)
-    # 今の指示の直後の古い手は捨て、捨てたことを書く。新しい手は残す。
-    assert "omitted" in kept[1]["text"] and kept[1]["role"] == "result"
-    assert kept[-1]["text"].startswith("9. query")
-    assert sum(len(e["text"]) for e in kept) <= viewer_ai.MAX_LOG_CHARS + 200
-    messages = viewer_ai.build_messages(kept, "{}")
-    assert messages[1]["content"].startswith("User: 今の指示")
-    # 上限に収まるときは何も捨てない。
-    short = [{"role": "user", "text": "穴を選んで"}, {"role": "ai", "text": "選びます"}, {"role": "result", "text": "1. select: 3"}]
-    assert viewer_ai.normalize_log(short) == short
-    # 前の指示への返事だけが残る形にはしない（先頭は利用者の発言）。
-    assert viewer_ai.normalize_log([{"role": "ai", "text": "x"}, {"role": "user", "text": "y"}])[0]["role"] == "user"
+def test_latest_results_have_tool() -> None:
+    log = [
+        {"role": "user", "text": "図面を見て"},
+        {"role": "ai", "text": "(no reply)"},
+        {"role": "result", "text": 'tool analyze_image {"relative_path": "a.png"}: Loaded the image'},
+    ]
+    assert viewer_ai.latest_results_have_tool(log, "analyze_image")
+    assert not viewer_ai.latest_results_have_tool(log, "Read")
+    assert not viewer_ai.latest_results_have_tool([*log, {"role": "ai", "text": "見ました"}], "analyze_image")
 
 
 def test_build_messages_alternates_and_puts_the_context_last() -> None:
