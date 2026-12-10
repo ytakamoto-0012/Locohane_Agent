@@ -73,10 +73,10 @@ def _safe_path(relative: str, op: skill_drafts.DraftOp = "read") -> Path:
             場合（ディレクトリトラバーサルの試行とみなす）、または他ユーザーの
             ドラフトへの op が許されていない場合。
     """
-    if not _state._SKILLS_ROOTS:
+    if not _state.current_skills_roots():
         raise RuntimeError("init_tools() has not been run")
     candidates: list[Path] = []
-    for root in _state._SKILLS_ROOTS:
+    for root in _state.current_skills_roots():
         # resolve() でシンボリックリンクや .. を正規化した上で境界を検証する。
         candidate = (root / relative).resolve()
         if not candidate.is_relative_to(root):
@@ -102,10 +102,10 @@ def _pin_to_discovered_skill(candidates: list[Path]) -> list[Path]:
     `<ユーザー名>/<スキル名>` で参照され、ユーザー名がスキル名と同じ場合もあるため残す）。
     発見済みスキルの一覧が無い（init_tools に skills を渡していない）場合は従来どおり。
     """
-    skill_dirs = _state._SKILL_DIRS
+    skill_dirs = _state.current_skill_dirs()
     if not skill_dirs:
         return candidates
-    root = _state._SKILLS_ROOTS[0]
+    root = _state.current_skills_roots()[0]
     parts = candidates[0].relative_to(root).parts
     skill_dir = skill_dirs.get(parts[0]) if parts else None
     if skill_dir is None:
@@ -113,7 +113,7 @@ def _pin_to_discovered_skill(candidates: list[Path]) -> list[Path]:
     pinned = skill_dir.joinpath(*parts[1:]).resolve()
     if not pinned.is_relative_to(skill_dir.parent):
         raise ValueError(f"Access outside the skills directory is not allowed: {'/'.join(parts)}")
-    draft_root = _state._SKILL_DRAFT_ROOT
+    draft_root = _state.current_skill_draft_root()
     drafts = [c for c in candidates if draft_root is not None and c.is_relative_to(draft_root)]
     return [pinned, *drafts]
 
@@ -177,7 +177,7 @@ def _missing_skill_prefix_hint(relative_path: str) -> str:
     first_segment = relative_path.replace("\\", "/").split("/", 1)[0]
     if not first_segment:
         return ""
-    for root in _state._SKILLS_ROOTS or []:
+    for root in _state.current_skills_roots():
         if (root / first_segment).is_dir():
             return ""
     return (

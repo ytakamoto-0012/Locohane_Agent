@@ -121,6 +121,7 @@ def env(monkeypatch, tmp_path):
     monkeypatch.setattr(tools._state, "_SCRIPT_TIMEOUT", 120)
     monkeypatch.setattr(tools._state, "_CODE_EXEC_ENABLED", True)
     monkeypatch.setattr(tools._state, "_LLM_CONFIG", None)
+    session.set("plan_approved", True)
     return session
 
 
@@ -147,10 +148,13 @@ async def test_needs_exactly_one_of_file_or_code(env, tmp_path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_code_needs_an_approved_plan(env) -> None:
-    out = await _call(code="import cadquery as cq\nresult = cq.Workplane().box(1, 1, 1)")
-    assert out.startswith("Error: cannot run the CadQuery code because the plan is not approved")
-    assert "approve_plan" in out
+async def test_viewer_needs_an_approved_plan(env, tmp_path) -> None:
+    """ビューアの AI が書き込み・スキルを使うので、ファイルを見せるだけでもビューアは計画の承認の後だけ開く。"""
+    env.set("plan_approved", False)
+    for kwargs in ({"code": "import cadquery as cq\nresult = cq.Workplane().box(1, 1, 1)"}, {"file_path": str(_cube_stl(tmp_path))}):
+        out = await _call(**kwargs)
+        assert out.startswith("Error: the 3D viewer opens only after the plan has been approved")
+        assert "approve_plan" in out
     assert _viewer.shown == []
 
 
@@ -1653,7 +1657,7 @@ async def test_viewer_ai_step_while_the_viewer_is_open(env, tmp_path, monkeypatc
     monkeypatch.setattr(tools._state, "_LLM_CONFIG", SimpleNamespace(bin_path=[]))
 
     async def on_show(props):
-        assert props["ai_enabled"] is True and props["ai_max_rounds"] == 10
+        assert props["ai_enabled"] is True and props["ai_max_rounds"] == 10000
         payload = {"save_id": props["save_id"], "log": [{"role": "user", "text": "上の面を選んで"}], "context": {"model": {"counts": {"faces": 6}}}, "client_ops": list(viewer_ai_mod._OPS)}
         # 古い画面（当てられる操作が足りない・送ってこない）は AI を呼ばずに再読み込みを頼む。
         stale = await cad_viewer.viewer_ai_step({**payload, "client_ops": ["select"]})
@@ -1882,3 +1886,395 @@ async def test_screenshot_button_saves_png_and_tells_the_ai(env, tmp_path) -> No
     note = next(n for n in out["notes"] if "screenshot(s) of the viewer" in n)
     assert first["token"] in note and "(top view)" in note
     assert not (await cad_viewer.save_viewer_screenshot({"save_id": _viewer.shown[0]["save_id"], "image": png}))["ok"]
+
+
+@pytest.mark.asyncio
+async def test_viewer_ai_sees_its_screenshots(env, tmp_path, monkeypatch) -> None:
+    """ビューアの AI が撮ったスクリーンショットは次の手番に画像として見せる。断られたら画像なしでやり直し、以後は添えない。"""
+    import io
+
+    from PIL import Image
+
+    import src.llm as llm
+    from src.cad import viewer_ai as viewer_ai_mod
+
+    buf = io.BytesIO()
+    Image.new("RGB", (1600, 900), (200, 10, 10)).save(buf, format="PNG")
+    png = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+    step = [{"name": "viewer_step", "args": {"actions": [], "reply": "ok", "done": True}}]
+    calls: list[list] = []
+
+    class Model(_FakeAiModel):
+        reject = False
+
+        async def ainvoke(self, messages):
+            calls.append(messages)
+            if Model.reject and isinstance(messages[-1].content, list):
+                raise RuntimeError("image input is not supported")
+            return await super().ainvoke(messages)
+
+    async def fake_build_model(config, role="main", **kwargs):
+        return Model(step)
+
+    monkeypatch.setattr(llm, "build_model", fake_build_model)
+    monkeypatch.setattr(tools._state, "_LLM_CONFIG", SimpleNamespace(bin_path=[]))
+
+    async def on_show(props):
+        shot = await cad_viewer.save_viewer_screenshot({"save_id": props["save_id"], "image": png, "label": "top"})
+        log = [
+            {"role": "user", "text": "上から撮って確かめて"},
+            {"role": "ai", "text": "撮ります"},
+            {"role": "result", "text": f"1: ok\n2: saved screenshot {shot['token']}"},
+        ]
+        payload = {"save_id": props["save_id"], "log": log, "context": {}, "client_ops": list(viewer_ai_mod._OPS)}
+        seen = await cad_viewer.viewer_ai_step(payload)
+        Model.reject = True
+        rejected = await cad_viewer.viewer_ai_step(payload)
+        after = await cad_viewer.viewer_ai_step(payload)
+        return shot, seen, rejected, after
+
+    _viewer.on_show = on_show
+    _viewer.response = {"submitted": True, "selected": []}
+    await _call(file_path=str(_cube_stl(tmp_path)))
+    shot, seen, rejected, after = _viewer.on_show_result
+    assert seen["ok"] and rejected["ok"] and after["ok"]
+    first = calls[0][-1].content
+    images = [p for p in first if p["type"] == "image_url"]
+    assert len(images) == 1 and images[0]["image_url"]["url"].startswith("data:image/")
+    assert any(p["type"] == "text" and shot["token"] in p["text"] and "(top)" in p["text"] for p in first)
+    # 画像を読めないモデル: 画像付きで断られ（calls[1]）、画像なし（calls[2]）でやり直す。次からは最初から添えない（calls[3]）。
+    assert isinstance(calls[1][-1].content, list)
+    assert isinstance(calls[2][-1].content, str) and "cannot be shown to you" in calls[2][-1].content
+    assert len(calls) == 4 and isinstance(calls[3][-1].content, str) and "cannot be shown to you" in calls[3][-1].content
+
+
+@pytest.mark.asyncio
+async def test_viewer_ai_searches_files_before_acting(env, tmp_path, monkeypatch) -> None:
+    """ビューアの AI は Read・Glob・Grep（とナレッジ）で調べてから操作できる。調べたことは found で返し、やり取りに残させる。"""
+    import src.llm as llm
+    from src.cad import viewer_ai as viewer_ai_mod
+
+    spec = tmp_path / "spec.txt"
+    spec.write_text("穴の公差: ±0.05\n", encoding="utf-8")
+    replies = [
+        [{"name": "Read", "args": {"file_path": str(spec)}, "id": "c1"}],
+        [{"name": "Read", "args": {"file_path": str(spec)}, "id": "c2"}, {"name": "Glob", "args": {"pattern": "*.txt", "path": str(tmp_path)}, "id": "c3"}],
+        [{"name": "viewer_step", "args": {"actions": [{"op": "view", "name": "iso"}], "reply": "公差は ±0.05 です", "done": True}, "id": "c4"}],
+    ]
+    seen: list[list] = []
+    bound_names: list[list[str]] = []
+
+    class Model:
+        def bind_tools(self, tools_, **kwargs):
+            names = [tl["function"]["name"] if isinstance(tl, dict) else tl.name for tl in tools_]
+            model = self
+
+            class Bound:
+                async def ainvoke(self, messages):
+                    seen.append(list(messages))
+                    bound_names.append(names)
+                    return SimpleNamespace(tool_calls=replies[len(seen) - 1], content="")
+
+            return Bound()
+
+    async def fake_build_model(config, role="main", **kwargs):
+        return Model()
+
+    monkeypatch.setattr(llm, "build_model", fake_build_model)
+    monkeypatch.setattr(tools._state, "_LLM_CONFIG", SimpleNamespace(bin_path=[], cad_viewer_ai_tool_max_calls=2, file_tools_duplicate_guard_enabled=False))
+
+    async def on_show(props):
+        payload = {"save_id": props["save_id"], "log": [{"role": "user", "text": "spec.txt の穴の公差を調べて"}], "context": {}, "client_ops": list(viewer_ai_mod._OPS)}
+        return await cad_viewer.viewer_ai_step(payload)
+
+    _viewer.on_show = on_show
+    _viewer.response = {"submitted": True, "selected": []}
+    await _call(file_path=str(_cube_stl(tmp_path)))
+    step = _viewer.on_show_result
+    assert step["ok"] and step["reply"] == "公差は ±0.05 です" and step["actions"] == [{"op": "view", "name": "iso"}]
+    # 検索のツールは説明付きで持たせる（ナレッジは無効なので持たせない）。
+    assert bound_names[0] == ["viewer_step", "Read", "Glob", "Grep", "analyze_image", "Write", "Edit"]
+    assert "Files and knowledge" in seen[0][0].content and "search_documents" not in seen[0][0].content
+    # 1 回目の Read の結果を見せる。2 手目は上限（2 回）を超えた Glob を断り、検索を使い切ったので viewer_step だけにする。
+    tool_msgs = [m for m in seen[2] if type(m).__name__ == "ToolMessage"]
+    assert len(tool_msgs) == 3 and "±0.05" in tool_msgs[0].content and "no more tool calls" in tool_msgs[2].content
+    assert bound_names[2] == ["viewer_step"]
+    assert step["found"].count("tool Read") == 2 and "±0.05" in step["found"]
+
+
+@pytest.mark.asyncio
+async def test_viewer_ai_conversation_is_compacted(env, tmp_path, monkeypatch) -> None:
+    """ビューアの AI のやり取りも context_compaction で要約する。要約した部分は次の手番から要約に置き換えて渡す。"""
+    from langchain_core.messages import AIMessage
+
+    import src.llm as llm
+    from src.cad import viewer_ai as viewer_ai_mod
+
+    prompt = tmp_path / "compaction_prompt.md"
+    prompt.write_text("要約してください", encoding="utf-8")
+    cfg = SimpleNamespace(
+        context_compaction_enabled=True,
+        context_compaction_min_messages_to_compact=4,
+        context_compaction_token_threshold=10**9,
+        context_compaction_single_request_token_threshold=1000,
+        context_compaction_keep_recent_iterations=1,
+        context_compaction_prompt_path=prompt,
+        context_trim_truncated_max_chars=2000,
+        context_compaction_summary_source_max_chars=2000,
+        context_compaction_skill_reattach_max_chars_per_skill=12000,
+        context_compaction_skill_reattach_total_max_chars=36000,
+    )
+    monkeypatch.setattr(cad_viewer, "_viewer_ai_compaction_config", lambda: cfg)
+    usage = {"total_tokens": 5000}
+    step_inputs: list[list] = []
+    summaries: list[str] = []
+
+    class Model:
+        async def ainvoke(self, messages):  # 要約の呼び出し
+            summaries.append(messages[0].content)
+            return AIMessage(content="穴を赤くした")
+
+        def bind_tools(self, tools_, **kwargs):
+            class Bound:
+                async def ainvoke(self, messages):
+                    step_inputs.append(list(messages))
+                    return SimpleNamespace(
+                        tool_calls=[{"name": "viewer_step", "args": {"actions": [], "reply": "ok", "done": True}, "id": "s"}],
+                        content="",
+                        usage_metadata=dict(usage),
+                    )
+
+            return Bound()
+
+    async def fake_build_model(config, role="main", **kwargs):
+        return Model()
+
+    monkeypatch.setattr(llm, "build_model", fake_build_model)
+    monkeypatch.setattr(tools._state, "_LLM_CONFIG", SimpleNamespace(bin_path=[], cad_viewer_ai_tool_max_calls=0))
+    first = [
+        {"role": "user", "text": "穴を赤くして"},
+        {"role": "ai", "text": "赤くします"},
+        {"role": "result", "text": "1: colored 4"},
+        {"role": "user", "text": "上から見せて"},
+    ]
+    second = [*first, {"role": "ai", "text": "上から"}, {"role": "result", "text": "1: view xy+"}]
+    third = [*second, {"role": "ai", "text": "撮ります"}, {"role": "result", "text": "1: saved screenshot @9"}]
+
+    async def on_show(props):
+        def payload(log):
+            return {"save_id": props["save_id"], "log": log, "context": {}, "client_ops": list(viewer_ai_mod._OPS)}
+
+        await cad_viewer.viewer_ai_step(payload(first))  # 前の呼び出しのトークン数が無いので圧縮しない
+        usage["total_tokens"] = 10
+        await cad_viewer.viewer_ai_step(payload(second))  # 前の呼び出しが 5000 > 1000 なので圧縮する
+        await cad_viewer.viewer_ai_step(payload(third))  # 要約を使い回す（要約し直さない）
+        await cad_viewer.viewer_ai_step(payload(first[3:]))  # 「会話を消す」でやり取りの先頭が変わったら要約は捨てる
+        return True
+
+    _viewer.on_show = on_show
+    _viewer.response = {"submitted": True, "selected": []}
+    await _call(file_path=str(_cube_stl(tmp_path)))
+    assert len(summaries) == 1 and "穴を赤くして" in summaries[0]
+    contents = [[m.content for m in msgs[1:]] for msgs in step_inputs]
+    assert contents[0][0].startswith("User: 穴を赤くして")
+    # 2 手目: 直近の 1 反復（ai と result）だけ原文で残し、その前は要約（今の指示の原文付き）にする。
+    assert "穴を赤くした" in contents[1][0] and "上から見せて" in contents[1][0] and "User: 穴を赤くして" not in contents[1][0]
+    assert contents[1][1] == "上から" and contents[1][2].startswith("Results of your actions:\n1: view xy+")
+    # 3 手目: ブラウザは全体を送ってくるが、要約した 4 件は要約に置き換える。
+    assert "穴を赤くした" in contents[2][0] and contents[2][1:3] == ["上から", "Results of your actions:\n1: view xy+"]
+    assert len(contents[2]) == 5
+    assert contents[3][0].startswith("User: 上から見せて")
+
+
+@pytest.mark.asyncio
+async def test_viewer_ai_reads_images_and_writes_files(env, tmp_path, monkeypatch) -> None:
+    """ビューアの AI は analyze_image で画像を見て（同じ画像も何度でも）、Write でファイルを書ける（計画の承認が要る）。"""
+    import io
+
+    from langchain_core.messages import HumanMessage
+    from PIL import Image
+
+    import src.llm as llm
+    from src.cad import viewer_ai as viewer_ai_mod
+
+    drawing = tmp_path / "drawing.png"
+    buf = io.BytesIO()
+    Image.new("RGB", (64, 32), (0, 0, 255)).save(buf, format="PNG")
+    drawing.write_bytes(buf.getvalue())
+    step = {"name": "viewer_step", "args": {"actions": [], "reply": "図面を見ました", "done": True}, "id": "s"}
+    script = [
+        [{"name": "analyze_image", "args": {"relative_path": str(drawing)}, "id": "i1"}],
+        [{"name": "Write", "args": {"file_path": "viewer_ai_report.txt", "content": "穴 4 個\n"}, "id": "w1"}],
+        [step],
+    ]
+    seen: list[list] = []
+    reject_images = {"on": False}
+
+    class Model:
+        def bind_tools(self, tools_, **kwargs):
+            class Bound:
+                async def ainvoke(self, messages):
+                    if reject_images["on"] and any(isinstance(m, HumanMessage) and isinstance(m.content, list) for m in messages):
+                        raise RuntimeError("image input is not supported")
+                    seen.append(list(messages))
+                    return SimpleNamespace(tool_calls=script[(len(seen) - 1) % 3], content="")
+
+            return Bound()
+
+    async def fake_build_model(config, role="main", **kwargs):
+        return Model()
+
+    monkeypatch.setattr(llm, "build_model", fake_build_model)
+    monkeypatch.setattr(tools._state, "_LLM_CONFIG", SimpleNamespace(bin_path=[], file_tools_duplicate_guard_enabled=False))
+    monkeypatch.setattr(tools._state, "_SKILLS_ROOTS", [tmp_path / "skills"])
+
+    async def on_show(props):
+        payload = {"save_id": props["save_id"], "log": [{"role": "user", "text": "図面を見て報告を書いて"}], "context": {}, "client_ops": list(viewer_ai_mod._OPS)}
+        env.set("plan_approved", False)  # 開いた後で承認が取り消された（lock_plan_mode 等）とき
+        locked = await cad_viewer.viewer_ai_step(payload)
+        written_while_locked = list(tools._state._DEFAULT_WORKDIR.glob("_tmp_*/viewer_ai_report.txt"))
+        env.set("plan_approved", True)
+        written = await cad_viewer.viewer_ai_step(payload)
+        reject_images["on"] = True
+        rejected = await cad_viewer.viewer_ai_step(payload)
+        return locked, written, rejected, written_while_locked
+
+    _viewer.on_show = on_show
+    _viewer.response = {"submitted": True, "selected": []}
+    await _call(file_path=str(_cube_stl(tmp_path)))
+    locked, written, rejected, written_while_locked = _viewer.on_show_result
+    assert locked["ok"] and written["ok"] and rejected["ok"]
+    # 1 回目: 画像はツールの結果の直後に画像付きの発言として見せる。計画が承認されていないので Write は断り、ビューア向けに言い換える。
+    images = [m for m in seen[1] if isinstance(m, HumanMessage) and isinstance(m.content, list)]
+    assert len(images) == 1 and images[0].content[0]["image_url"]["url"].startswith("data:image/")
+    write_msg = next(m for m in seen[2] if type(m).__name__ == "ToolMessage" and m.tool_call_id == "w1")
+    assert "Plan Mode" in write_msg.content and "delegator" not in write_msg.content
+    assert written_while_locked == []
+    # 2 回目: 同じ画像ももう一度見られる（メインの AI の重複のガードに掛けない）。承認されたので書ける。
+    assert any(isinstance(m, HumanMessage) and isinstance(m.content, list) for m in seen[4])
+    reports = list(tools._state._DEFAULT_WORKDIR.glob("_tmp_*/viewer_ai_report.txt"))
+    assert len(reports) == 1 and reports[0].read_text(encoding="utf-8") == "穴 4 個\n", written["found"]
+    assert "tool analyze_image" in written["found"] and "tool Write" in written["found"]
+    # 画像を読めないモデル: 画像なしでやり直し、以後は画像を読み込まずに伝える。
+    assert any("cannot be shown to you" in str(m.content) for m in seen[7])
+    assert "Loaded the image" in rejected["found"]
+
+
+def _make_skill(root: Path, name: str, body: str) -> None:
+    folder = root / name
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text(f"---\nname: {name}\ndescription: {name} の説明\n---\n{body}\n", encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_viewer_ai_uses_its_own_skills_and_the_bundled_ones(env, tmp_path, monkeypatch) -> None:
+    """ビューアの AI は専用の置き場（[cad_viewer] ai_skills_dir）のスキルと同梱スキル（skills/）のすべてを使える。
+
+    メインの AI のスキルは使わない。同じ名前は専用の置き場が優先。スキルの置き場の差し替えは手番の間だけで、
+    手番ごとに重複のガードを分けるので、次の手番でも同じスキルを読める。
+    """
+    import src.llm as llm
+    from src.cad import viewer_ai as viewer_ai_mod
+
+    bundled = tmp_path / "skills"
+    dedicated = tmp_path / "cad_viewer_skills"
+    main_only = tmp_path / "main_skills"
+    _make_skill(bundled, "pdf-tools", "同梱の PDF の手順")
+    _make_skill(bundled, "hole-report", "同梱の版（使われない）")
+    _make_skill(dedicated, "hole-report", "穴の一覧を CSV にする専用の手順")
+    _make_skill(main_only, "main-only", "メインだけのスキル")
+    script = [
+        [{"name": "read_skill", "args": {"skill_name": "hole-report"}, "id": "r1"}],
+        [{"name": "read_skill", "args": {"skill_name": "main-only"}, "id": "r2"}],
+        [{"name": "viewer_step", "args": {"actions": [], "reply": "ok", "done": True}, "id": "s"}],
+    ]
+    seen: list[list] = []
+    bound: list[list] = []
+
+    class Model:
+        def bind_tools(self, tools_, **kwargs):
+            bound.append(tools_)
+
+            class Bound:
+                async def ainvoke(self, messages):
+                    seen.append(list(messages))
+                    return SimpleNamespace(tool_calls=script[(len(seen) - 1) % 3], content="")
+
+            return Bound()
+
+    async def fake_build_model(config, role="main", **kwargs):
+        return Model()
+
+    monkeypatch.setattr(llm, "build_model", fake_build_model)
+    monkeypatch.setattr(
+        tools._state,
+        "_LLM_CONFIG",
+        SimpleNamespace(
+            bin_path=[],
+            skills_dir=bundled,
+            cad_viewer_ai_skills_dirs=[dedicated],
+            file_tools_duplicate_guard_enabled=True,
+            file_tools_duplicate_guard_max_calls=1,
+            file_tools_duplicate_guard_carry_over_to_main=True,
+        ),
+    )
+    monkeypatch.setattr(tools._state, "_SKILLS_ROOTS", [main_only.resolve(), bundled.resolve()])
+    monkeypatch.setattr(tools._state, "_SKILL_DIRS", {})
+
+    async def on_show(props):
+        payload = {"save_id": props["save_id"], "log": [{"role": "user", "text": "穴の一覧を作って"}], "context": {}, "client_ops": list(viewer_ai_mod._OPS)}
+        first = await cad_viewer.viewer_ai_step(payload)
+        roots_after = tools._state.current_skills_roots()
+        second = await cad_viewer.viewer_ai_step(payload)
+        return first, second, roots_after
+
+    _viewer.on_show = on_show
+    _viewer.response = {"submitted": True, "selected": []}
+    await _call(file_path=str(_cube_stl(tmp_path)))
+    first, second, roots_after = _viewer.on_show_result
+    assert first["ok"] and second["ok"]
+    # read_skill の選択肢はビューアの AI のスキルだけ（メインの AI のスキルは含めない）。
+    read_skill_tool = next(tl for tl in bound[1] if getattr(tl, "name", "") == "read_skill")
+    enum = read_skill_tool.tool_call_schema.model_json_schema()["properties"]["skill_name"]["enum"]
+    assert sorted(enum) == ["hole-report", "pdf-tools"]
+    assert {getattr(tl, "name", "") for tl in bound[1]} >= {"read_skill_file", "run_script"}
+    system = seen[0][0].content
+    assert "- hole-report: hole-report の説明" in system and "- pdf-tools:" in system and "main-only" not in system
+    # 同じ名前は専用の置き場の版を読む。メインだけのスキルは読めない。
+    skill_msg = next(m for m in seen[1] if type(m).__name__ == "ToolMessage" and m.tool_call_id == "r1")
+    assert "穴の一覧を CSV にする専用の手順" in skill_msg.content
+    denied = next(m for m in seen[2] if type(m).__name__ == "ToolMessage" and m.tool_call_id == "r2")
+    assert denied.content.startswith("Error") and "メインだけのスキル" not in denied.content
+    # 手番が終わればメインの置き場に戻る。次の手番でも同じスキルを読める（重複のガードは手番ごと）。
+    assert roots_after == [main_only.resolve(), bundled.resolve()]
+    again = next(m for m in seen[4] if type(m).__name__ == "ToolMessage" and m.tool_call_id == "r1")
+    assert "穴の一覧を CSV にする専用の手順" in again.content
+
+
+def test_viewer_ai_skills_dir_accepts_several_folders(tmp_path, monkeypatch) -> None:
+    """[cad_viewer] ai_skills_dir は project_locohane_dir と同じリスト形式で複数指定でき、後方の置き場が優先される。"""
+    from src.config import _as_dir_list_with_placeholders
+
+    common = tmp_path / "common"
+    value = '[\n    "${common_data_dir}/cad_viewer_skills",\n    "./team_${instance}",\n    ]'
+    dirs = _as_dir_list_with_placeholders(value, common, "inst1")
+    assert dirs[0] == (common / "cad_viewer_skills").resolve()
+    assert dirs[1].name == "team_inst1"
+    assert _as_dir_list_with_placeholders("${common_data_dir}/one", common, "x") == [(common / "one").resolve()]
+    assert _as_dir_list_with_placeholders("[]", common, "x") == []
+    assert _as_dir_list_with_placeholders("", common, "x") == []
+
+    bundled, first, second, missing = (tmp_path / n for n in ("skills", "first", "second", "missing"))
+    _make_skill(bundled, "common", "同梱の版")
+    _make_skill(first, "common", "前の置き場の版")
+    _make_skill(first, "only-first", "前の置き場だけ")
+    _make_skill(second, "common", "後ろの置き場の版")
+    monkeypatch.setattr(
+        tools._state,
+        "_LLM_CONFIG",
+        SimpleNamespace(bin_path=[], skills_dir=bundled, cad_viewer_ai_skills_dirs=[first, missing, second]),
+    )
+    roots, skills = cad_viewer._viewer_ai_skills()
+    assert roots == [second.resolve(), first.resolve(), bundled.resolve()]
+    by_name = {s.name: Path(s.dir_path).resolve() for s in skills}
+    assert by_name == {"common": (second / "common").resolve(), "only-first": (first / "only-first").resolve()}

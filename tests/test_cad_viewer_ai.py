@@ -80,7 +80,7 @@ def test_panel_settings_ops() -> None:
 
 
 def test_prompt_explains_world_placement_and_no_false_refusals() -> None:
-    p = viewer_ai.SYSTEM_PROMPT
+    p = viewer_ai.system_prompt()
     assert "plane_offset: [0, -1000, 0]" in p
     assert "Before telling the" in p and "look for a matching operation and field" in p
 
@@ -286,7 +286,7 @@ def test_tool_schema_lists_every_op() -> None:
     assert next(v for v in variants if v["properties"]["op"]["enum"] == ["panel_check"])["required"] == ["op", "kind"]
     # システムプロンプトにすべての操作の説明がある。
     for op in ops:
-        assert op in viewer_ai.SYSTEM_PROMPT, op
+        assert op in viewer_ai.system_prompt(), op
     json.dumps(schema)
 
 
@@ -305,3 +305,53 @@ def test_frontend_ops_match_the_backend() -> None:
     assert cases == set(viewer_ai._OPS)
     assert viewer_ai.client_supports_all(listed)
     assert not viewer_ai.client_supports_all([op for op in listed if op != "zebra"])
+
+
+def test_latest_screenshots_are_attached_as_images() -> None:
+    # 直前の手（最後の AI の発言より後の結果）で撮ったものだけを、最後の発言に画像として添える。
+    log = [
+        {"role": "user", "text": "上から撮って確かめて"},
+        {"role": "ai", "text": "撮ります"},
+        {"role": "result", "text": "1: ok\n2: saved screenshot @3"},
+        {"role": "ai", "text": "撮り直します"},
+        {"role": "result", "text": "1: ok\n2: saved screenshot @4\n3: saved screenshot @5"},
+    ]
+    assert viewer_ai.latest_screenshot_tokens(log) == ["@4", "@5"]
+    assert viewer_ai.latest_screenshot_tokens(log[:4]) == []
+    many = log[:4] + [{"role": "result", "text": "\n".join(f"{k}: saved screenshot @{k}" for k in range(1, 6))}]
+    assert viewer_ai.latest_screenshot_tokens(many) == ["@3", "@4", "@5"]
+    messages = viewer_ai.build_messages(log, "{}", [("Screenshot @4 (top):", "data:image/png;base64,AAAA")])
+    parts = messages[-1]["content"]
+    assert messages[-1]["role"] == "user" and parts[0]["type"] == "text" and "Current viewer context" in parts[0]["text"]
+    assert parts[1] == {"type": "text", "text": "Screenshot @4 (top):"}
+    assert parts[2] == {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+    # 見せられないときは一文を足すだけ（content は文字列のまま）。
+    noted = viewer_ai.build_messages(log, "{}", None, "(no images)")
+    assert noted[-1]["content"].endswith("(no images)")
+    assert "shown to you" in viewer_ai.system_prompt()
+
+
+def test_tools_note_lists_the_tools_and_places() -> None:
+    assert viewer_ai.tools_note([], "C:/work", "", "") == ""
+    note = viewer_ai.tools_note(["Read", "Glob", "Grep", "search_documents"], "C:/work", "C:/work/a.step", "- specs (3 documents)")
+    assert "Read, Glob, Grep, search_documents" in note and "C:/work" in note and "C:/work/a.step" in note
+    assert "  - specs (3 documents)" in note
+    assert "Collections" not in viewer_ai.tools_note(["Read"], "C:/work", "", "")
+    messages = viewer_ai.build_messages([{"role": "user", "text": "x"}], "{}", extra_system=note)
+    assert messages[0]["content"].endswith(note)
+
+
+def test_prompts_are_read_from_the_system_prompt_folder(tmp_path) -> None:
+    # システムの指示は system_prompt/ の .md から読む。[paths] system_prompt_path のフォルダにあればそちらを使う。
+    from types import SimpleNamespace
+
+    assert viewer_ai.system_prompt().startswith("You operate an interactive 3D CAD viewer")
+    (tmp_path / "system_prompt.md").write_text("main", encoding="utf-8")
+    cfg = SimpleNamespace(system_prompt_path=str(tmp_path / "system_prompt.md"))
+    assert viewer_ai.system_prompt(cfg) == viewer_ai.system_prompt()
+    (tmp_path / viewer_ai.SYSTEM_PROMPT_FILE).write_text("custom viewer prompt\n", encoding="utf-8")
+    (tmp_path / viewer_ai.TOOLS_PROMPT_FILE).write_text("tools={{tools}} wd={{workdir}}", encoding="utf-8")
+    assert viewer_ai.system_prompt(cfg) == "custom viewer prompt"
+    assert viewer_ai.tools_note(["Read"], "C:/w", "", "", cfg).strip() == "tools=Read wd=C:/w"
+    messages = viewer_ai.build_messages([{"role": "user", "text": "x"}], "{}", config=cfg)
+    assert messages[0]["content"] == "custom viewer prompt"

@@ -518,6 +518,10 @@ async def show_cad_viewer(
     wants to point at part of a model ("make a hole in this face", "round this edge"), or just wants
     to look at a model.
 
+    It opens only after the plan has been approved with create_plan/approve_plan (also for a file),
+    because the viewer's built-in AI can write files and run skills. Put opening the viewer, and what
+    to do in it, in the plan.
+
     Give exactly one of file_path or code.
 
     file_path: a CAD file (absolute path or @N). Supported extensions:
@@ -530,13 +534,11 @@ async def show_cad_viewer(
       delegate to the explore sub-agent as id_note in the result says, instead of assuming it
       cannot be read),
       .json (viewer data this tool returned before; shows the same model again without rebuilding).
-      Reading a file needs no plan approval.
 
     code: CadQuery Python code. Put the shape in a variable named `result`, or call
       `show_object(shape)` (several calls are shown together). Workplane, Shape, Sketch, Assembly
-      and Vector (a point) are accepted. Like execute_python_code, it runs only after the plan has
-      been approved with create_plan/approve_plan, its cwd is this session's temporary folder, and
-      writes are limited to the working directory. Files it writes (e.g. an exported .step) are
+      and Vector (a point) are accepted. Like execute_python_code, its cwd is this session's temporary
+      folder, and writes are limited to the working directory. Files it writes (e.g. an exported .step) are
       registered as @N.
 
     compare_with: the previous version of the model (a STEP/IGES/BREP/BIN file, or viewer_data this
@@ -641,7 +643,7 @@ async def show_cad_viewer(
         If the user changed colors or the display, viewer_data is viewer data with those changes
         (saved automatically).
         It returns an "Error: ..." string (never raises) if the input is wrong, the code or file
-        fails, the plan is not approved for code, the user closes the viewer
+        fails, the plan is not approved, the user closes the viewer
         ("Error: the user closed the 3D viewer ..."), or there is no answer within the timeout.
     """
     shot: dict[str, Any] = {}
@@ -655,6 +657,14 @@ async def show_cad_viewer(
         ), None
     text = await _show_cad_viewer(question, file_path, code, select, shot, compare_with, compare_models or [], align, delegate)
     return text, shot.get("artifact")
+
+
+_VIEWER_NOT_APPROVED = (
+    "Error: the 3D viewer opens only after the plan has been approved (the viewer's AI can write files and run "
+    "skills). Create a plan with create_plan that includes opening the 3D viewer and what to do in it, get the "
+    "user's approval with approve_plan, and then call this tool again. If your tools do not include "
+    "create_plan/approve_plan (you are a sub-agent), do not try again; report this error as is to the delegator."
+)
 
 
 @dataclass(frozen=True)
@@ -680,6 +690,11 @@ async def _show_cad_viewer(
     delegate = delegate or _ViewerAiTask()
     if not _setting("cad_viewer_enabled", True):
         return "Error: the 3D viewer is disabled in config.ini ([cad_viewer] enabled=false)."
+    # ビューアの AI は Write・Edit・スキル（run_script 等）を使うので、ビューア自体を計画の承認の後だけ開く
+    # （開いてから「Plan Mode なので書けない」で止まらないように）。
+    if not cl.user_session.get("plan_approved"):
+        logger.info("show_cad_viewer: blocked because the plan is not approved")
+        return _VIEWER_NOT_APPROVED
     file_path, code = (file_path or "").strip(), code or ""
     if bool(file_path) == bool(code.strip()):
         return "Error: give exactly one of file_path (a CAD file) or code (CadQuery code)."
@@ -983,6 +998,15 @@ class _SaveTarget:
     notes: list[str] = field(default_factory=list)
     # ビューアの「スクリーンショット」で保存した画面（(@N, メモ) の並び。確定・閉じたときに LLM へ伝える）。
     screenshots: list[tuple[str, str]] = field(default_factory=list)
+    # そのスクリーンショットの @N → 保存先（ビューアの AI が撮ったものを次の手番に画像として見せるため）。
+    screenshot_paths: dict[str, Path] = field(default_factory=dict)
+    # ビューアの AI の接続先が画像付きの呼び出しを受け付けなかった（以後はこのビューアで画像を添えない）。
+    ai_images_rejected: bool = False
+    # ビューアの AI のやり取りの要約（context_compaction）。(要約したブラウザのやり取りの件数, その部分の指紋, 要約)。
+    # ループはブラウザが回し、毎回やり取り全体を送ってくるので、先頭が同じならその部分を要約に置き換えて LLM へ渡す。
+    ai_summary: tuple[int, str, str] | None = None
+    # ビューアの AI の直前の呼び出しのトークン数（usage_metadata。圧縮するかを決める）。
+    ai_last_usage: dict | None = None
     # 書き出しの最中に持つ（同じビューアの保存を 1 つずつにし、確定したときに書き出しの終わりを待つため）。
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
@@ -1295,6 +1319,7 @@ async def save_viewer_screenshot(payload: dict[str, Any]) -> dict[str, Any]:
         str(out),
     )
     target.screenshots.append((token, label))
+    target.screenshot_paths[token] = out
     logger.info("show_cad_viewer: saved a screenshot to %s", out)
     await _offer_download(out)
     return {"ok": True, "path": str(out), "token": token, "count": len(target.screenshots)}
@@ -1361,6 +1386,282 @@ async def viewer_views(payload: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True, "views": views}
 
 
+_AI_IMAGES_REJECTED_NOTE = (
+    "(Your screenshots cannot be shown to you as images with this model. Judge the view from the results and the "
+    "viewer context instead.)"
+)
+
+
+def _ai_screenshot_long_side() -> int:
+    """ビューアの AI が撮ったスクリーンショットを見せるときの長辺（[cad_viewer] ai_screenshot_long_side_pixels。0 以下で見せない）。"""
+    return max(0, int(_setting("cad_viewer_ai_screenshot_long_side_pixels", 768) or 0))
+
+
+async def _viewer_ai_images(target: _SaveTarget, log: list[dict[str, str]]) -> tuple[list[tuple[str, str]], str]:
+    """ビューアの AI が直前の手で撮ったスクリーンショットを、次の手番に見せる画像（(説明, data URL) の並び）にする。
+
+    Returns:
+        (画像の並び, 画像を見せられないときに添える一文)。撮っていなければ ([], "")。
+    """
+    from ..cad import viewer_ai
+
+    tokens = viewer_ai.latest_screenshot_tokens(log)
+    if not tokens:
+        return [], ""
+    long_side = _ai_screenshot_long_side()
+    if long_side <= 0 or target.ai_images_rejected:
+        return [], "" if long_side <= 0 else _AI_IMAGES_REJECTED_NOTE
+    labels = dict(target.screenshots)
+    images: list[tuple[str, str]] = []
+    for token in tokens:
+        path = target.screenshot_paths.get(token)
+        if path is None:
+            continue
+        try:
+            url = await asyncio.to_thread(to_data_url, path, max_long_side=long_side)
+        except Exception:  # noqa: BLE001 - 読めない画像は見せないだけ（結果の行は残る）
+            logger.warning("show_cad_viewer: could not load the screenshot %s for the viewer AI", path, exc_info=True)
+            continue
+        label = labels.get(token, "")
+        images.append((f"Screenshot {token}" + (f" ({label})" if label else "") + " as it looks now:", url))
+    return images, ""
+
+
+# ビューアの AI がツール（検索・書き込み）を呼んだ結果を、その手番で見せる長さの上限（1 回分）。
+_AI_TOOL_RESULT_MAX_CHARS = 8000
+# そのうち、やり取りに残す（次の手番に見せる）長さの上限（1 回分と、1 手の合計）。
+_AI_FOUND_LINE_MAX_CHARS = 1500
+_AI_FOUND_MAX_CHARS = 3500
+
+
+# Write・Edit が計画の承認が無いときに返すエラーの頭（src/tools/file_edit_tools.py の _NOT_APPROVED）。
+# ビューアは承認の後だけ開くので通常は出ないが、開いた後で承認が取り消された（lock_plan_mode 等）ときのため。
+_NOT_APPROVED_PREFIX = "Error: cannot write because the plan is not approved."
+_AI_WRITE_NOT_APPROVED = (
+    "Error: cannot write because the plan of this conversation is not approved (Plan Mode). Do not try again. "
+    "Tell the user that writing files is locked in this conversation: confirm the viewer with the request written in "
+    "the instruction box so the main assistant makes a plan for it, or switch to Edit Automatically if allowed."
+)
+
+
+def _clip_text(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _viewer_ai_tool_max_calls() -> int:
+    """ビューアの AI が 1 周の中でツールを呼べる回数（[cad_viewer] ai_tool_max_calls。0 で持たせない）。"""
+    return max(0, int(_setting("cad_viewer_ai_tool_max_calls", 10000) or 0))
+
+
+def _viewer_ai_skill_roots() -> list[Path]:
+    """ビューアの AI のスキルの走査ルート（前方優先）: 専用（[cad_viewer] ai_skills_dir。複数ならリストの後方を優先）・
+    同梱（[paths] skills_dir）。
+
+    メインの AI のスキル（.locohane/skills/・インスタンス専用・ドラフト）は含めない。同梱スキルは無条件ですべて使える。
+    """
+    dedicated = list(_setting("cad_viewer_ai_skills_dirs", None) or [])
+    roots: list[Path] = []
+    for raw in [*reversed(dedicated), _setting("skills_dir", None)]:
+        if raw is None:
+            continue
+        path = Path(raw).resolve()
+        if path.is_dir() and path not in roots:
+            roots.append(path)
+        elif not path.is_dir():
+            logger.debug("show_cad_viewer: the viewer AI skills folder does not exist: %s", path)
+    return roots
+
+
+def _viewer_ai_skills() -> tuple[list[Path], list[Any]]:
+    """ビューアの AI のスキル（(走査ルート, Discovery の結果)）。同じ名前は専用の置き場のものを使う。"""
+    from ..skills import scan_skills
+
+    roots = _viewer_ai_skill_roots()
+    if not roots:
+        return [], []
+    # scan_skills は後ろのディレクトリを優先するので、低い優先度（同梱）から渡す。
+    return roots, scan_skills(list(reversed(roots)))
+
+
+def _viewer_ai_tools(skills: list[Any] | None = None) -> list[Any]:
+    """ビューアの AI に持たせるツール（メインの AI と同じもの）。
+
+    Read・Glob・Grep、[cad_viewer] ai_write_enabled なら Write・Edit（計画の承認が要るのはメインの AI と同じ。
+    ツールの中で確かめる）、ナレッジが有効ならその検索、skills があれば read_skill（名前の選択肢をビューアの AI の
+    スキルに絞った複製）・read_skill_file・run_script（と、コードの実行が有効なら execute_python_code）。
+    スキルの置き場は呼ぶ側が _state._SKILL_SCOPE で手番の間だけ差し替える。
+    """
+    if _viewer_ai_tool_max_calls() <= 0:
+        return []
+    from .glob_tool import glob_tool
+    from .grep_tool import grep_tool
+    from .read_tool import read_tool
+
+    from .analyze_image import analyze_image
+
+    # analyze_image は呼び出しの定義（引数の説明）だけ使い、実行は _run_viewer_ai_tool が load_image で行う。
+    tools_: list[Any] = [read_tool, glob_tool, grep_tool, analyze_image]
+    if _setting("cad_viewer_ai_write_enabled", True):
+        from .file_edit_tools import edit_tool, write_tool
+
+        tools_ += [write_tool, edit_tool]
+    if _setting("vector_db_enabled", False):
+        from .vector_db_tools import list_document_collections, search_document_paths, search_documents
+
+        tools_ += [search_documents, search_document_paths, list_document_collections]
+    if skills:
+        from .read_skill import _skill_name_schema, read_skill
+        from .read_skill_file import read_skill_file
+        from .run_script import run_script
+
+        names = tuple(dict.fromkeys(s.name for s in skills))
+        tools_ += [read_skill.model_copy(update={"args_schema": _skill_name_schema(names)}), read_skill_file, run_script]
+        if _state._CODE_EXEC_ENABLED:
+            from .execute_python_code import execute_python_code
+
+            tools_.append(execute_python_code)
+    return tools_
+
+
+def _viewer_ai_tools_note(target: _SaveTarget, viewer_tools: list[Any], skills: list[Any] | None = None) -> str:
+    """ツールの説明（作業ディレクトリ・見ているモデルのファイル・ナレッジのコレクション）。"""
+    from ..cad import viewer_ai
+    from ._workdir import _resolve_workdir
+
+    collections = ""
+    if any(tl.name == "search_documents" for tl in viewer_tools):
+        from .vector_db_tools import render_document_collections_block
+
+        collections = render_document_collections_block(_state._LLM_CONFIG)
+    try:
+        workdir = str(_resolve_workdir())
+    except Exception:  # noqa: BLE001 - 作業ディレクトリが分からなくても検索は絶対パスでできる
+        workdir = "(unknown)"
+    model_path = str((target.data.get("source") or {}).get("path") or "")
+    from ..skills import render_skills_block
+
+    skills_text = render_skills_block(skills) if skills else ""
+    return viewer_ai.tools_note(
+        [tl.name for tl in viewer_tools], workdir, model_path, collections, _state._LLM_CONFIG, skills_text
+    )
+
+
+_AI_IMAGE_UNREADABLE = (
+    "Error: images cannot be shown to you with this model. Judge from the file names, the text files and the viewer instead."
+)
+
+
+async def _run_viewer_ai_tool(tool_obj: Any, args: Any, target: _SaveTarget) -> tuple[str, dict | None]:
+    """ツールを 1 回実行した結果（文字列。失敗も "Error: ..." の文字列にする）と、見せる画像（analyze_image。無ければ None）。"""
+    if tool_obj.name == "analyze_image":
+        # メインの AI の analyze_image は同じ画像の 2 回目を断る（会話全体で 1 回）。ビューアの AI は手番ごとに会話を
+        # 組み直し、見せた画像は次の手番に残らないので、ガードを通さずに読み込む（チャットへの表示もしない）。
+        if target.ai_images_rejected:
+            return _AI_IMAGE_UNREADABLE, None
+        from .analyze_image import load_image
+
+        raw = args.get("relative_path") if isinstance(args, dict) else None
+        if not isinstance(raw, str) or not raw.strip():
+            return "Error: relative_path (the image file) is required.", None
+        try:
+            return await asyncio.to_thread(load_image, raw.strip())
+        except Exception as e:  # noqa: BLE001 - 読めない画像は AI に伝えるだけ
+            logger.info("show_cad_viewer: the viewer AI could not load the image %s: %s", raw, e)
+            return f"Error: could not load the image: {type(e).__name__}: {e}", None
+    try:
+        out = await tool_obj.ainvoke(args if isinstance(args, dict) else {})
+    except Exception as e:  # noqa: BLE001 - 引数の誤り等は AI に見せて直させる
+        logger.info("show_cad_viewer: the viewer AI tool %s failed: %s", tool_obj.name, e)
+        return f"Error: {type(e).__name__}: {e}", None
+    text = out if isinstance(out, str) else json.dumps(out, ensure_ascii=False, default=str)
+    if text.startswith(_NOT_APPROVED_PREFIX):
+        # Write・Edit の「計画が承認されていない」は、サブエージェント向けの文面（委譲元へ報告する）なので言い換える。
+        return _AI_WRITE_NOT_APPROVED, None
+    return _clip_text(text, _AI_TOOL_RESULT_MAX_CHARS), None
+
+
+def _found_line(name: str, args: Any, out: str) -> str:
+    """やり取りに残すツールの 1 件（"tool Grep {...}: 結果の頭"）。"""
+    arg_text = json.dumps(args if isinstance(args, dict) else {}, ensure_ascii=False)
+    return _clip_text(f"tool {name} {_clip_text(arg_text, 300)}: {out}", _AI_FOUND_LINE_MAX_CHARS)
+
+
+def _log_fingerprint(entries: list[dict[str, str]]) -> str:
+    import hashlib
+
+    return hashlib.sha256(json.dumps(entries, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def _viewer_ai_compaction_config() -> Any:
+    """ビューアの AI の圧縮に使う設定（[context_compaction.subagent] の値。ビューアの AI も単発のサブの AI なので）。
+
+    圧縮が無効・設定が足りない（テスト用の簡易な設定）ときは None。
+    """
+    cfg = _state._LLM_CONFIG
+    if not getattr(cfg, "context_compaction_subagent_enabled", False):
+        return None
+    try:
+        from ..subagent import _subagent_compaction_config
+
+        return _subagent_compaction_config(cfg)
+    except Exception:  # noqa: BLE001 - 圧縮できなくても AI は動かす（fit_log で古いものから捨てる）
+        logger.warning("show_cad_viewer: could not prepare the compaction settings for the viewer AI", exc_info=True)
+        return None
+
+
+async def _viewer_ai_compacted(target: _SaveTarget, entries: list[dict[str, str]], role: str) -> list[dict[str, str]]:
+    """ビューアの AI のやり取りに要約（context_compaction）を当てたもの。
+
+    前に要約した部分（ブラウザが送ってくるやり取りの先頭）は要約に置き換える。直前の呼び出しのトークン数が
+    [context_compaction.subagent] の閾値を超えていたら、src/context_compaction.py の maybe_compact で古い部分を
+    要約し直す（今の指示は原文のまま要約の先頭に付ける）。「会話を消す」等でやり取りの先頭が変わったら要約は捨てる。
+    """
+    from ..cad import viewer_ai
+
+    covered = 0
+    if target.ai_summary is not None:
+        n, fingerprint, _text = target.ai_summary
+        if len(entries) >= n and _log_fingerprint(entries[:n]) == fingerprint:
+            covered = n
+        else:
+            target.ai_summary = None
+    current = viewer_ai.with_summary(entries, target.ai_summary[2], covered) if target.ai_summary else entries
+    cfg = _viewer_ai_compaction_config()
+    if cfg is None:
+        return current
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    from ..context_compaction import maybe_compact, should_compact
+    from ..llm import aclose_model_client, build_model
+
+    if not should_compact(None, target.ai_last_usage, len(current), cfg):
+        return current
+    request = next((e["text"] for e in reversed(entries) if e["role"] == "user"), "")
+    messages = [AIMessage(content=e["text"]) if e["role"] == "ai" else HumanMessage(content=e["text"]) for e in current]
+    model = None
+    try:
+        model = await build_model(_state._LLM_CONFIG, role=role)
+        new = await maybe_compact(
+            messages, model, cfg, role="sub" if role == "sub" else "main", pinned_instruction="The user's current request in the 3D viewer: " + request
+        )
+    except Exception:  # noqa: BLE001 - 要約に失敗しても AI は動かす
+        logger.warning("show_cad_viewer: could not compact the viewer AI conversation", exc_info=True)
+        return current
+    finally:
+        if model is not None:
+            await aclose_model_client(model)
+    if not new:
+        return current
+    summary = new[0].content if isinstance(new[0].content, str) else str(new[0].content)
+    # 要約に置き換えたのは current の先頭の (len(current) - 残した件数) 件。前の要約があれば、その 1 件がブラウザの covered 件に当たる。
+    replaced = len(current) - (len(new) - 1)
+    raw_covered = covered + replaced - (1 if covered else 0)
+    target.ai_summary = (raw_covered, _log_fingerprint(entries[:raw_covered]), summary)
+    target.ai_last_usage = None
+    logger.info("show_cad_viewer: compacted the viewer AI conversation (%d of %d entries summarized)", raw_covered, len(entries))
+    return viewer_ai.with_summary(entries, summary, raw_covered)
+
+
 async def viewer_ai_step(payload: dict[str, Any]) -> dict[str, Any]:
     """右のパネルの AI に 1 手考えさせる（app.py の action_callback "cad_viewer_ai"。src/cad/viewer_ai.py）。
 
@@ -1371,11 +1672,13 @@ async def viewer_ai_step(payload: dict[str, Any]) -> dict[str, Any]:
         payload: save_id、log（[{role: user|ai|result, text}]）、context（ブラウザが作ったモデルの概要と今の状態）。
 
     Returns:
-        {"ok": True, "actions", "reply", "done", "dropped"} か {"ok": False, "error"}。
+        {"ok": True, "actions", "reply", "done", "dropped", "found"} か {"ok": False, "error"}。found は検索のツールで
+        調べたこと（ツール・引数・結果の頭。無ければ空文字）。
     """
-    from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+    from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
     from ..cad import viewer_ai
+    from ..images import image_followup_message
     from ..llm import ThinkingLoopDetected, aclose_model_client, build_model
 
     if not _setting("cad_viewer_ai_enabled", True):
@@ -1391,21 +1694,96 @@ async def viewer_ai_step(payload: dict[str, Any]) -> dict[str, Any]:
     client_ops = payload.get("client_ops")
     if not isinstance(client_ops, list) or not viewer_ai.client_supports_all(client_ops):
         return {"ok": False, "error": t("cad.ai_reload")}
-    log = viewer_ai.normalize_log(payload.get("log"))
-    if not any(item["role"] == "user" for item in log):
+    entries = viewer_ai.validate_log(payload.get("log"))
+    if not any(item["role"] == "user" for item in entries):
         return {"ok": False, "error": "There is no request for the AI."}
     if _state._LLM_CONFIG is None:
         return {"ok": False, "error": "The LLM is not configured."}
     role = "sub" if str(_setting("cad_viewer_ai_model_role", "sub")) == "sub" else "main"
+    log = viewer_ai.fit_log(await _viewer_ai_compacted(target, entries, role))
     kinds = {"system": SystemMessage, "user": HumanMessage, "assistant": AIMessage}
-    messages = [kinds[m["role"]](content=m["content"]) for m in viewer_ai.build_messages(log, viewer_ai.context_text(payload.get("context")))]
+    context = viewer_ai.context_text(payload.get("context"))
+    images, image_note = await _viewer_ai_images(target, log)
+    skill_roots, skills = (await asyncio.to_thread(_viewer_ai_skills)) if _viewer_ai_tool_max_calls() > 0 else ([], [])
+    viewer_tools = _viewer_ai_tools(skills)
+    extra_system = await asyncio.to_thread(_viewer_ai_tools_note, target, viewer_tools, skills) if viewer_tools else ""
+    # この手番の間だけ、スキルの置き場をビューアの AI のもの（専用・同梱）にし、重複ガードの記録を手番ごとに分ける
+    # （手番ごとに会話を組み直すので、前の手番で読んだスキル・ファイル・画像をもう一度読めるように）。
+    guard_scope = f"viewer_ai_{uuid.uuid4().hex}"
+    scope_tokens = (
+        # スキルの置き場が 1 つも無い（専用・同梱ともフォルダが無い）ときは差し替えない（空にすると analyze_image の
+        # 相対パスの解決等が init_tools 前と同じ扱いになる。スキルのツールは持たせないので、メインの置き場は見えない）。
+        _state._SKILL_SCOPE.set((tuple(skill_roots), {s.name: Path(s.dir_path).resolve() for s in skills})) if skill_roots else None,
+        _state._GUARD_SCOPE.set(guard_scope),
+    )
+
+    def messages_for(with_images: list[tuple[str, str]], note: str) -> list[Any]:
+        return [
+            kinds[m["role"]](content=m["content"])
+            for m in viewer_ai.build_messages(log, context, with_images, note, extra_system, _state._LLM_CONFIG)
+        ]
+
     model = None
+    found: list[str] = []
     try:
         model = await build_model(_state._LLM_CONFIG, role=role)
         # llama-server は特定の関数名を指す tool_choice を無視するので、関数を 1 つに絞って "required" にする
-        # （src/context_compaction.py の force_thread_note と同じ）。
-        bound = model.bind_tools([viewer_ai.tool_schema()], tool_choice="required")
-        response = await bound.ainvoke(messages)
+        # （src/context_compaction.py の force_thread_note と同じ）。検索のツールを持たせるときも "required" にして、
+        # 本文だけの返事（何もしない）を減らす。検索の回数を使い切ったら viewer_step だけにする。
+        step_only = model.bind_tools([viewer_ai.tool_schema()], tool_choice="required")
+        bound = model.bind_tools([viewer_ai.tool_schema(), *viewer_tools], tool_choice="required") if viewer_tools else step_only
+        messages = messages_for(images, image_note)
+        try:
+            response = await bound.ainvoke(messages)
+        except ThinkingLoopDetected:
+            raise
+        except Exception:
+            if not images:
+                raise
+            # 画像を読めないモデル（llama-server を --mmproj なしで起動した等）は画像付きの呼び出しを断る。
+            # 画像なしでやり直し、このビューアでは以後添えない。
+            logger.warning("show_cad_viewer: the viewer AI call with screenshot images failed; retrying without images", exc_info=True)
+            target.ai_images_rejected = True
+            messages = messages_for([], _AI_IMAGES_REJECTED_NOTE)
+            response = await bound.ainvoke(messages)
+        # 検索のツールを呼んだら、ここで実行して結果を見せ、もう一度考えさせる（viewer_step を呼ぶまで、上限の回数まで）。
+        by_name = {tl.name: tl for tl in viewer_tools}
+        budget = _viewer_ai_tool_max_calls()
+        # 回数を使い切った後も検索を呼び続けるモデルで止まらないよう、考え直させる回数にも上限を置く。
+        for _ in range(budget + 2 if viewer_tools else 0):
+            calls = [c for c in (getattr(response, "tool_calls", None) or []) if isinstance(c, dict)]
+            searches = [c for c in calls if c.get("name") in by_name]
+            if not searches or any(c.get("name") == "viewer_step" for c in calls):
+                break
+            messages = [*messages, response]
+            followups: list[Any] = []
+            for call in calls:
+                artifact = None
+                if call.get("name") in by_name and budget > 0:
+                    budget -= 1
+                    out, artifact = await _run_viewer_ai_tool(by_name[call["name"]], call.get("args"), target)
+                    found.append(_found_line(call["name"], call.get("args"), out))
+                elif call.get("name") in by_name:
+                    out = "Error: no more tool calls in this turn. Call viewer_step now with what you found."
+                else:
+                    out = f"Error: unknown function {call.get('name')!r}."
+                messages.append(ToolMessage(content=out, tool_call_id=str(call.get("id") or "")))
+                if (followup := image_followup_message(artifact)) is not None:
+                    followups.append(followup)
+            # analyze_image で読み込んだ画像は、メインの AI と同じくツールの結果の直後に画像付きの発言として見せる。
+            current = step_only if budget <= 0 else bound
+            try:
+                response = await current.ainvoke([*messages, *followups])
+                messages = [*messages, *followups]
+            except ThinkingLoopDetected:
+                raise
+            except Exception:
+                if not followups:
+                    raise
+                logger.warning("show_cad_viewer: the viewer AI call with images failed; retrying without images", exc_info=True)
+                target.ai_images_rejected = True
+                messages = [*messages, HumanMessage(content=_AI_IMAGE_UNREADABLE)]
+                response = await current.ainvoke(messages)
     except ThinkingLoopDetected:
         logger.warning("show_cad_viewer: the viewer AI got stuck in a thinking loop")
         return {"ok": False, "error": "The AI got stuck while thinking. Try a shorter or clearer request."}
@@ -1417,15 +1795,29 @@ async def viewer_ai_step(payload: dict[str, Any]) -> dict[str, Any]:
         # ai_max_rounds 個の接続が残らないように。タイムアウト等で応答の途中なら、llama-server 側の生成も止まる）。
         if model is not None:
             await aclose_model_client(model)
-    step = viewer_ai.parse_step(getattr(response, "tool_calls", None), getattr(response, "content", ""))
+        _state._GUARD_SCOPE.reset(scope_tokens[1])
+        if scope_tokens[0] is not None:
+            _state._SKILL_SCOPE.reset(scope_tokens[0])
+        for base_key in ("file_tools_call_signatures", "analyze_image_call_signatures"):
+            try:
+                cl.user_session.set(f"{base_key}_{guard_scope}", None)
+            except Exception:  # noqa: BLE001 - 記録の片付けに失敗しても答えは返す
+                pass
+    usage = getattr(response, "usage_metadata", None)
+    target.ai_last_usage = dict(usage) if isinstance(usage, dict) else None
+    step_calls = [c for c in (getattr(response, "tool_calls", None) or []) if isinstance(c, dict) and c.get("name") == "viewer_step"]
+    step = viewer_ai.parse_step(step_calls, getattr(response, "content", ""))
     logger.info(
-        "show_cad_viewer: viewer AI step: %d action(s) %s, done=%s, dropped=%d",
+        "show_cad_viewer: viewer AI step: %d tool call(s), %d action(s) %s, done=%s, dropped=%d",
+        len(found),
         len(step["actions"]),
         [a["op"] for a in step["actions"]],
         step["done"],
         len(step["dropped"]),
     )
-    return {"ok": True, **step}
+    # 検索で分かったことはブラウザが結果（result）としてやり取りに残す（ループはブラウザが回すので、ここで見せた
+    # ツールの結果は次の手番に残らない。残さないと同じ検索を繰り返す）。
+    return {"ok": True, **step, "found": _clip_text("\n".join(found), _AI_FOUND_MAX_CHARS)}
 
 
 _STEP_SCHEMAS = ("auto", "AP203", "AP214", "AP242")
@@ -2347,12 +2739,9 @@ async def _viewer_data_from_code(code: str, compare_with: str = "") -> tuple[dic
     if not _state._CODE_EXEC_ENABLED:
         return "Error: running Python code generated by the LLM is disabled in config.ini ([scripts] code_execution_enabled=false). Pass a CAD file as file_path instead."
     if not cl.user_session.get("plan_approved"):
+        # 開くときに確かめているが、開いた後で承認が取り消された（lock_plan_mode 等）ときのため。
         logger.info("show_cad_viewer: code blocked because the plan is not approved")
-        return (
-            "Error: cannot run the CadQuery code because the plan is not approved. "
-            "Create a plan with create_plan, get the user's approval with approve_plan, and then call this tool again. "
-            "(Showing a CAD file with file_path needs no approval.)"
-        )
+        return _VIEWER_NOT_APPROVED
     from ..cad.run_cad import CODE_EPILOGUE, CODE_PROLOGUE
 
     workdir = _resolve_exec_workdir()
@@ -2862,7 +3251,7 @@ async def _ask_selection(
                 "step_write_schema": _step_schema(None),
                 # 右のパネルの AI（app.py の cad_viewer_ai）を出すか、1 回の指示で「操作 → 結果を見る」を繰り返す上限。
                 "ai_enabled": ai_enabled,
-                "ai_max_rounds": int(_setting("cad_viewer_ai_max_rounds", 10)),
+                "ai_max_rounds": int(_setting("cad_viewer_ai_max_rounds", 10000)),
                 # メインの AI が任せた指示（開いたらすぐ右のパネルの AI が実行する）と、終わったら自動で確定するか。
                 **(
                     {"ai_instruction": delegate.instruction, "ai_auto_confirm": delegate.auto_confirm}

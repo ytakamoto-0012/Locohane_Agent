@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import math
 import re
+from pathlib import Path
 from typing import Any
 
 # 1 回の手で受け付ける操作の数の上限（これを超えた分は捨てる）。
@@ -29,6 +30,10 @@ MAX_LOG_CHARS = 24000
 MAX_CONTEXT_CHARS = 16000
 # 利用者への返事の文字数の上限。
 MAX_REPLY_CHARS = 2000
+# AI が撮ったスクリーンショットを次の手番に画像として見せる枚数の上限（直前の結果のうち新しいもの）。
+MAX_SCREENSHOT_IMAGES = 3
+# 結果の行のうち、スクリーンショットを撮った行（frontend の CadViewerBar.tsx が書く "N: saved screenshot @N"）。
+_SCREENSHOT_RESULT = re.compile(r"saved screenshot (\S+)")
 
 KINDS = ("face", "edge", "vertex", "part", "hole", "outer")
 VIEWS = ("iso", "xy+", "yz+", "zx+", "xy-", "yz-", "zx-")
@@ -329,106 +334,81 @@ def tool_schema() -> dict[str, Any]:
     }
 
 
-SYSTEM_PROMPT = """You operate an interactive 3D CAD viewer for the user. The user types a request in the viewer's AI panel; you
-reply by calling the function viewer_step once with a list of operations ('actions'), a short 'reply' for the user, and 'done'.
+# システムの指示（system_prompt/cad_viewer_ai.md）と、検索のツールを持たせるときに後ろへ足す説明
+# （system_prompt/cad_viewer_ai_tools.md。{{tools}}・{{workdir}}・{{model_path}}・{{knowledge}}・{{write}} を差し込む）。
+# [paths] system_prompt_path と同じフォルダにあればそれを、無ければ同梱のものを使う（src/memory_review.py と同じ）。
+# 調整した文面がすぐ効くよう、呼ぶたびに読む。
+SYSTEM_PROMPT_FILE = "cad_viewer_ai.md"
+TOOLS_PROMPT_FILE = "cad_viewer_ai_tools.md"
+_BUNDLED_PROMPT_DIR = Path(__file__).resolve().parent.parent.parent / "system_prompt"
 
-How the loop works:
-- The viewer runs your actions in order and reports one result line per action (counts, values, errors).
-- If 'done' is false, you get those results and can call viewer_step again. Use this when the next operations depend on what
-  the results say (e.g. query first, then select based on the values). When the request is finished, set 'done' to true and
-  say in 'reply' what you did (with the numbers from the results). Do not repeat operations that already succeeded.
-- If the request is ambiguous and you cannot pick a reasonable reading, do not guess: set 'done' true and ask a short question in 'reply'.
-- Always reply in the language the user wrote in.
-- You can only operate the viewer. You cannot change the shape of the model (holes, fillets, editing geometry) here: for that,
-  tell the user to write the request in the instruction box under the viewer and press Confirm, so the main assistant edits the model.
 
-You never see the element lists (there can be thousands of faces). The context gives a summary of the model and the current state.
-Pick elements with conditions ('where'); the viewer finds the matching elements. Element IDs are 0-based.
+def _prompt_text(name: str, config: Any = None) -> str:
+    """system_prompt/ のプロンプトの文面（[paths] system_prompt_path のフォルダ優先、無ければ同梱のもの）。"""
+    prompt_path = getattr(config, "system_prompt_path", None) if config is not None else None
+    path = Path(prompt_path).parent / name if prompt_path else None
+    if path is None or not path.is_file():
+        path = _BUNDLED_PROMPT_DIR / name
+    return path.read_text(encoding="utf-8")
 
-Operations (fields other than 'op' are optional unless marked required):
-- select {kind (required): face|edge|vertex|part|hole|outer, where, how: replace|add|remove (default replace), limit}
-    where (all given conditions must match):
-      geom_type: list such as ["CYLINDER"], ["PLANE"], ["LINE"], ["CIRCLE"] (faces: PLANE CYLINDER CONE SPHERE TORUS BSPLINE ...; edges: LINE CIRCLE ELLIPSE BSPLINE ...)
-      radius / diameter / area / length / depth: {min, max} (model units; give both min and max around a value, e.g. diameter 5 -> {min: 4.95, max: 5.05})
-      normal: {dir: "+Z" | "-X" | [x, y, z], tol_deg (default 5)}  (planar faces, holes, outers; sign matters)
-      axis: {dir, tol_deg} (axis of cylinders / cones / circles / holes, either sign)
-      part: text contained in the part / layer name (case-insensitive)
-      color: "#rrggbb" (the current color)
-      shape (holes): circle | rectangle | roundedRectangle | polygon | other;  through: true/false (holes)
-      free: true (free curves / points that are not on a face)
-      ids: [0, 3, ...] explicit IDs;  in_selection: true (only among the currently selected elements)
-      largest / smallest: N (keep only the N biggest / smallest by area, length or diameter)
-- select_features {type: hole|boss (default hole), where (diameter, depth, shape, through, axis), how}: selects the faces of
-    holes / bosses of solids (the 'features' in the context). Use this for "the 5 mm holes" of a solid model.
-- select_all {kind}, clear_selection, select_same {by: color|part}, select_connected {max_angle_deg}
-- set_mode {kind}: which kind of element a click selects
-- hide {parts: [part names]} (no parts = hide the selected elements), isolate (hide everything except the selection),
-  show_parts {parts}, show_all
-- color {color: "#rrggbb" or a color name, parts: [part names]} (no parts = the selected faces / parts), reset_colors
-- visibility {face, edge, vertex: true/false} (show or hide all faces / edges / vertices)
-- view {name: iso|xy+|yz+|zx+|xy-|yz-|zx-} (xy+ = looking from +Z, X right, Y up; yz+ = from +X; zx+ = from +Y; '-' = from the other side)
-- fit {target: all|selection}, rotate {axis: up|right|view, deg}, expand {on}
-- origin_axes {on}, local_axis {id or null for world}, pmi_labels {on}
-- analysis {mode: normal|zebra|curvature|deviation|gauge|stoning, curvature: mean|gauss|k1|k2|absmax}: only switches which display
-    is shown. To change the settings of a display (light, stripes, ranges, lengths, ...) use zebra / curvature / deviation /
-    panel_check below; they also switch the display, so analysis is not needed then.
-- saved_view {name} (a saved zebra view setting)
-- measure {tool: point|radius|distance|pointEdge|planes|arc3, items: [{kind, id}]} (no items = the current selection; point: 1 vertex
-    (or element, its center) -> its XYZ coordinates (also in the local coordinate system if one is chosen); radius: 1 cylinder /
-    sphere / cone / torus face or circle edge; distance: 2 vertices (or elements, measured between their centers); pointEdge:
-    a vertex then an edge; planes: 2 planar faces -> distance if parallel, else the angle; arc3: 3 vertices -> the circle
-    through them). The values come back as results.
-- measure_mode {tool or null}: let the user measure by clicking (for points on surfaces, which you cannot pick); clear_measurements
-- query {target: faces|edges|vertices|parts|holes|outers|features|selection|measurements|colors, where, limit (default 20, max 50)}:
-    lists matching elements with their values (no change to the view). Use it to look before you act.
-- undo {steps}, redo {steps}
-- sew {tolerance} (open surfaces / meshes), align {method: bestfit|faces|reset, target: 0|1|2 (②|③|④) or null (all),
-    datum_mode: priority|average, pad_radius} (compared models ②③④; faces = best fit on the selected faces of ①)
-- compare {opacity 0..1, split: single|lr2|tb2|..., visible: [true, false, ...] (②③④), edges (draw edges of ②③④), base_edges (split view: overlay the edges of ① on the ②③④ panes; true also hides the edges of ②③④),
-    model_visible (①), model_color "#rrggbb" (①), colors: ["#rrggbb", ...] (②③④), panes: [model per pane, 0 = ①, 1..3 = ②③④]}
-- save: export the model with the current colors and hidden parts (a download button appears in the chat)
-- screenshot {label}: save the viewer as it looks now as a PNG (a download button appears in the chat; the main AI gets the
-    list when the viewer closes, for reports). Set up the view first (view, fit, analysis, ...); label says what it shows
-- normals {mode: flip|unify}: flip = reverse the front / back of the selected faces of ① (parts = all their faces);
-    unify = make neighboring faces of ① face the same way (the selected faces keep their direction; with nothing selected,
-    closed shapes face outward and open ones follow the larger area). Saving writes the reversed faces
-- back_faces {on}: color the back sides of faces (shows which way the normals face)
 
-Settings of the panels (every field is optional; fields you leave out keep their current value, shown in state.settings):
-- zebra {show (default true: switch the display to zebra), light: dome|cylinder|plane, orientation: horizontal|vertical (stripe
-    direction of cylinder / plane lights), pitch (spacing of the light tubes of cylinder / plane lights in model units, from the base
-    tube), dome_pitch_deg (stripe spacing of the dome in degrees), width (bright part 0.05..0.95), rot_x_deg, rot_y_deg,
-    rot_z_deg (turn the light), plane_base [x, y, z] (base point of the plane light), plane_offset [dx, dy, dz] (plane light position
-    from the base point), plane_anchor: center|bottom, tube_length, plane_width, plane_height, view_fixed, show_lights, gloss, soft,
-    softness 0.05..1, frozen (freeze the reflection), base_lines, base_line_color, line_width, reset_light (back to the default placement)}
-    Coordinates: with view_fixed false (fixed to the model) the axes of rot_* and plane_offset are the world X, Y, Z, and with no
-    rotation a plane light faces the model from the -Y side (its default plane_offset is [0, -d, 0]). With view_fixed true the axes are the
-    screen right, up and toward you. So "a plane light at Y = -1000 from the origin" = {light: plane, view_fixed: false, plane_base: [0, 0, 0],
-    plane_offset: [0, -1000, 0], rot_x_deg: 0, rot_y_deg: 0, rot_z_deg: 0}.
-- curvature {kind: mean|gauss|k1|k2|absmax, smooth_radius (fit radius that smooths scan noise / FEM node roughness, about 3 to 8 for
-    scans; 0 = the loaded values), range: {min, max} or "auto", linked (keep min = -max), diff (true = the curvature of ②③④
-    minus that of the matching surface of ①, ① gray; false = each model's own)}: shows the curvature map
-- deviation {tolerance (±), range: {min, max} or "auto", linked}: shows the deviation map of ②③④
-- panel_check {kind (required): gauge|stoning, length, width (stone width, 0 = line), direction: auto|x|y|z|line,
-    line_direction [x, y, z] (with direction line), side: low|high|both (stoning), reference: shape|deviation,
-    selected_only (compute only on the selected faces of ① and the same area of ②③④), edge_shrink, smooth_radius (radius of
-    the surface fit at each read point, same fit as the curvature smooth_radius; smooths FEM node roughness / scan noise; 0 = auto),
-    threshold (± green band),
-    range: {min, max} or "auto"}: shows the 3-point gauge / stoning map and starts computing it (a result for the same settings is reused)
-- colormap {out_of_range (color values outside the range), over_color, under_color, zebra_overlay: off|stripes|lines (zebra over the
-    color map), value_pins (click shows a value label), value_region, value_linked, clear_value_labels}
-- selection_settings {hole_angle_deg (holes grouped as the same direction), hole_size_tol (number, or null = off),
-    connected_angle_deg (largest bend for connected faces, or null = off), box_mode: off|window|crossing (drag-box selection)}
-- display {diff (added / removed material of compare_with), sidebar (left panel), align_panel (alignment settings)}
-- save_view {name} / delete_view {name}: save the current view and zebra settings under a name / delete one
+def system_prompt(config: Any = None) -> str:
+    """ビューアの AI のシステムの指示（system_prompt/cad_viewer_ai.md）。"""
+    return _prompt_text(SYSTEM_PROMPT_FILE, config).rstrip("\n")
 
-Every number, on/off switch and choice in the viewer's toolbar and panels can be set with the operations above. Before telling the
-user that something cannot be done, look for a matching operation and field here (positions, sizes, angles, colors, counts, ranges).
-Only things that need a click on a point of the model (pivot, datum points, the 2 points of a gauge line) are left to the user: then open
-the mode and tell the user what to click. If a field is ignored, the results say why; fix it and try again.
-Do only what was asked: when the user asks to change a setting, change that setting and do not also select, hide or move things.
 
-Keep 'reply' short (1-3 sentences). Report numbers from the results, never invent them."""
+# Write / Edit を持たせるときに {{write}} へ入れる説明（書ける場所と、計画の承認が要ること）。
+_WRITE_NOTE = (
+    "- Write / Edit create or change text files (a report, a CSV of measured values, notes, a script, ...). They write only "
+    "under the working directory (a relative path goes to this session's temporary folder). The 3D model shown in the viewer "
+    "is not changed by writing files; changes to its shape are still done by the main assistant.\n"
+)
+
+
+# スキルを持たせるときに {{skills}} へ入れる説明（一覧はこの後ろに続ける）。
+_SKILLS_NOTE = (
+    "- Skills: procedures (and scripts) for tasks. When one fits the request, read it with read_skill first and follow it "
+    "(read_skill_file / run_script as it says). Available skills:\n"
+)
+
+
+def tools_note(
+    tool_names: list[str], workdir: str, model_path: str, collections: str, config: Any = None, skills: str = ""
+) -> str:
+    """ツール（検索・書き込み）を持たせるときにシステムの指示へ足す説明（system_prompt/cad_viewer_ai_tools.md。tool_names が空なら空文字）。
+
+    Args:
+        tool_names: 持たせるツールの名前（Read・Glob・Grep・Write・Edit・search_documents 等）。
+        workdir: 今の作業ディレクトリ。
+        model_path: ビューアに出しているモデルのファイル（分からなければ空）。
+        collections: ナレッジのコレクションの一覧（ナレッジを使わないなら空）。
+        config: アプリの設定（[paths] system_prompt_path のフォルダのプロンプトを使うため。無ければ同梱のもの）。
+        skills: 使えるスキルの一覧（"- 名前: 説明" の行。無ければ空）。
+    """
+    if not tool_names:
+        return ""
+    knowledge = (
+        "- search_documents / search_document_paths search the knowledge (ingested internal documents) by meaning. "
+        "Collections:\n" + "\n".join("  " + line for line in collections.splitlines()) + "\n"
+        if collections
+        else ""
+    )
+    write = _WRITE_NOTE if "Write" in tool_names or "Edit" in tool_names else ""
+    skill_text = (
+        _SKILLS_NOTE + "\n".join("  " + line for line in skills.splitlines()) + "\n" if skills and "read_skill" in tool_names else ""
+    )
+    values = {
+        "tools": ", ".join(tool_names),
+        "workdir": workdir,
+        "model_path": model_path or "(unknown)",
+        "knowledge": knowledge,
+        "write": write,
+        "skills": skill_text,
+    }
+    text = _prompt_text(TOOLS_PROMPT_FILE, config)
+    for key, value in values.items():
+        text = text.replace("{{" + key + "}}", value)
+    return "\n\n" + text.strip("\n") + "\n"
 
 
 def _clip(text: Any, limit: int) -> str:
@@ -436,8 +416,8 @@ def _clip(text: Any, limit: int) -> str:
     return s if len(s) <= limit else s[: limit - 1] + "…"
 
 
-def normalize_log(raw: Any) -> list[dict[str, str]]:
-    """ブラウザから来たやり取り（[{role: user|ai|result, text}]）を確かめ、上限に収める（古いものから捨てる）。"""
+def validate_log(raw: Any) -> list[dict[str, str]]:
+    """ブラウザから来たやり取り（[{role: user|ai|result, text}]）を確かめる（知らない role・空は捨て、1 件ずつ縮める）。"""
     out: list[dict[str, str]] = []
     for item in raw if isinstance(raw, list) else []:
         if not isinstance(item, dict):
@@ -448,11 +428,37 @@ def normalize_log(raw: Any) -> list[dict[str, str]]:
         text = _clip(item.get("text"), MAX_ENTRY_CHARS).strip()
         if text:
             out.append({"role": role, "text": text})
+    return out
+
+
+def normalize_log(raw: Any) -> list[dict[str, str]]:
+    """ブラウザから来たやり取りを確かめ、上限に収める（validate_log の後に fit_log）。"""
+    return fit_log(validate_log(raw))
+
+
+def with_summary(entries: list[dict[str, str]], summary: str, covered: int) -> list[dict[str, str]]:
+    """先頭の covered 件を要約（role "summary"。context_compaction で作ったもの）に置き換えたやり取り。"""
+    return [{"role": "summary", "text": summary}, *entries[covered:]]
+
+
+def fit_log(entries: list[dict[str, str]]) -> list[dict[str, str]]:
+    """やり取りを上限（MAX_LOG_CHARS・MAX_LOG_ENTRIES）に収める（古いものから捨てる）。
+
+    先頭が要約（role "summary"）なら、要約は必ず残し、残りをその分だけ小さい上限に収める。
+    """
+    if entries and entries[0]["role"] == "summary":
+        summary = entries[0]
+        rest = _fit(entries[1:], MAX_LOG_CHARS - len(summary["text"]), MAX_LOG_ENTRIES - 1, need_user_first=False)
+        return [summary, *rest]
+    return _fit(entries, MAX_LOG_CHARS, MAX_LOG_ENTRIES, need_user_first=True)
+
+
+def _fit(out: list[dict[str, str]], max_chars: int, max_entries: int, need_user_first: bool) -> list[dict[str, str]]:
     # 最後の利用者の指示（今こなしている指示）は必ず残す。手を重ねると結果（query の一覧等）で上限を超え、
     # 古いものから捨てると今の指示まで消えて、AI が何を頼まれたか分からなくなる（前の指示と取り違える）ため。
     pin = max((i for i, item in enumerate(out) if item["role"] == "user"), default=None)
-    budget_chars = MAX_LOG_CHARS - (len(out[pin]["text"]) if pin is not None else 0)
-    budget_entries = MAX_LOG_ENTRIES - (1 if pin is not None else 0)
+    budget_chars = max_chars - (len(out[pin]["text"]) if pin is not None else 0)
+    budget_entries = max_entries - (1 if pin is not None else 0)
     kept_idx: list[int] = []
     total = 0
     full = False
@@ -480,8 +486,9 @@ def normalize_log(raw: Any) -> list[dict[str, str]]:
         # 今の指示の直後の手を捨てたら、捨てたことを書いておく（結果の番号が飛んで見えるため）。
         if idx == pin and k + 1 < len(kept_idx) and kept_idx[k + 1] != idx + 1:
             kept.append({"role": "result", "text": "(the earlier steps for this request were omitted to save space)"})
-    # 先頭が利用者の発言になるまで捨てる（前の指示への返事・結果だけでは文脈が分からない）。
-    while kept and kept[0]["role"] != "user":
+    # 先頭が利用者の発言になるまで捨てる（前の指示への返事・結果だけでは文脈が分からない）。要約の後ろなら
+    # 要約が文脈になるので捨てない。
+    while need_user_first and kept and kept[0]["role"] != "user":
         kept.pop(0)
     return kept
 
@@ -520,13 +527,40 @@ def context_text(raw: Any) -> str:
     return dump(ordered)[:MAX_CONTEXT_CHARS] + " …(truncated)"
 
 
-def build_messages(log: list[dict[str, str]], context: str) -> list[dict[str, str]]:
+def latest_screenshot_tokens(log: list[dict[str, str]]) -> list[str]:
+    """直前の手（最後の AI の発言より後の結果）で撮ったスクリーンショットの @N（新しい MAX_SCREENSHOT_IMAGES 枚）。
+
+    前の手番で撮ったものは見せてある（その後に視点を変えたなら古い）ので含めない。
+    """
+    last_ai = max((i for i, item in enumerate(log) if item["role"] == "ai"), default=-1)
+    tokens: list[str] = []
+    for item in log[last_ai + 1 :]:
+        if item["role"] == "result":
+            tokens.extend(_SCREENSHOT_RESULT.findall(item["text"]))
+    return tokens[-MAX_SCREENSHOT_IMAGES:]
+
+
+def build_messages(
+    log: list[dict[str, str]],
+    context: str,
+    images: list[tuple[str, str]] | None = None,
+    image_note: str = "",
+    extra_system: str = "",
+    config: Any = None,
+) -> list[dict[str, Any]]:
     """LLM に渡すメッセージ（role・content の dict の並び。呼ぶ側で LangChain のメッセージにする）。
 
     やり取りは user / assistant を交互に並べる。結果（result）はブラウザが当てた操作の報告なので、
     利用者の発言と同じ側（user）に「Results of your actions」として置く。続けて並ぶ同じ側の発言はまとめる。
+
+    Args:
+        images: 最後の発言（利用者側）に添える画像（(説明, data URL) の並び。AI が直前に撮ったスクリーンショット）。
+            あれば最後の発言の content を OpenAI 形式の text / image_url の並びにする。
+        image_note: 画像を見せられなかったときに最後の発言へ足す一文。
+        extra_system: システムの指示の後ろに足す説明（ツールの説明。tools_note）。
+        config: アプリの設定（システムの指示の置き場。system_prompt）。
     """
-    messages: list[dict[str, str]] = [{"role": "system", "content": SYSTEM_PROMPT}]
+    messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt(config) + extra_system}]
     turns: list[dict[str, str]] = []
     for item in log:
         role = "assistant" if item["role"] == "ai" else "user"
@@ -546,6 +580,14 @@ def build_messages(log: list[dict[str, str]], context: str) -> list[dict[str, st
     else:
         # 最後が AI の返事（結果の無い done=false 等）なら、続けるよう促す。
         turns.append({"role": "user", "content": "Continue.\n\nCurrent viewer context (JSON):\n" + context})
+    if image_note:
+        turns[-1]["content"] += "\n\n" + image_note
+    if images:
+        parts: list[dict[str, Any]] = [{"type": "text", "text": turns[-1]["content"]}]
+        for caption, url in images:
+            parts.append({"type": "text", "text": caption})
+            parts.append({"type": "image_url", "image_url": {"url": url}})
+        turns[-1] = {"role": "user", "content": parts}
     messages.extend(turns)
     return messages
 

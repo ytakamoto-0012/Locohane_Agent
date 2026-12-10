@@ -19,7 +19,7 @@ import os
 import re
 import sys
 from collections.abc import Mapping
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any
 
@@ -1180,7 +1180,20 @@ class Config:
             使えるようにするか（[cad_viewer].ai_enabled）。
         cad_viewer_ai_model_role: その AI が使う接続先（main / sub。[cad_viewer].ai_model_role）。sub は [llm].sub_url が
             無ければメインと同じ接続先になる。
-        cad_viewer_ai_max_rounds: 1 回の指示で AI が「操作 → 結果を見る」を繰り返す回数の上限（[cad_viewer].ai_max_rounds。1〜20）。
+        cad_viewer_ai_max_rounds: 1 回の指示で、AI が「考える → ビューアで操作する → 結果を見る」を繰り返す周回の上限
+            （[cad_viewer].ai_max_rounds。1 以上、既定 10000 = 実質無制限。ループはブラウザが回し、周回ごとに LLM を 1 回呼ぶ）。
+        cad_viewer_ai_screenshot_long_side_pixels: その AI が screenshot で撮った画面を、次の手番に画像として見せるときの長辺
+            （ピクセル。[cad_viewer].ai_screenshot_long_side_pixels）。見て視点を直せるようにする。0 以下で見せない
+            （画像を読めないモデル向け。見せようとして断られたら、そのビューアでは自動で画像なしにする）。
+        cad_viewer_ai_tool_max_calls: その 1 周の中で、ビューアを操作する前にサーバーで呼べるツール（Read・Glob・Grep・Write・Edit・
+            analyze_image・スキル・ナレッジ）の回数の上限（[cad_viewer].ai_tool_max_calls。0 以上、既定 10000 = 実質無制限）。
+            0 でツールを持たせない（ビューアの操作だけ）。
+        cad_viewer_ai_write_enabled: その AI に Write・Edit を持たせるか（[cad_viewer].ai_write_enabled）。持たせても、
+            計画が承認されていなければ書けない（メインの AI と同じ）。
+        cad_viewer_ai_skills_dirs: その AI 専用のスキルの置き場（[cad_viewer].ai_skills_dir。単一のパスか、
+            project_locohane_dir と同じリスト形式で複数。空なら無し）。メインの AI のスキルとは別枠で、この AI だけが使う。
+            同じ名前のスキルはリストの後方のものが優先される。同梱スキル（[paths] skills_dir = skills/）は無条件ですべて使え、
+            同じ名前ならこちらが優先される。
         cad_viewer_views_dir: ゼブラの「保存した設定」（視点と光源の設定に名前を付けたもの。src/cad/saved_views.py）の置き場
             （[cad_viewer].views_dir。ユーザーごとに <ユーザー>.json）。
             0 以下でキャッシュを使わない。
@@ -1758,7 +1771,11 @@ class Config:
     cad_viewer_parallel_loads: int = 3
     cad_viewer_ai_enabled: bool = True
     cad_viewer_ai_model_role: str = "sub"
-    cad_viewer_ai_max_rounds: int = 10
+    cad_viewer_ai_max_rounds: int = 10000
+    cad_viewer_ai_screenshot_long_side_pixels: int = 768
+    cad_viewer_ai_tool_max_calls: int = 10000
+    cad_viewer_ai_write_enabled: bool = True
+    cad_viewer_ai_skills_dirs: list[Path] = field(default_factory=list)
     show_cad_viewer_timeout_seconds: int = 43200
 
     # --- AI の人物設定（[persona]。system_prompt.md の {{persona}}、render_persona_block 参照） ---
@@ -2822,6 +2839,35 @@ def _as_path_list(value: str | None, base: Path) -> list[Path]:
         return []
     items = _as_message_list(text) if text.startswith("[") else [text]
     return [_resolve(base, item) for item in items]
+
+
+def _as_dir_list_with_placeholders(value: str | None, common_data_dir: Path, instance_name: str) -> list[Path]:
+    """単一のパスかリスト形式のディレクトリ指定を、${common_data_dir} / ${instance} を置換して list[Path] にする。
+
+    リストは先にパースしてから要素ごとに置換する（置換後の Windows のパスの \\ が
+    リテラルのエスケープとして読まれないように）。重複は最初のものだけ残す。
+
+    Args:
+        value: config.ini または環境変数から得た生の文字列。
+        common_data_dir: 解決済みの共通データディレクトリ。
+        instance_name: ${instance} に入るインスタンス名。
+
+    Returns:
+        PROJECT_ROOT 基準で絶対パス化した Path のリスト（空欄なら空リスト）。
+
+    Raises:
+        ValueError: リストとして解釈できない場合。
+    """
+    text = str(value).strip() if value is not None else ""
+    if not text:
+        return []
+    items = _as_message_list(text) if text.startswith("[") else [text]
+    result: list[Path] = []
+    for item in items:
+        path = _resolve(PROJECT_ROOT, _sub_common_data_dir(item.strip(), common_data_dir, instance_name))
+        if path not in result:
+            result.append(path)
+    return result
 
 
 def _parse_project_locohane_dirs(value: str | None, base: Path) -> list[tuple[Path, str | None]]:
@@ -5037,7 +5083,20 @@ def load_config(
         ),
         cad_viewer_ai_enabled=_as_bool(os.getenv("CAD_VIEWER_AI_ENABLED", cad_viewer.get("ai_enabled", True))),
         cad_viewer_ai_model_role=_cad_ai_role(os.getenv("CAD_VIEWER_AI_MODEL_ROLE", cad_viewer.get("ai_model_role", "sub"))),
-        cad_viewer_ai_max_rounds=max(1, min(20, int(os.getenv("CAD_VIEWER_AI_MAX_ROUNDS", cad_viewer.get("ai_max_rounds", 10))))),
+        cad_viewer_ai_max_rounds=max(1, int(os.getenv("CAD_VIEWER_AI_MAX_ROUNDS", cad_viewer.get("ai_max_rounds", 10000)))),
+        cad_viewer_ai_screenshot_long_side_pixels=max(
+            0,
+            int(os.getenv("CAD_VIEWER_AI_SCREENSHOT_LONG_SIDE_PIXELS", cad_viewer.get("ai_screenshot_long_side_pixels", 768))),
+        ),
+        cad_viewer_ai_tool_max_calls=max(
+            0, int(os.getenv("CAD_VIEWER_AI_TOOL_MAX_CALLS", cad_viewer.get("ai_tool_max_calls", 10000)))
+        ),
+        cad_viewer_ai_write_enabled=_as_bool(os.getenv("CAD_VIEWER_AI_WRITE_ENABLED", cad_viewer.get("ai_write_enabled", True))),
+        cad_viewer_ai_skills_dirs=_as_dir_list_with_placeholders(
+            os.getenv("CAD_VIEWER_AI_SKILLS_DIR") or cad_viewer.get("ai_skills_dir", ""),
+            common_data_dir,
+            resolved_instance_name,
+        ),
         # 3D ビューア専用のタイムアウト。以前の [user_response_timeouts] show_cad_viewer_seconds は、
         # [cad_viewer] timeout_seconds が無いときだけ使う。環境変数はほかの設定と同じく ini より優先し、
         # 以前の SHOW_CAD_VIEWER_TIMEOUT_SECONDS も CAD_VIEWER_TIMEOUT_SECONDS が無ければ使う（同梱の config.ini には

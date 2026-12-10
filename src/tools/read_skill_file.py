@@ -39,7 +39,7 @@ def _resolve_skill_file_path(relative_path: str) -> Path:
     if error:
         raise ValueError(error)
     path = Path(resolved).resolve()
-    if not any(path.is_relative_to(root) for root in _state._SKILLS_ROOTS or []):
+    if not any(path.is_relative_to(root) for root in _state.current_skills_roots()):
         raise ValueError(f"{relative_path} is outside the skills directory")
     draft_error = skill_drafts.access_error(path, "read", _state._LLM_CONFIG, skill_drafts.current_draft_user())
     if draft_error:

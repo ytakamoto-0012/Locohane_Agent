@@ -72,7 +72,7 @@ def _subprocess_env() -> dict[str, str]:
     # 正式スキルの走査ルート（優先順、ドラフト置き場を除く）。skill-creator が
     # Locohane 本体の Python 環境に依存せずに正式スキル名との重複を確かめるのに使う。
     draft_root = getattr(cfg, "skill_draft_dir", None)
-    official_roots = [r for r in (_state._SKILLS_ROOTS or []) if draft_root is None or r != draft_root.resolve()]
+    official_roots = [r for r in _state.current_skills_roots() if draft_root is None or r != draft_root.resolve()]
     env["AGENT_SKILL_ROOTS"] = os.pathsep.join(str(r) for r in official_roots)
     if cfg is not None:
         bin_dirs = [d for d in cfg.bin_path if d.is_dir()]

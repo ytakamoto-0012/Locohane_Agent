@@ -285,7 +285,7 @@ LLM は `read_skill`/`read_skill_file`/`run_script` という**ビルトイン�
 | `create_plan` / `approve_plan` / `update_task_progress` | 複数ステップの実行計画を作成・承認・進捗更新（承認後は`run_script`の個別確認をスキップ）。各ステップは `content`（内容）と `activeForm`（実行中表示用の現在進行形）を持つ |
 | `get_plan_status` / `lock_plan_mode` | 現在 Plan Mode（書き込み系ツールがブロックされたロック状態）か Edit Automatically（承認済み計画を実行できる状態）かを確認し、後者から前者へユーザー承認なしに手動で戻す |
 | `AskUserQuestion` / `ask_user_choice` | 会話継続に必要な追加情報をユーザーへ質問（`AskUserQuestion` は自由記述。`labels` 省略時は単一入力、指定時は複数項目をまとめて提示。`ask_user_choice` は選択肢形式で、表示される選択肢には常に「✏️ その他（自由入力）」「❌ キャンセル」が自動で追加される） |
-| `show_cad_viewer` | チャット内の 3D ビューアで形（CAD ファイル・CadQuery コード）を回転・拡大して見せ、利用者がクリックで選んで確定した面・エッジ・頂点・部品の幾何情報（種類・面積・法線・半径・CadQuery セレクタ等）を返す。CadQuery コードを渡す場合は `execute_python_code` と同じく計画の承認が要る（後述「3D ビューア（CAD）」参照） |
+| `show_cad_viewer` | チャット内の 3D ビューアで形（CAD ファイル・CadQuery コード）を回転・拡大して見せ、利用者がクリックで選んで確定した面・エッジ・頂点・部品の幾何情報（種類・面積・法線・半径・CadQuery セレクタ等）を返す。ビューア内蔵の AI が書き込み・スキルを使うので、ファイルを見せるだけでも計画の承認（`create_plan`/`approve_plan`）の後だけ開く（後述「3D ビューア（CAD）」参照） |
 | `create_memory` / `update_memory` / `delete_memory` / `read_memory` / `search_memory` / `list_memories` | スレッドをまたぐ永続メモリー（`src/memory.py`）の保存・更新・削除・全文読込・検索・一覧。主エージェントは全6ツールを持つ。`dispatch_agent` のサブエージェントには種別ごとに絞って委譲し、`explore`・`worker` は全6ツールと `save_glossary_term` を持ち（`explore` が書き込めるのはメモリーだけ。調べた結果を `worker` へ渡し直さずにその場で記録するため）、`verifier` は読み込み系だけを持つ（`agents/*.md` の `tools:` 参照）。用語集（`glossary`）は `create_memory`/`update_memory` では保存できない |
 | `save_glossary_term` | 用語集へ1語1ファイルで登録する（`src/glossary.py`）。意味（ファイルを指すだけの書き方は拒否）と出典は必須。名前は用語から自動で作る。同じ用語・別名の登録があればそれへまとめ、関連用語は互いの本文に載せる。保存後、ナレッジでその用語が出てくる箇所を数件返す（「永続メモリー」の「用語集」参照） |
 | `list_document_collections` / `search_documents` / `search_document_paths` | ベクターDB（`src/vector_db/`）に取り込んだ社内文書のコレクション一覧と意味検索（読み取り専用。`search_document_paths` はファイル名・フォルダ名で探す）。検索結果には出典のパス（`@N`）・ページ等を添え、全体を `[vector_db] max_result_chars` で切り詰める。`[vector_db] enabled = false` の間は「無効です」を返す（「ベクターDB（文書の意味検索）」参照） |
@@ -402,6 +402,8 @@ Locohane/
 │   ├── compaction_prompt.md # 会話履歴の自動要約指示
 │   ├── subagent_common.md   # サブエージェント共通プロンプト
 │   ├── memory_review.md     # 記録の見直しの記録係のプロンプト
+│   ├── cad_viewer_ai.md     # 3D ビューアの右のパネルの AI のシステムプロンプト
+│   ├── cad_viewer_ai_tools.md # その AI にツール（検索・書き込み）を持たせるときに足す説明（{{tools}} 等を差し込む）
 │   ├── handoff_prompt.md    # トークン上限接近時にLLMへ注入する打ち切り・引き継ぎ指示
 │   └── compressing_test/    # プロンプト圧縮の効果検証用ワークスペース（開発時の実験、tune-prompt関連）
 ├── tools/
@@ -1964,11 +1966,15 @@ python -m src.vector_db.ingest --instance default --collection manuals --rebuild
 LLM へ返すツール `show_cad_viewer`（`src/tools/cad_viewer.py`）がある。「この面に穴を開けて」「この辺を丸めて」のように
 形の一部を指して指示したいときや、CAD ファイルの中身を見たいときに使う。
 
+**計画の承認**: ビューアは計画の承認（`create_plan`/`approve_plan`）の後だけ開く（ファイルを見せるだけでも）。右のパネルの AI が
+`Write`・`Edit`・スキル（`run_script` 等）を使うので、開いてから「Plan Mode なので書けない」で止まらないようにするため。承認が無いと
+`Error: the 3D viewer opens only after the plan has been approved ...` を返し、メインの AI は「3D ビューアを開いて〜する」計画を出して承認を得る。
+
 **形の出どころ**（どちらか 1 つ）:
 
-- `file_path`: CAD ファイル（絶対パスか `@N`）。コードを実行しないので計画の承認は要らない。
+- `file_path`: CAD ファイル（絶対パスか `@N`）。
 - `code`: CadQuery の Python コード。形を `result` 変数に入れるか `show_object(形)` を呼ぶ（CQ-editor と同じ書き方。複数回呼ぶとまとめて表示）。
-  任意のコードを実行するため `execute_python_code` と同じ扱いで、`[scripts] code_execution_enabled` と計画の承認（`create_plan`/`approve_plan`）が要り、
+  任意のコードを実行するため `execute_python_code` と同じ扱いで、`[scripts] code_execution_enabled` が要り、
   書き込めるのは作業ディレクトリとそのセッションの `_tmp_` フォルダだけ。コードが書き出したファイル（`.step` 等）は `@N` に登録される。
 
 **対応ファイル形式**（拡張子で判定、大文字小文字は区別しない）:
@@ -2075,10 +2081,12 @@ three.js はビューアを開いたときだけ読み込む（`frontend/src/com
 - **AI（右のパネル）**: 右のパネルの一番上に会話の窓と指示の入力欄がビューアを開いた時点で表示される。ツールバーの「AI」で閉じる・開くを切り替える（Enter で送信、Shift+Enter で改行）。
   「φ5 の穴をすべて赤くして上から見せて」のように書くと、AI がビューアの操作を実行する。ビューアを出している間メインの AI は
   `show_cad_viewer` の答えを待って止まっているので、この AI はビューアから action_callback `cad_viewer_ai`（`src/tools/cad_viewer.py` の
-  `viewer_ai_step`、プロンプトと検証は `src/cad/viewer_ai.py`）で LLM を単発で呼ぶ（接続先は `[cad_viewer] ai_model_role`）。
+  `viewer_ai_step`、プロンプトの組み立てと検証は `src/cad/viewer_ai.py`）で LLM を単発で呼ぶ（接続先は `[cad_viewer] ai_model_role`）。
+  システムプロンプトは `system_prompt/cad_viewer_ai.md`、ツール（検索・書き込み）の説明は `system_prompt/cad_viewer_ai_tools.md`
+  （`[paths] system_prompt_path` と同じフォルダにあればそちら、無ければ同梱のもの。呼ぶたびに読むので、書き換えは再起動なしで効く）。
   - **ループ**: ブラウザが回す。指示・モデルの概要・これまでのやり取りを送る → LLM が関数 `viewer_step` を 1 回呼んで操作の並び（`actions`）・
     利用者への返事（`reply`）・終わったか（`done`）を返す → ブラウザが操作を当て、操作ごとの結果（選んだ数・測った値・エラー）を 1 行ずつ
-    やり取りに足す → `done` でなければもう一度送る。上限は `[cad_viewer] ai_max_rounds`（既定 10）。「停止」でいつでも止められ、
+    やり取りに足す → `done` でなければもう一度送る。上限は `[cad_viewer] ai_max_rounds`（既定 10000 = 実質無制限）。「停止」でいつでも止められ、
     曖昧な指示には質問を返して終える。llama-server は関数名を指す `tool_choice` を無視するので、関数を 1 つに絞って `tool_choice="required"` にする
     （関数を呼ばずに本文へ JSON を書いたときは本文から読む）。
   - **要素の一覧は渡さない**: 面は数千〜数十万になるので、LLM にはモデルの概要（形式・大きさ・要素の数・面とエッジの種類の内訳・色の内訳・部品の名前
@@ -2090,6 +2098,32 @@ three.js はビューアを開いたときだけ読み込む（`frontend/src/com
     非表示（選択・部品名）・選択以外を隠す・すべて表示、色（`#rrggbb` か色の名前）・色を戻す、面／エッジ／頂点の表示、視点・全体表示・選択へ寄せる・
     画面の軸まわりの回転・拡大表示、原点の軸・ローカル座標系・PMI のラベル、ゼブラ・曲率・偏差・3 点ゲージ・砥石、保存した設定（ゼブラ）、
     要素での計測（R・2 要素の距離・点とエッジ・平面どうし）と計測モードを開く、元に戻す／やり直す、縫合・位置合わせ・比較モデルの表示・保存。
+  - **撮った画面を見て視点を直す**: AI が `screenshot` で撮った画像は、次の手番（`done` が false のとき）に画像として LLM へ見せる
+    （直前の手で撮った新しい 3 枚まで。長辺 `[cad_viewer] ai_screenshot_long_side_pixels`、既定 768。0 で見せない）。AI は見た目を確かめて
+    視点・表示を直し、撮り直せる。結果の行 `N: saved screenshot @N` から `@N` を拾い、保存した PNG を縮めて添える（`latest_screenshot_tokens`）。
+    接続先のモデルが画像付きの呼び出しを断ったら（llama-server を `--mmproj` なしで起動した等）画像なしでやり直し、そのビューアでは以後添えない。
+  - **ファイル・ナレッジ（検索・書き込み）**: AI はメインの AI と同じ `Read`・`Glob`・`Grep`（作業ディレクトリ、または利用者が指定した任意のフォルダ）・
+    `Write`・`Edit`（`[cad_viewer] ai_write_enabled`、既定 true）と、`[vector_db] enabled = true` ならナレッジの `search_documents`・
+    `search_document_paths`・`list_document_collections` を呼べる。仕様書の公差や図面などを調べたり、測った値をファイルに書いたりしてから
+    ビューアを操作できる。`Write`・`Edit` が書けるのは作業ディレクトリの下だけ。ビューア自体が計画の承認の後だけ開くので、そのまま書ける
+    （開いた後で承認が取り消されたときだけ、ツールのエラーをビューア向けの文面＝利用者に Plan Mode であることを伝える、に言い換える）。ツールは `viewer_step` を
+    呼ぶまで、1 手の中でサーバーが実行して結果を見せる（回数は `[cad_viewer] ai_tool_max_calls`、既定 10000 = 実質無制限。0 でツールを持たせない。使い切ったら
+    `viewer_step` だけにする）。ループはブラウザが回すので、行ったこと（ツール・引数・結果の頭）は答えの `found` で返し、ブラウザがやり取りに
+    `tool ...` の結果の行として残す（次の手番でも使う）。画像は `analyze_image` で見られる（メインの AI と同じ読み込み。重複のガードは
+    通さない＝手番ごとに会話を組み直すので同じ画像をもう一度見られる。画像を読めないモデルでは画像なしでやり直し、以後は読み込まない）。
+  - **スキル（ビューアの AI 専用の拡張）**: `[cad_viewer] ai_skills_dir`（既定 `${common_data_dir}/cad_viewer_skills`。`[paths] project_locohane_dir` と同じリスト形式で複数指定でき、同じ名前はリストの後方を優先）に置いたスキルと、
+    同梱スキル（`[paths] skills_dir` = `skills/`。無条件ですべて）を使える。メインの AI のスキル（`.locohane/skills/`・インスタンス専用・
+    ドラフト）は使わず、ビューアの AI のスキルはメインの AI には出ない。同じ名前なら専用の置き場のものを使う。一覧（名前と説明）は
+    `system_prompt/cad_viewer_ai_tools.md` の `{{skills}}` に入り、`read_skill`（名前の選択肢をこの AI のスキルに絞った複製）・
+    `read_skill_file`・`run_script`（コードの実行が有効なら `execute_python_code` も）で使う。ツールはメインの AI と同じもので、
+    手番の間だけスキルの置き場を `_state._SKILL_SCOPE`（ContextVar）で差し替える（モジュールの設定は書き換えないので、同じ時に
+    動いているメインの会話には影響しない）。重複呼び出しのガードの記録も手番ごとに分ける（`_state._GUARD_SCOPE`）。スキルは手番ごとに
+    走査するので、置いたらすぐ使える。`run_script`・`Write` 等の書き込みに計画の承認が要るのもメインの AI と同じ。
+  - **やり取りの圧縮**: やり取りが長くなったら、メインの AI と同じ `src/context_compaction.py` の `maybe_compact` で古い部分を要約する
+    （閾値・直近に残す反復数・要約の指示は `[context_compaction.subagent]` の値。直前の呼び出しのトークン数で判定し、今の指示は原文のまま
+    要約の先頭に付ける）。ブラウザは毎回やり取り全体を送ってくるので、要約は手番をまたいでビューアごとにサーバーが覚え、送られてきた
+    やり取りの先頭が要約した部分と同じなら要約に置き換えて渡す（「会話を消す」等で先頭が変わったら捨てる）。それでも長ければ
+    古いものから捨てる（`fit_log`。要約と今の指示は残す）。
     パネルとツールバーの数値・オン／オフ・選択肢もすべて設定できる: ゼブラ（`zebra`: 光源の種類・向き・ピッチ（ドームは度）と幅・回転・平面の光源の基準点と位置・
     大きさ・視点／モデルに固定・艶・ぼかし・投影の固定・境界線・光源のリセット）、曲率（`curvature`: 種類・範囲）、偏差（`deviation`: 公差・範囲）、
     3 点ゲージ・砥石（`panel_check`: 長さ・幅・向き（2 点の代わりに向きのベクトルでも）・調べる側・基準・選択した面のみ・縁で縮めるか・平滑化半径・しきい値・範囲。当てた後で計算する）、
@@ -2894,7 +2928,11 @@ Claude Code から `/tune-prompt system_prompt` のように実行する。
 | `[cad_viewer]` | `parallel_loads` | 比較モデルのあるビューアで、① ② ③ ④ と偏差を測る ① の細かい三角形を同時に作る数の上限（既定 3。メモリーが足りなければ下げる。1 で 1 つずつ） | `CAD_VIEWER_PARALLEL_LOADS` |
 | `[cad_viewer]` | `ai_enabled` | ビューアの右のパネルの「AI」（指示した操作を AI がビューアで実行する）を出すか（既定 true） | `CAD_VIEWER_AI_ENABLED` |
 | `[cad_viewer]` | `ai_model_role` | その AI が使う接続先（`main` = `[llm] url`、`sub` = `[llm] sub_url`。無ければ url と同じ。既定 sub） | `CAD_VIEWER_AI_MODEL_ROLE` |
-| `[cad_viewer]` | `ai_max_rounds` | 1 回の指示で AI が「操作する → 結果を見る」を繰り返す回数の上限（1〜20、既定 10） | `CAD_VIEWER_AI_MAX_ROUNDS` |
+| `[cad_viewer]` | `ai_max_rounds` | 1 回の指示で AI が「考える → ビューアを操作する → 結果を見る」を繰り返す周回の上限（周回ごとにブラウザが AI を 1 回呼ぶ。1 以上、既定 10000 = 実質無制限） | `CAD_VIEWER_AI_MAX_ROUNDS` |
+| `[cad_viewer]` | `ai_screenshot_long_side_pixels` | その AI が `screenshot` で撮った画面を、次の手番に画像として見せるときの長辺（既定 768。0 で見せない。画像を読めないモデルではそうする） | `CAD_VIEWER_AI_SCREENSHOT_LONG_SIDE_PIXELS` |
+| `[cad_viewer]` | `ai_tool_max_calls` | その 1 周の中で、ビューアを操作する前にサーバーで使えるツール（Read・Glob・Grep・Write・Edit・analyze_image・スキル、ナレッジが有効なら search_documents 等）の回数の上限（0 以上、既定 10000 = 実質無制限。0 でツールを持たせない） | `CAD_VIEWER_AI_TOOL_MAX_CALLS` |
+| `[cad_viewer]` | `ai_skills_dir` | その AI 専用のスキルの置き場（既定 `["${common_data_dir}/cad_viewer_skills"]`。`project_locohane_dir` と同じリスト形式で複数指定でき、同じ名前はリストの後方を優先。存在しないフォルダは無視。空で使わない）。同梱スキル（`skills/`）は無条件ですべて使え、同じ名前ならこちらが優先 | `CAD_VIEWER_AI_SKILLS_DIR` |
+| `[cad_viewer]` | `ai_write_enabled` | その AI に Write・Edit を持たせるか（既定 true。書けるのは作業ディレクトリの下だけ。ビューアは計画の承認の後だけ開くので、承認のための中断は無い） | `CAD_VIEWER_AI_WRITE_ENABLED` |
 | `[plan]` | `allow_badge_unlock` | Plan Mode バッジの双方向切り替えを許可するか | `PLAN_ALLOW_BADGE_UNLOCK` |
 | `[plan]` | `reset_approval_on_recreate` | 承認済み（Edit Automatically）状態で`create_plan`を再度呼んだ際、`plan_approved`を無条件でリセットしてPlan Modeへ戻すか。`false`なら承認状態を維持したままstepsだけ差し替える | `PLAN_RESET_APPROVAL_ON_RECREATE` |
 | `[plan]` | `reset_approval_on_new_message` | 新しいユーザーメッセージを受け取るたびに`plan_approved`を無条件でリセットしてPlan Modeへ戻すか。`false`なら承認状態をメッセージをまたいで維持する（`thinking_loop_guard`のリトライ上限到達後、ユーザーが続行メッセージを送っても再承認が不要になる） | `PLAN_RESET_APPROVAL_ON_NEW_MESSAGE` |

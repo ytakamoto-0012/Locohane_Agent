@@ -51,6 +51,37 @@ _SUBAGENT_RUN_ID: contextvars.ContextVar[str | None] = contextvars.ContextVar("_
 # _AGENT_TYPE_RUN_SCRIPT_ALLOWLIST によるスキル/スクリプト制限のチェックに使う。
 _SUBAGENT_AGENT_TYPE: contextvars.ContextVar[str | None] = contextvars.ContextVar("_subagent_agent_type", default=None)
 
+# スキルの置き場の差し替え（(走査ルート, {スキル名: フォルダ})。None ならメインの設定 = _SKILLS_ROOTS 等）。
+# 3D ビューアの右のパネルの AI（src/tools/cad_viewer.py）が、手番の間だけ専用スキル（[cad_viewer] ai_skills_dir）と
+# 同梱スキル（skills/）に切り替えるのに使う。モジュールの globals は書き換えないので、同じ時に動いているメインの会話・
+# ほかのセッションには影響しない（ContextVar はタスクごと。同期のツールを別スレッドで動かすときも langchain が写して渡す）。
+_SKILL_SCOPE: contextvars.ContextVar[tuple[tuple[Path, ...], dict[str, Path]] | None] = contextvars.ContextVar(
+    "_skill_scope", default=None
+)
+
+# 重複呼び出しのガードの記録先の差し替え（None ならメイン／サブエージェントの記録）。ビューアの AI は手番ごとに
+# 会話を組み直し、前の手番のツールの結果は残らないので、手番ごとに別の記録にする（_duplicate_guard_session_key）。
+_GUARD_SCOPE: contextvars.ContextVar[str | None] = contextvars.ContextVar("_guard_scope", default=None)
+
+
+def current_skills_roots() -> list[Path]:
+    """今の実行コンテキストのスキルの走査ルート（前方優先。_SKILL_SCOPE があればそれ、無ければ _SKILLS_ROOTS）。"""
+    scope = _SKILL_SCOPE.get()
+    if scope is not None:
+        return list(scope[0])
+    return list(_SKILLS_ROOTS or [])
+
+
+def current_skill_dirs() -> dict[str, Path]:
+    """今の実行コンテキストの {スキル名: 採用した版のフォルダ}。"""
+    scope = _SKILL_SCOPE.get()
+    return scope[1] if scope is not None else _SKILL_DIRS
+
+
+def current_skill_draft_root() -> Path | None:
+    """今の実行コンテキストのドラフト置き場（差し替え中は無し）。"""
+    return None if _SKILL_SCOPE.get() is not None else _SKILL_DRAFT_ROOT
+
 # チャット画面（入力欄ツールバー）で選んだ reasoning_effort を入れる cl.user_session のキー。
 # app.py の on_message が送信時の値（空文字なら config.ini の値を使う）を入れ、メインの
 # グラフと dispatch_agent のサブエージェントが config.with_reasoning_effort() で反映する。
@@ -121,8 +152,11 @@ def _duplicate_guard_session_key(base_key: str) -> str:
     Returns:
         実際に cl.user_session へ保存するキー。
     """
+    scope = _GUARD_SCOPE.get()
+    if scope is not None:
+        return f"{base_key}_{scope}"
     cfg = _LLM_CONFIG
-    guard_carry_over = cfg.file_tools_duplicate_guard_carry_over_to_main if cfg else True
+    guard_carry_over = getattr(cfg, "file_tools_duplicate_guard_carry_over_to_main", True) if cfg else True
     if guard_carry_over:
         return base_key
     run_id = _SUBAGENT_RUN_ID.get()

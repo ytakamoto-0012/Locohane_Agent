@@ -334,7 +334,7 @@ export function CadViewerBar() {
       holeEdgeSigmaDefault={Math.max(0, props.datum_hole_edge_sigma ?? 3)}
       stepSchemaDefault={asStepSchema(props.step_write_schema)}
       aiEnabled={!!props.ai_enabled && !!props.save_id}
-      aiMaxRounds={Math.max(1, props.ai_max_rounds ?? 10)}
+      aiMaxRounds={Math.max(1, props.ai_max_rounds ?? 10000)}
       aiInstruction={props.ai_instruction?.trim() ?? ''}
       aiAutoConfirm={!!props.ai_auto_confirm}
       onSubmit={(selected, colors, message, view, screenshot, measurements) =>
@@ -4051,7 +4051,8 @@ function CadViewerPanel({
           actions: Array.isArray(r.actions) ? (r.actions as AiAction[]) : [],
           reply: typeof r.reply === 'string' ? r.reply : '',
           done: r.done !== false,
-          dropped: Array.isArray(r.dropped) ? r.dropped.map((d: unknown) => String(d)) : []
+          dropped: Array.isArray(r.dropped) ? r.dropped.map((d: unknown) => String(d)) : [],
+          found: typeof r.found === 'string' ? r.found : ''
         }
       };
     } catch (err) {
@@ -4078,7 +4079,9 @@ function CadViewerPanel({
           pushAi({ role: 'error', text: t('cad.ai.failed', { error: r.error }) });
           return 'failed';
         }
-        const { actions, reply, done, dropped } = r.step;
+        const { actions, reply, done, dropped, found } = r.step;
+        // 検索で分かったこと（backend が 1 手の中で調べたもの）は結果としてやり取りに残す（次の手番の AI が使う）。
+        if (found) pushAi({ role: 'result', text: found });
         pushAi({ role: 'ai', text: reply, actions });
         const lines = dropped.map((d) => `ignored: ${d}`);
         if (actions.length) {

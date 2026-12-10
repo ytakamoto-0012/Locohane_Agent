@@ -1650,7 +1650,28 @@ DESCRIPTIONS: dict[str, str] = {
         'The connection that AI uses. main = the [llm] url, sub = the [llm] sub_url (the same as url if not set).'
     ),
     'cad_viewer.ai_max_rounds': (
-        'How many times, at most, the AI repeats "operate, then look at the results" for one request (1 to 20). Vague requests use more rounds.'
+        'There are two limits. One request goes "the AI thinks (using tools such as file search, Read and skills a few times) -> operates the viewer -> looks at the results and thinks again -> ...".\n'
+        'ai_max_rounds: the most rounds of "think -> operate the viewer" (1 or more). The browser calls the AI once per round.\n'
+        'ai_tool_max_calls: the most tool calls within one round, before it operates the viewer (0 or more; 0 = no tools).\n'
+        'Both default to 10000 (practically no limit). To stop it, press Stop in the viewer.'
+    ),
+    'cad_viewer.ai_screenshot_long_side_pixels': (
+        'The long side (pixels) of the screens that AI takes with screenshot, shown to it as images in its next turn. It can check how the view looks, fix it and take it again.\n'
+        'Images use many tokens. 0 = do not show them (set this for models that cannot read images; if the model refuses images, they are left out automatically for that viewer).'
+    ),
+    'cad_viewer.ai_tool_max_calls': (
+        'ai_tool_max_calls in the description of ai_max_rounds. The tools are Read, Glob, Grep (the working directory or any folder named), Write, Edit and analyze_image like the main AI, skills, and the knowledge search (search_documents etc.) when [vector_db] enabled = true.\n'
+        'It can look up a tolerance in a specification or a drawing, or write measured values to a file, before operating the viewer. The results stay in the AI conversation as "tool ..." lines for later rounds.'
+    ),
+    'cad_viewer.ai_skills_dir': (
+        'The folders of skills only for that AI (skill folders with a SKILL.md). They are separate from the skills of the main AI and only this AI uses them.\n'
+        'Several folders can be given in the same list format as [paths] project_locohane_dir; for a skill with the same name, the folder later in the list wins. A single path without brackets also works. ${common_data_dir} and ${instance} can be used; folders that do not exist are ignored.\n'
+        'The bundled skills ([paths] skills_dir = skills/) are always all available to it; a skill here with the same name is used instead. If the folder does not exist, only the bundled skills are used.\n'
+        'Empty = no dedicated skills. Skills are scanned on every turn, so a new one can be used right away (no restart).'
+    ),
+    'cad_viewer.ai_write_enabled': (
+        'Whether that AI gets Write and Edit (create and change files). It writes only under the working directory and, like the main AI, cannot write while the plan is not approved (Plan Mode).\n'
+        'false = it can only read and search.'
     ),
     'plan.allow_badge_unlock': (
         'Behavior when clicking the Plan Mode / Edit Automatically badge shown near the send button.\n'

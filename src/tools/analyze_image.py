@@ -49,19 +49,79 @@ def _resolve_analyze_image_path(raw: str) -> Path:
     Raises:
         RuntimeError: init_tools() が未実行の場合。
     """
-    if not _state._SKILLS_ROOTS:
+    if not _state.current_skills_roots():
         raise RuntimeError("init_tools() has not been run")
     p = Path(raw)
     if p.is_absolute():
         return p.resolve()
-    for root in _state._SKILLS_ROOTS:
+    for root in _state.current_skills_roots():
         candidate = (root / p).resolve()
         if candidate.exists():
             return candidate
     workdir_candidate = (_resolve_workdir() / p).resolve()
     if workdir_candidate.exists():
         return workdir_candidate
-    return (_state._SKILLS_ROOTS[0] / p).resolve()
+    return (_state.current_skills_roots()[0] / p).resolve()
+
+def _resolve_image(relative_path: str) -> tuple[Path | None, str]:
+    """analyze_image の引数を画像ファイルのパスにする。
+
+    Returns:
+        (パス, "")。使えなければ (None, "Error: ..." の文)。
+    """
+    resolved_path, error = _resolve_path_memory_token(relative_path)
+    if error:
+        return None, f"Error: {error}"
+    path = _resolve_analyze_image_path(resolved_path)
+    tmp_error = _foreign_tmp_dir_error(path) or skill_drafts.access_error(
+        path, "read", _state._LLM_CONFIG, skill_drafts.current_draft_user()
+    )
+    if tmp_error:
+        return None, tmp_error
+    if not path.is_file():
+        hint = suggest_from_path_memory(str(path)) if not path.exists() else ""
+        return None, f"Error: file not found: {relative_path}{hint}"
+    if not is_image_file(path):
+        return None, f"Error: unsupported image format (png/jpg/jpeg/gif/webp/bmp only): {relative_path}"
+    return path, ""
+
+
+def _image_artifact(path: Path, relative_path: str) -> dict:
+    """LLM へ見せる画像の artifact（{"image_url", "ref"}）。"""
+    # 4032x3024 のような高解像度写真をそのまま渡すと数枚でトークン上限に達するため、
+    # config.ini [images] の設定に従って縮小してから渡す（既定は縮小なし）。
+    cfg = _state._LLM_CONFIG
+    # 要約等で画像をテキスト化する際の参照（images.IMAGE_REFS_KEY）。`@N` が
+    # 無ければパスメモリーへ登録して得る（登録済みなら同じ `@N` が返る）。
+    # `@N/子パス` はフォルダの `@N` なので、画像ファイル自体を登録した `@N` を使う。
+    token_match = _PATH_MEMORY_TOKEN_RE.match(relative_path)
+    token = relative_path if token_match and not token_match.group(2) else None
+    if token is None:
+        token = next(iter(_register_path_memory([str(path)], description="analyze_image")), None)
+    return {
+        "image_url": to_data_url(
+            path,
+            max_long_side=getattr(cfg, "image_max_long_side_pixels", 0) if cfg else 0,
+            jpeg_quality=getattr(cfg, "image_jpeg_quality", 85) if cfg else 85,
+        ),
+        "ref": image_ref(path, token),
+    }
+
+
+def load_image(relative_path: str) -> tuple[str, dict | None]:
+    """analyze_image と同じく画像を読み込む（重複のガードもチャットへの表示もしない）。
+
+    3D ビューアの右のパネルの AI（src/tools/cad_viewer.py）が使う。その AI は手番ごとに会話を組み直し、見せた画像は
+    次の手番に残らないので、同じ画像をもう一度見ることがある（メインの AI のガードに掛けると見られなくなる）。
+
+    Returns:
+        (確認の文か "Error: ..." の文, artifact（読めなければ None）)。
+    """
+    path, error = _resolve_image(relative_path)
+    if path is None:
+        return error, None
+    return f"Loaded the image: {relative_path}", _image_artifact(path, relative_path)
+
 
 @tool(response_format="content_and_artifact")
 def analyze_image(relative_path: str, show_in_chat: bool = False) -> tuple[str, dict | None]:
@@ -97,23 +157,9 @@ def analyze_image(relative_path: str, show_in_chat: bool = False) -> tuple[str, 
         (png/jpg/jpeg/gif/webp/bmp), or `@N` is not registered,
         it returns an "Error: ..." text and None instead of raising.
     """
-    resolved_path, error = _resolve_path_memory_token(relative_path)
-    if error:
-        return f"Error: {error}", None
-    path = _resolve_analyze_image_path(resolved_path)
-    tmp_error = _foreign_tmp_dir_error(path) or skill_drafts.access_error(
-        path, "read", _state._LLM_CONFIG, skill_drafts.current_draft_user()
-    )
-    if tmp_error:
-        return tmp_error, None
-    if not path.is_file():
-        hint = suggest_from_path_memory(str(path)) if not path.exists() else ""
-        return f"Error: file not found: {relative_path}{hint}", None
-    if not is_image_file(path):
-        return (
-            f"Error: unsupported image format (png/jpg/jpeg/gif/webp/bmp only): {relative_path}",
-            None,
-        )
+    path, error = _resolve_image(relative_path)
+    if path is None:
+        return error, None
     # 同一画像の重複解析を検知する（tune-prompt調査で同じ画像を14回重複して
     # 呼ぶ実例あり。画像artifactはトークン消費が大きく、繰り返し会話へ積むと
     # コンテキストを大きく圧迫するため、2回目以降はartifactを積まない）。
@@ -137,24 +183,7 @@ def analyze_image(relative_path: str, show_in_chat: bool = False) -> tuple[str, 
         # 表示のみ行い、トークン消費の大きいartifact（画像データURL）は
         # 再生成しない。
         return json.dumps({"output_path": str(path)}, ensure_ascii=False), None
-    # 4032x3024 のような高解像度写真をそのまま渡すと数枚でトークン上限に達するため、
-    # config.ini [images] の設定に従って縮小してから渡す（既定は縮小なし）。
-    cfg = _state._LLM_CONFIG
-    # 要約等で画像をテキスト化する際の参照（images.IMAGE_REFS_KEY）。`@N` が
-    # 無ければパスメモリーへ登録して得る（登録済みなら同じ `@N` が返る）。
-    # `@N/子パス` はフォルダの `@N` なので、画像ファイル自体を登録した `@N` を使う。
-    token_match = _PATH_MEMORY_TOKEN_RE.match(relative_path)
-    token = relative_path if token_match and not token_match.group(2) else None
-    if token is None:
-        token = next(iter(_register_path_memory([str(path)], description="analyze_image")), None)
-    artifact = {
-        "image_url": to_data_url(
-            path,
-            max_long_side=cfg.image_max_long_side_pixels if cfg else 0,
-            jpeg_quality=cfg.image_jpeg_quality if cfg else 85,
-        ),
-        "ref": image_ref(path, token),
-    }
+    artifact = _image_artifact(path, relative_path)
     if show_in_chat:
         # このJSON形式は src/files.py の extract_generated_files() が汎用的に
         # 検知する「生成ファイル」規約に乗せるためのもの。app.py の on_tool_end

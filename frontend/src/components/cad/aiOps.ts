@@ -141,6 +141,8 @@ export interface AiStep {
   reply: string;
   done: boolean;
   dropped: string[];
+  /** AI がツール（ファイル・ナレッジの検索・書き込み）で行ったこと（"tool ..." の行。無ければ空）。結果としてやり取りに残す。 */
+  found: string;
 }
 
 /** 範囲の条件。 */
