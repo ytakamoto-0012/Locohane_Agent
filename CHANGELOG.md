@@ -12,6 +12,8 @@
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-10
+
 ### 追加
 
 - CAD ビューアに法線（面の表裏）の「反転」「そろえる」を追加しました（ツールバーの「法線」。B-rep・メッシュの両方）。「そろえる」は隣り合う面と
@@ -52,6 +54,12 @@
 - CAD ビューアの右のパネルの AI で、やり取りを要約し直したときに今の指示が要約の先頭から抜けることがあったのを直しました。
 - CAD ビューアの右のパネルの AI で、スクリーンショットを添えた呼び出しが接続の失敗・タイムアウトで落ちたとき、画像を読めないモデルと
   見なしてそのビューアで画像を見せなくなっていたのを直しました。
+
+### 移行時の注意
+
+- `[cad_viewer] ai_max_rounds` は無くなりました。インスタンスの設定で変えていた場合は削除し、周回の上限を変えたいときは
+  `[cad_viewer] max_iterations`（既定 100）を設定してください。
+- CAD ビューア（`show_cad_viewer`）は計画の承認（`create_plan`/`approve_plan`）の後だけ開くようになりました。
 
 ## [0.14.0] - 2026-12-10
 
@@ -2286,7 +2294,8 @@ v0.1.1 の `config.ini`・データをそのまま使う場合は、以下を確
 
 - 最初の公開版です。
 
-[Unreleased]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.14.0...HEAD
+[Unreleased]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.11.1...v0.12.0
