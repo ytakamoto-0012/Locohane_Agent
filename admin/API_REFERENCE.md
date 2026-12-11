@@ -477,6 +477,9 @@ $C -X POST $BASE/api/instances/default/memories/translate -H "$H" -H "$J" -H "X-
 # 保存はしない。応答は text/language/llm_instance）
 $C -X POST $BASE/api/instances/default/memories/polish-criteria -H "$H" -H "$J" \
   -d '{"kind":"private","text":"本人・家族のこと"}'
+# 表示設定の「AI の人物設定」の「AIで下書き」: 名前・性別・性格のメモ（どれも空でよい）から性格・話し方の文案を作る
+# （X-Locohane-Lang の言語で書く。保存はしない。応答は text/language/llm_instance）
+$C -X POST $BASE/api/instances/default/persona/draft-personality -H "$H" -H "$J"   -d '{"name":"こはね","gender":"女性","personality":"明るい"}'
 # 設定の「チャットスターター」の定型文を訳す（target は ja / en。texts と同じ件数・順で返す。保存はしない。応答は texts/llm_instance）
 $C -X POST $BASE/api/instances/default/config/translate-starters -H "$H" -H "$J" \
   -d '{"texts":["使い方を教えて"],"target":"en"}'
@@ -506,7 +509,7 @@ rem 削除
 付けないと全インスタンス共通（`public/settings/`）が対象。
 
 テキストのファイル名は `header.md` / `tab_title.md` / `welcome.md`、
-画像の種別は `icon` / `favicon`。
+画像の種別は `icon` / `favicon` / `avatar`（チャット画面の AI の回答の横のアイコン。インスタンス専用の設定にだけ置く）。
 
 bash:
 

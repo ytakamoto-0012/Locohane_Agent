@@ -1961,7 +1961,7 @@ It also returns an `@N` of the viewer data (`viewer_data`); passing it as `file_
 and the resulting viewer data (JSON) is put in the session's `_tmp_` folder. The viewer is shown, like the multiple choice of `ask_user_choice`, with
 `cl.AskElementMessage` + `CustomElement` (name `CadViewer`), and drawn by `frontend/src/components/CadViewerBar.tsx` in the frontend.
 three.js is loaded only when a viewer opens (`frontend/src/components/cad/CadScene.ts`; it is not part of the main chat bundle).
-In the viewer, drag to rotate, right-drag to pan, use the wheel to zoom, click to select / deselect, switch the kind of element with the buttons at the top (every kind the model has is shown; a `select` given by the AI only sets the kind the viewer opens in and what the AI wants, and the user can still switch),
+In the viewer, left-drag to rotate, middle-drag (or Ctrl + left-drag) to pan, use the wheel to zoom toward the cursor (close to CQ-Editor; nothing is assigned to the right button, and the right-click menu is not shown over the viewer), Shift + middle-click to set the rotation center, click to select / deselect, switch the kind of element with the buttons at the top (every kind the model has is shown; a `select` given by the AI only sets the kind the viewer opens in and what the AI wants, and the user can still switch),
 and use "Expand" to fill the screen (Esc to restore). As with the other question tools, it can be answered on the screen you come back to after switching conversations.
 The viewer data is not put in the element's props (for an STL with many curved surfaces it is hundreds of MB, and sending it as one message, one string, goes over the string length a browser can handle). The backend writes a package in the form sent to the browser (`src/cad/viewer_package.py`: triangle positions and indices as raw bytes, the face / edge lists split into JSON chunks of 20,000 items; with `[cad_viewer] package_compression` (default true) the header and the chunks of 64 KB or more are deflated with zlib (level 1, chunks in parallel) as version 2, which the browser inflates with `DecompressionStream`; a 750k-triangle STL goes from about 290 MB to about 90 MB, shortening the transfer when the viewer is opened from another PC over the LAN) to the `_tmp_` folder and puts only `data_id` in the props. The browser fetches it with `GET /locohane/cad/data/{data_id}` (`app.py`) and reads it with `parseCadPackage` in `frontend/src/components/cad/cadData.ts` (without making one huge string). It is returned only while the viewer is shown and only for a thread the same owner is generating, and the package is deleted once the answer arrives. If the browser cannot load it, the reason is returned to the LLM (no auto-save). The `viewer_data` JSON that the LLM reads is unchanged. The viewer element is not saved in the conversation history (`chat_threads.sqlite`, `elements/`; `EPHEMERAL_CUSTOM_ELEMENTS` in `src/thread_store.py`; leftovers from earlier versions are removed by `purge_ephemeral_elements` at startup, followed by VACUUM). "Confirm" / "Cancel" show a busy indicator at once and stop further input, and the backend sends the close signal first and then does the auto-save and selection writing in a worker thread.
 Rotation uses three.js `ArcballControls` and, as in CAD software, is relative to the screen (a vertical drag rotates only around the screen's horizontal axis
@@ -1970,7 +1970,7 @@ and does not stop at the top or bottom; in exchange, the up direction is not kep
 - **Views**: `XY+` `YZ+` `ZX+` `XY-` `YZ-` `ZX-`. The first axis of the plane points right and the second up; `+` looks from the positive side of the normal
   (first × second), `-` from the back side (e.g. `XY+` looks from +Z with X right and Y up, `ZX+` from +Y with Z right and X up). The viewer opens with an iso view.
 - **Box selection**: "Box: inside" selects the elements fully inside the left-dragged box, "Box: inside + crossing" also those crossing it (solid / dashed box).
-  Elements hidden behind others are included. Hold Ctrl (⌘) while dragging to deselect. Right-drag pan and wheel zoom still work in box mode.
+  Elements hidden behind others are included. Hold Ctrl (⌘) while dragging to deselect. Middle-drag pan and wheel zoom still work in box mode.
 - **Select all / Deselect all**: "Select all" selects every visible element of the current kind; "Deselect all" deselects everything, of any kind.
 - **Same color / Same part / layer**: adds to the selection every visible element of the current kind that has the same color as, or belongs to the same part
   (layer in DXF) as, a selected element of any kind (e.g. click one face, then "Same color" selects every face of that color; switch to edges and
@@ -1997,14 +1997,20 @@ and does not stop at the top or bottom; in exchange, the up direction is not kep
   has the color and attribute changes baked in, the history keeps the original colors (`null` = no color) and attributes of the changed faces / parts
   in `base`, and on reopening turns each step into overrides on the new data (a `null` color override means "back to no color", reported to the AI as
   `to: null`). History JSON over about 2 MB drops its oldest steps. Opening the original CAD file starts with an empty history.
-- **Fit all**: keeps the current direction and fits the whole visible model (hidden parts excluded) in the view. The rotation center returns to its center.
-- **Rotation center**: after pressing it, the point you click on a face / edge / vertex becomes the rotation center (once; press it again to stop).
+- **Fit all**: keeps the current direction and fits the whole visible model (hidden parts excluded) in the view. The rotation center returns to its center (a point set with "Rotation center" is kept).
+- **Rotation center**: after pressing it, the point you click on a face / edge / vertex becomes the rotation center (once; press it again to stop;
+  clicking empty space clears it). **Shift + middle-click** sets or clears it the same way without the button (`CadScene.handlePivotShortcut`).
   The view moves in parallel, without turning, so that the point is in the middle of the view, and a red dot marks it. The point stays the rotation
-  center when you pan with the right button or zoom with the wheel (ArcballControls moves its internal gizmo, the rotation center, together with the
-  camera in these operations, so it is put back on the chosen point after each one: `CadScene.restoreFixedPivot`). "Fit all" and the view buttons
-  return it to the model center.
+  center until you clear it: through panning and zooming (ArcballControls moves its internal gizmo, the rotation center, together with the camera in
+  these operations, so it is put back on the chosen point after each one: `CadScene.restoreFixedPivot`), and also through the view buttons,
+  "Fit all", zooming to PMI or list items, switching the coordinate system and applying a saved setting without a center (before, these reset it
+  to the model center).
 - **AI (right panel)**: the toolbar's "AI" opens a conversation window and an input box at the top of the right panel (Enter sends, Shift+Enter
-  starts a new line). Write something like "color all ⌀5 holes red and show them from the top" and the AI runs the viewer operations. While the
+  starts a new line). Files can be attached to the input box as in the main chat (the paper clip button, pasting an image with Ctrl+V, or drag and
+  drop onto the panel; attachments alone can be sent). On sending, the action_callback `cad_viewer_ai_attach` (`app.py`) saves them to
+  `uploads/<send time>/` of the conversation's work folder, like the main chat's attachments, and the saved locations with `@N`
+  (`_build_user_llm_text`) are appended to the instruction for the AI (which opens them with Read / analyze_image; the conversation window shows only
+  the file names). Write something like "color all ⌀5 holes red and show them from the top" and the AI runs the viewer operations. While the
   viewer is open the main agent is waiting for `show_cad_viewer`'s answer, so this AI calls the LLM by itself from the viewer through the
   action_callback `cad_viewer_ai` (`viewer_ai_step` in `src/tools/cad_viewer.py`; prompt and validation in `src/cad/viewer_ai.py`; the connection is
   `[cad_viewer] ai_model_role`).
@@ -3056,6 +3062,14 @@ The first heading has no name either; it is just "Welcome".
 - It can be started at any time with "Start the tutorial" in the display settings (palette icon).
 - Parts in closed drawers at mobile width (conversation list, run details) are not highlighted; only the explanation is shown.
 
+### Attaching files
+
+Besides the input field's paper clip button and pasting an image into the input field with Ctrl+V, files can be attached by dragging and dropping
+them onto the chat screen (the column with the conversation and the input field; `frontend/src/components/Composer.tsx`; the whole column is
+outlined with a dashed line while dragging). Drops on the conversation list, run details and the 3D viewer are not accepted (the 3D viewer AI's input
+box takes its own), and the browser is kept from opening the file and leaving the page there. Folders are not attached. Nothing is accepted while
+the input field cannot be used (for example while the AI is asking for a file).
+
 ## Conversation thread list and resuming (left sidebar)
 
 With `[thread_store] enabled = true` (default), a list of past conversations is shown in a sidebar
@@ -3516,6 +3530,17 @@ welcome message with `{ai_name}` etc. from the table above. All of these use the
 must be restarted** for a change to take effect (then reload the browser). The top "Display settings" tab (shared) has no place to
 store them (the admin tool does not rewrite config.ini), so it only shows a note. If you use your own system prompt via
 `[paths] system_prompt_path`, the persona is inserted only where that file contains `{{persona}}`.
+
+**Draft with AI** under the personality field has the LLM write a personality and speaking style (3 to 6 bullet lines, in the dashboard's display
+language) from the name, gender and any notes in the field (the field may be empty) and puts it in the field
+(`POST /api/instances/{name}/persona/draft-personality`, `admin/memories.py`; the LLM is the connection of the `[admin] assistant_llm_instance`
+instance, as for "Translate with AI" of memories). Nothing is saved: check it and press "Save".
+
+Uploading an image (png, svg, jpg, jpeg, webp or gif, up to 2 MB) to **AI icon (avatar.*)** below the persona replaces the text "AI" in the round icon
+next to the AI's replies in the chat screen (and in the waiting indicator) with that image (`instances/<name>/settings/avatar.*`;
+`MessageThread.tsx` reads `assistant_avatar` from `/locohane/ui-config`). Like the persona it is per instance; the shared display settings have no
+place for it. "Remove icon" deletes it and the text "AI" comes back. Reload the browser to see the change (no restart needed). The sub-agent and
+system icons do not change.
 
 ### Monitor (running status, viewing conversations, token trends, logs)
 

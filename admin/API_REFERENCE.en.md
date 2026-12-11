@@ -480,6 +480,9 @@ $C -X POST $BASE/api/instances/default/memories/translate -H "$H" -H "$J" -H "X-
 # not saved; the response has text/language/llm_instance)
 $C -X POST $BASE/api/instances/default/memories/polish-criteria -H "$H" -H "$J" -H "X-Locohane-Lang: en" \
   -d '{"kind":"private","text":"(a rough note of what should be private)"}'
+# "Draft with AI" of the persona in the display settings: drafts a personality and speaking style from the name, gender and notes
+# (all may be empty; written in the language of X-Locohane-Lang; not saved; the response has text/language/llm_instance)
+$C -X POST $BASE/api/instances/default/persona/draft-personality -H "$H" -H "$J" -H "X-Locohane-Lang: en"   -d '{"name":"Kohane","gender":"female","personality":"cheerful"}'
 # Translate the starter prompts of the "Chat starters" settings (target is ja / en; returns texts in the same count and order; not saved; the response has texts/llm_instance)
 $C -X POST $BASE/api/instances/default/config/translate-starters -H "$H" -H "$J" \
   -d '{"texts":["How do I use this?"],"target":"ja"}'
@@ -509,7 +512,7 @@ With `?instance=<name>`, the settings of that instance only are targeted;
 without it, the settings shared by all instances (`public/settings/`).
 
 Text file names are `header.md` / `tab_title.md` / `welcome.md`,
-image kinds are `icon` / `favicon`.
+image kinds are `icon` / `favicon` / `avatar` (the icon next to the AI's replies in the chat screen; placed only in an instance's own settings).
 
 bash:
 
