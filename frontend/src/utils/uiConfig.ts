@@ -44,6 +44,12 @@ export function useAssistantName(): string {
   return name;
 }
 
+/** ui-config の AI のアイコンの画像を、ブラウザから取れる URL にする（未設定なら空文字）。 */
+export function assistantAvatarUrl(config: UiConfig): string {
+  const value = typeof config.assistant_avatar === 'string' ? config.assistant_avatar.trim() : '';
+  return value.startsWith('/') ? `${BACKEND_URL}${value}` : value;
+}
+
 /** AI のアイコンの画像の URL（取れるまで・取れなければ・未設定なら空文字。空なら「AI」の文字を出す）。 */
 export function useAssistantAvatar(): string {
   const [url, setUrl] = useState('');
@@ -51,8 +57,8 @@ export function useAssistantAvatar(): string {
     let alive = true;
     fetchUiConfig()
       .then((config) => {
-        const value = typeof config.assistant_avatar === 'string' ? config.assistant_avatar.trim() : '';
-        if (alive && value) setUrl(value.startsWith('/') ? `${BACKEND_URL}${value}` : value);
+        const value = assistantAvatarUrl(config);
+        if (alive && value) setUrl(value);
       })
       .catch(() => {});
     return () => {

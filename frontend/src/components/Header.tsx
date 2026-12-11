@@ -3,6 +3,7 @@ import { BACKEND_URL } from '../chainlitClient';
 import { useI18n } from '../i18n';
 import { ThemePicker } from './ThemePicker';
 import { Icon } from './Icon';
+import { assistantAvatarUrl, fetchUiConfig } from '../utils/uiConfig';
 
 const DEFAULT_TITLE = 'Locohane';
 const ICON_EXTENSIONS = ['png', 'svg', 'jpg', 'jpeg'];
@@ -21,8 +22,14 @@ export function Header({
   const [title, setTitle] = useState(DEFAULT_TITLE);
   const [iconExtIndex, setIconExtIndex] = useState(0);
   const [version, setVersion] = useState<string | null>(null);
+  // AI の人物設定のアイコン（表示設定の avatar.*）があれば、ヘッダーのアイコンもそれにする（無ければ従来の icon.*）。
+  // 取れるまでは何も出さない（共通のアイコンが一瞬出てから入れ替わらないように）。null = まだ取れていない。
+  const [avatar, setAvatar] = useState<string | null>(null);
 
   useEffect(() => {
+    fetchUiConfig()
+      .then((config) => setAvatar(assistantAvatarUrl(config)))
+      .catch(() => setAvatar(''));
     fetch(`${BACKEND_URL}/public/settings/header.md`)
       .then((res) => (res.ok ? res.text() : Promise.reject()))
       .then((text) => {
@@ -67,7 +74,9 @@ export function Header({
             <Icon name="menu" size={16} />
           </button>
         ) : null}
-        {iconExtIndex < ICON_EXTENSIONS.length ? (
+        {avatar === null ? null : avatar ? (
+          <img className="app-header-icon app-header-icon--avatar" src={avatar} alt="" onError={() => setAvatar('')} />
+        ) : iconExtIndex < ICON_EXTENSIONS.length ? (
           <img
             className="app-header-icon"
             src={`${BACKEND_URL}/public/settings/icon.${ICON_EXTENSIONS[iconExtIndex]}`}

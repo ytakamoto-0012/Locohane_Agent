@@ -3516,6 +3516,10 @@ welcome.md can contain the following placeholders (`fill_welcome_template` in `s
 | `{ai_gender}` | The AI's gender (`[persona] gender`; an empty string when blank) |
 | `{ai_personality}` | The AI's personality and speaking style (`[persona] personality`; an empty string when blank) |
 
+header.md (header text) and tab_title.md (tab title) can also contain `{ai_name}`, `{ai_gender}` and `{ai_personality}` (not `{skills}`).
+`app.py` fills them in when it serves them under `/public/settings/` (`fill_persona_template` in `src/config.py`; e.g. `{ai_name} AI Agent` in header.md).
+The persona values are read at startup, so after changing the name, restart the instance and then reload the browser.
+
 At the top of the instance's "Display settings" sub tab there is also an **AI persona** box (name, gender, personality and
 speaking style). Unlike the files above, these are the values of the `[persona]` section of config.ini (`name`, `gender`,
 `personality`); saving records them in `instances/<name>/config_overrides.json`, just like the config.ini tab (it uses the
@@ -3537,7 +3541,7 @@ language) from the name, gender and any notes in the field (the field may be emp
 instance, as for "Translate with AI" of memories). Nothing is saved: check it and press "Save".
 
 Uploading an image (png, svg, jpg, jpeg, webp or gif, up to 2 MB) to **AI icon (avatar.*)** below the persona replaces the text "AI" in the round icon
-next to the AI's replies in the chat screen (and in the waiting indicator) with that image (`instances/<name>/settings/avatar.*`;
+next to the AI's replies in the chat screen (and in the waiting indicator) with that image, the header icon at the top left (`icon.*`) is replaced by it too, cut out as a circle, and so is the browser tab's favicon (`favicon.*`) (`Header.tsx`; for the favicon, `app.py` returns avatar.* for `/public/settings/favicon.*`; `instances/<name>/settings/avatar.*`;
 `MessageThread.tsx` reads `assistant_avatar` from `/locohane/ui-config`). Like the persona it is per instance; the shared display settings have no
 place for it. "Remove icon" deletes it and the text "AI" comes back. Reload the browser to see the change (no restart needed). The sub-agent and
 system icons do not change.

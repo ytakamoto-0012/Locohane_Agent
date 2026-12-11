@@ -3014,12 +3014,28 @@ def fill_welcome_template(template: str, *, skills: str, config: Config) -> str:
     {skills}: スキル一覧 / {ai_name}: AI の名前（空なら Locohane）/ {ai_gender}: 性別 / {ai_personality}: 性格・話し方
     （性別・性格は空なら空文字）。str.format は使わない（welcome.md の他の { } を壊さないため）。
     """
-    values = {
-        "{skills}": skills,
+    return _fill_placeholders(template, {"{skills}": skills, **_persona_placeholders(config)})
+
+
+def fill_persona_template(template: str, config: Config) -> str:
+    """ヘッダー文言（header.md）・タブのタイトル（tab_title.md）の差し込み口を埋める（app.py の /public/settings/ の配信）。
+
+    {ai_name}・{ai_gender}・{ai_personality} はウェルカムメッセージ（fill_welcome_template）と同じ値。{skills} は無い（そのまま残す）。
+    """
+    return _fill_placeholders(template, _persona_placeholders(config))
+
+
+def _persona_placeholders(config: Config) -> dict[str, str]:
+    """AI の人物設定（[persona]）の差し込み口 → 値（名前が空なら Locohane、性別・性格は空なら空文字）。"""
+    return {
         "{ai_name}": persona_display_name(config),
         "{ai_gender}": (getattr(config, "persona_gender", "") or "").strip(),
         "{ai_personality}": (getattr(config, "persona_personality", "") or "").strip(),
     }
+
+
+def _fill_placeholders(template: str, values: dict[str, str]) -> str:
+    """values の差し込み口を埋める。str.format は使わない（文中の他の { } を壊さないため）。"""
     # 1 回の置き換えで埋める（順に replace すると、差し込んだ値〔スキルの説明・性格の文〕に偶然ある {ai_name} 等まで
     # 置き換わってしまう）。
     pattern = re.compile("|".join(re.escape(p) for p in values))

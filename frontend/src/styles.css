@@ -82,6 +82,11 @@
   object-fit: cover;
 }
 
+/* AI の人物設定のアイコン（avatar.*）は、チャットの回答の横と同じく丸く切り抜く。 */
+.app-header-icon.app-header-icon--avatar {
+  border-radius: 50%;
+}
+
 .app-header-title {
   font-weight: 600;
   font-size: var(--header-title-font-size);

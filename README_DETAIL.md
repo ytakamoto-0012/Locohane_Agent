@@ -3721,6 +3721,10 @@ welcome.md には次の差し込み口を書ける（`src/config.py` の `fill_w
 | `{ai_gender}` | AI の性別（`[persona] gender`。空欄なら空文字） |
 | `{ai_personality}` | AI の性格・話し方（`[persona] personality`。空欄なら空文字） |
 
+header.md（ヘッダー文言）・tab_title.md（タブのタイトル）にも `{ai_name}`・`{ai_gender}`・`{ai_personality}` を書ける（`{skills}` は無い）。
+`app.py` が `/public/settings/` で返すときに埋める（`src/config.py` の `fill_persona_template`。例: header.md に `{ai_name} AI Agent`）。
+人物設定の値は起動時のものなので、名前を変えたらインスタンスの再起動の後にブラウザを再読み込みする。
+
 インスタンスの「表示設定」サブタブの先頭には **AI の人物設定**（名前・性別・性格・話し方）の欄もある。
 これは上のファイルとは違い config.ini の `[persona]` セクション（`name`・`gender`・`personality`）の値で、
 保存すると config.ini タブと同じく `instances/<name>/config_overrides.json` に記録する（同じ
@@ -3739,7 +3743,7 @@ welcome.md には次の差し込み口を書ける（`src/config.py` の `fill_w
 LLM はメモリーの「AIで翻訳」と同じく `[admin] assistant_llm_instance` のインスタンスの接続先）。保存はしないので、確かめてから「保存」を押す。
 
 人物設定の下の **AI のアイコン（avatar.*）** に画像（png・svg・jpg・jpeg・webp・gif、2MB まで）を上げると、チャット画面の AI の回答の横の
-丸いアイコン（応答待ちの表示も）を「AI」の文字の代わりにその画像にする（`instances/<name>/settings/avatar.*`。`/locohane/ui-config` の
+丸いアイコン（応答待ちの表示も）を「AI」の文字の代わりにその画像にし、画面左上のヘッダーのアイコン（`icon.*`）もその画像（丸く切り抜く）に、ブラウザのタブの favicon（`favicon.*`）もその画像に替える（`Header.tsx`。favicon は `app.py` が `/public/settings/favicon.*` の代わりに avatar.* を返す。`instances/<name>/settings/avatar.*`。`/locohane/ui-config` の
 `assistant_avatar` を `MessageThread.tsx` が読む）。人物設定と同じくインスタンスごとの設定で、共通の表示設定には置き場が無い。
 「アイコンを外す」で消すと「AI」の文字に戻る。反映はブラウザの再読み込みで（再起動は要らない）。サブエージェント・システムのアイコンは変えない。
 

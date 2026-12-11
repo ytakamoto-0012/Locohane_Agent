@@ -1520,7 +1520,7 @@ const I18N_EN = {
   "下書きしています…": "Drafting...",
   "下書きしました（まだ保存していません。内容を確かめてから「保存」を押してください）。": "Drafted (not saved yet; check it and then press \"Save\").",
   "AI のアイコン（avatar.*）": "AI icon (avatar.*)",
-  "チャット画面の AI の回答の横に出す丸いアイコンです。未設定なら「AI」の文字を出します。正方形の画像がきれいに収まります。": "The round icon shown next to the AI's replies in the chat screen. When not set, the text \"AI\" is shown. Square images fit best.",
+  "チャット画面の AI の回答の横に出す丸いアイコンです（画面左上のヘッダーのアイコンと、ブラウザのタブの favicon もこれになります）。未設定なら「AI」の文字（ヘッダー・favicon は表示設定のもの）を出します。正方形の画像がきれいに収まります。": "The round icon shown next to the AI's replies in the chat screen (the header icon at the top left and the browser tab's favicon become this too). When not set, the text \"AI\" is shown (and the header and favicon use those of the display settings). Square images fit best.",
   "アイコンを外す": "Remove icon",
   "AI のアイコンを外し、「AI」の文字の表示に戻します。よろしいですか？": "Remove the AI icon and show the text \"AI\" again?",
   "アイコンを外しました（ブラウザの再読み込みで反映されます）。": "Removed the icon (reload the browser to see the change).",

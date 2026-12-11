@@ -108,6 +108,7 @@ from src.cleanup import run_cleanup_loop as cleanup_run_cleanup_loop
 from src.auth_users import AuthUsersSource, token_issued_at
 from src.live_settings import MemoryRanksReloader
 from src.config import (
+    fill_persona_template,
     fill_welcome_template,
     load_config,
     with_reasoning_effort,
@@ -1819,21 +1820,33 @@ _SETTINGS_IMAGE_KINDS = ("icon", "favicon", "avatar")
 _AVATAR_EXTENSIONS = ("png", "svg", "jpg", "jpeg", "webp", "gif")
 
 
-def _assistant_avatar_url() -> str:
-    """チャット画面の AI の回答の横に出すアイコンの URL（無ければ空文字で、従来の「AI」の文字のまま）。
-
-    インスタンス専用の表示設定にだけ置く（共通の表示設定には置き場を作らない）。差し替えたときにブラウザの
-    キャッシュで古い画像が出ないよう、更新日時を ?v= に付ける。
-    """
+def _assistant_avatar_path() -> Path | None:
+    """AI の人物設定のアイコンのファイル（インスタンス専用の表示設定にだけ置く。共通の表示設定には置き場を作らない）。"""
     for ext in _AVATAR_EXTENSIONS:
         path = INSTANCE_SETTINGS_DIR / f"avatar.{ext}"
         if path.is_file():
-            try:
-                version = int(path.stat().st_mtime)
-            except OSError:
-                version = 0
-            return f"/public/settings/avatar.{ext}?v={version}"
-    return ""
+            return path
+    return None
+
+
+def _assistant_avatar_url() -> str:
+    """チャット画面の AI の回答の横・ヘッダーに出すアイコンの URL（無ければ空文字で、従来の「AI」の文字・icon.* のまま）。
+
+    差し替えたときにブラウザのキャッシュで古い画像が出ないよう、更新日時を ?v= に付ける。
+    """
+    path = _assistant_avatar_path()
+    if path is None:
+        return ""
+    try:
+        version = int(path.stat().st_mtime)
+    except OSError:
+        version = 0
+    return f"/public/settings/{path.name}?v={version}"
+
+
+# 配信するときに AI の人物設定の差し込み口（{ai_name} 等。src/config.py の fill_persona_template）を埋めるテキスト。
+# welcome.md はチャットの開始時に app.py が埋める（fill_welcome_template）。
+_PERSONA_TEMPLATE_FILES = ("header.md", "tab_title.md")
 
 
 def _resolve_settings_file(filename: str) -> Path | None:
@@ -1877,7 +1890,7 @@ def _register_instance_settings_route() -> None:
     """
     from chainlit.server import app as _asgi_app
     from fastapi import HTTPException
-    from fastapi.responses import FileResponse
+    from fastapi.responses import FileResponse, PlainTextResponse
 
     @_asgi_app.get("/locohane/version")
     async def _serve_version():
@@ -1901,9 +1914,27 @@ def _register_instance_settings_route() -> None:
 
     @_asgi_app.get("/public/settings/{filename}")
     async def _serve_settings_file(filename: str):
+        # AI の人物設定のアイコン（avatar.*）があれば、favicon もそれにする。index.html・notify.ts（通知のバッジ）は
+        # /public/settings/favicon.png を決め打ちで読むので、ここで差し替えれば両方に効く。差し替え・外したときに
+        # 古いものが残らないよう、キャッシュさせない。
+        if filename.split(".", 1)[0] == "favicon":
+            avatar = _assistant_avatar_path()
+            if avatar is not None:
+                return FileResponse(avatar, headers={"Cache-Control": "no-cache"})
         path = _resolve_settings_file(filename)
         if path is None:
             raise HTTPException(status_code=404, detail="File not found")
+        if filename in _PERSONA_TEMPLATE_FILES:
+            # ヘッダー文言・タブのタイトルには、ウェルカムメッセージと同じく {ai_name} 等（AI の人物設定）を書ける。
+            try:
+                text = path.read_text(encoding="utf-8")
+            except OSError:
+                raise HTTPException(status_code=404, detail="File not found") from None
+            return PlainTextResponse(
+                fill_persona_template(text, _config),
+                media_type="text/markdown; charset=utf-8",
+                headers={"Cache-Control": "no-cache"},
+            )
         return FileResponse(path)
 
     routes = _asgi_app.router.routes

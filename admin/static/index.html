@@ -469,7 +469,7 @@
     </section>
     <section class="settings-section persona-avatar-section" data-image="avatar">
       <h3>AI のアイコン（avatar.*） <span class="setting-source"></span></h3>
-      <p class="hint">チャット画面の AI の回答の横に出す丸いアイコンです。未設定なら「AI」の文字を出します。正方形の画像がきれいに収まります。</p>
+      <p class="hint">チャット画面の AI の回答の横に出す丸いアイコンです（画面左上のヘッダーのアイコンと、ブラウザのタブの favicon もこれになります）。未設定なら「AI」の文字（ヘッダー・favicon は表示設定のもの）を出します。正方形の画像がきれいに収まります。</p>
       <p class="hint">現在: <span class="image-current"></span></p>
       <input type="file" accept=".png,.svg,.jpg,.jpeg,.webp,.gif" />
       <button class="upload-image-btn">アップロード</button>
@@ -477,12 +477,14 @@
     </section>
     <section class="settings-section" data-text="header.md">
       <h3>ヘッダー文言（header.md） <span class="setting-source"></span></h3>
+      <p class="hint"><code>{ai_name}</code>・<code>{ai_gender}</code>・<code>{ai_personality}</code> は、インスタンスの AI の人物設定（名前・性別・性格）に置換されます（名前が空欄なら Locohane、性別・性格が空欄なら空文字）。</p>
       <textarea rows="2"></textarea>
       <button class="save-setting-btn">保存</button>
       <button class="reset-setting-btn hidden">共通に戻す</button>
     </section>
     <section class="settings-section" data-text="tab_title.md">
       <h3>タブタイトル（tab_title.md） <span class="setting-source"></span></h3>
+      <p class="hint"><code>{ai_name}</code>・<code>{ai_gender}</code>・<code>{ai_personality}</code> は、インスタンスの AI の人物設定（名前・性別・性格）に置換されます（名前が空欄なら Locohane、性別・性格が空欄なら空文字）。</p>
       <textarea rows="2"></textarea>
       <button class="save-setting-btn">保存</button>
       <button class="reset-setting-btn hidden">共通に戻す</button>

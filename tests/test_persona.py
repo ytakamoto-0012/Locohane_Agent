@@ -190,3 +190,30 @@ def test_catalog_lists_persona_keys_for_the_dashboard():
     assert set(keys) == {"name", "gender", "personality"}
     assert keys["personality"].ui_kind == "multiline"
     assert keys["name"].ui_kind == "text" and keys["name"].default_value == ""
+
+
+def test_fill_persona_template_for_header_and_tab_title():
+    """header.md・tab_title.md の差し込み口（{skills} は無いのでそのまま残す）。"""
+    from src.config import fill_persona_template
+
+    from types import SimpleNamespace
+
+    cfg = SimpleNamespace(persona_name="こはね", persona_gender="女性", persona_personality="明るい")
+    assert fill_persona_template("{ai_name} AI Agent {skills} {x}", cfg) == "こはね AI Agent {skills} {x}"
+    empty = SimpleNamespace(persona_name="", persona_gender="", persona_personality="")
+    assert fill_persona_template("# {ai_name}[{ai_gender}]", empty) == "# Locohane[]"
+
+
+def test_settings_route_fills_persona_in_header_and_tab_title():
+    """app.py が header.md・tab_title.md を返すときに差し込み口を埋める（他のファイルはそのまま返す）。"""
+    source = (PROJECT_ROOT / "app.py").read_text(encoding="utf-8")
+    assert '_PERSONA_TEMPLATE_FILES = ("header.md", "tab_title.md")' in source
+    assert "fill_persona_template(text, _config)" in source
+
+
+def test_favicon_prefers_persona_avatar():
+    """AI のアイコン（avatar.*）があれば、/public/settings/favicon.* でそれを返す（index.html・通知のバッジの両方に効く）。"""
+    source = (PROJECT_ROOT / "app.py").read_text(encoding="utf-8")
+    route = source[source.index("async def _serve_settings_file") :]
+    assert route.index('filename.split(".", 1)[0] == "favicon"') < route.index("_resolve_settings_file(filename)")
+    assert "avatar = _assistant_avatar_path()" in route
