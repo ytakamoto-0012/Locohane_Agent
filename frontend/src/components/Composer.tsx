@@ -11,6 +11,7 @@ import { PlanModeBadge } from './PlanModeBadge';
 import { Icon } from './Icon';
 import { FILL_COMPOSER_EVENT } from './ChatTutorial';
 import { selectAppliedInjectionIds, type InputLimits } from '../utils/messageTree';
+import { dragHasFiles, droppedFiles, pastedImageFiles } from '../utils/fileDrop';
 
 export interface PendingAttachment {
   name: string;
@@ -171,6 +172,55 @@ export function Composer({
   const inputBlocked = !connected || startingRaw || askBlocksInput || Boolean(blockedByOtherThread);
   const inputBlockedRef = useRef(inputBlocked);
   inputBlockedRef.current = inputBlocked;
+  const onAttachRef = useRef(onAttach);
+  onAttachRef.current = onAttach;
+
+  // チャット欄（.main-column）へファイルをドロップしたら、クリップボタンと同じく添付する。ドロップ先の外（会話一覧・
+  // 右のパネル）・3D ビューア（AI の入力欄は自分で受ける。cad/CadAiPanel.tsx）・入力できない間は受けないが、
+  // ブラウザがファイルを開いて画面ごと移ってしまわないよう、ファイルのドラッグの既定の動作はどこでも止める。
+  const [dropRect, setDropRect] = useState<DOMRect | null>(null);
+  useEffect(() => {
+    let timer = 0;
+    const chatArea = (e: DragEvent): HTMLElement | null => {
+      const el = e.target instanceof Element ? e.target : null;
+      if (!el || el.closest('.cad-viewer-bar')) return null;
+      return el.closest<HTMLElement>('.main-column');
+    };
+    const onDragOver = (e: DragEvent) => {
+      if (!dragHasFiles(e.dataTransfer)) return;
+      e.preventDefault();
+      const area = inputBlockedRef.current ? null : chatArea(e);
+      if (e.dataTransfer) e.dataTransfer.dropEffect = area ? 'copy' : 'none';
+      // dragover はドラッグの間くり返し来るので、来なくなったら（外へ出た・やめた）表示を消す。
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => setDropRect(null), 200);
+      setDropRect((cur) => {
+        if (!area) return null;
+        const rect = area.getBoundingClientRect();
+        return cur && cur.top === rect.top && cur.left === rect.left && cur.width === rect.width && cur.height === rect.height ? cur : rect;
+      });
+    };
+    const onDrop = (e: DragEvent) => {
+      if (!dragHasFiles(e.dataTransfer)) return;
+      e.preventDefault();
+      window.clearTimeout(timer);
+      setDropRect(null);
+      if (inputBlockedRef.current || !chatArea(e)) return;
+      const files = droppedFiles(e.dataTransfer);
+      if (files.length > 0) {
+        setPasteError(null);
+        onAttachRef.current(files);
+        textareaRef.current?.focus();
+      }
+    };
+    window.addEventListener('dragover', onDragOver);
+    window.addEventListener('drop', onDrop);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('dragover', onDragOver);
+      window.removeEventListener('drop', onDrop);
+    };
+  }, []);
 
   // 会話へ入った（チャット欄にユーザー発言として届いた）追加指示は「送信待ち」から外す。
   useEffect(() => {
@@ -335,17 +385,7 @@ export function Composer({
 
   const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
     setPasteError(null);
-    const items = Array.from(e.clipboardData?.items ?? []);
-    const imageFiles = items
-      .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
-      .map((item) => item.getAsFile())
-      .filter((file): file is File => file !== null)
-      .map((file, i) => {
-        if (file.name && file.name !== 'image.png') return file;
-        const ext = file.type.split('/')[1] ?? 'png';
-        const renamed = new File([file], `clipboard-${Date.now()}-${i}.${ext}`, { type: file.type });
-        return renamed;
-      });
+    const imageFiles = pastedImageFiles(e.clipboardData);
     if (imageFiles.length > 0) {
       e.preventDefault();
       onAttach(imageFiles);
@@ -432,6 +472,17 @@ export function Composer({
 
   return (
     <div className="composer">
+      {dropRect ? (
+        <div
+          className="composer-drop-overlay"
+          style={{ top: dropRect.top, left: dropRect.left, width: dropRect.width, height: dropRect.height }}
+        >
+          <div className="composer-drop-overlay-label">
+            <Icon name="paperclip" />
+            {t('composer.dropHere')}
+          </div>
+        </div>
+      ) : null}
       {remoteGenerating ? (
         <div className="composer-remote-generating-banner">
           <span className="composer-remote-generating-dot" />

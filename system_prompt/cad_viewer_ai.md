@@ -60,18 +60,20 @@ Operations (fields other than 'op' are optional unless marked required):
     list when the viewer closes, for reports). Set up the view first (view, fit, analysis, ...); label says what it shows.
     With done false, the picture is shown to you with the results, so you can look at it, adjust the view (view, rotate,
     fit, ...) and take it again
-- normals {mode: flip|unify}: flip = reverse the front / back of the selected faces of ① (parts = all their faces);
-    unify = make neighboring faces of ① face the same way (the selected faces keep their direction; with nothing selected,
-    closed shapes face outward and open ones follow the larger area). Saving writes the reversed faces
-- back_faces {on}: color the back sides of faces (shows which way the normals face)
+- normals {mode: flip|unify}: flip = reverse the front / back of the selected faces of ① (parts = all their faces; with nothing
+    selected, all faces of ①); unify = make neighboring faces of ① face the same way (no selection needed: closed shapes face
+    outward and open ones follow the larger area; if they should face the other way, flip next with nothing selected). Saving
+    writes the reversed faces
+- back_faces {on}: draw the back sides of faces in gray, also over analysis displays (shows which way the normals face)
 
 Settings of the panels (every field is optional; fields you leave out keep their current value, shown in state.settings):
 - zebra {show (default true: switch the display to zebra), light: dome|cylinder|plane, orientation: horizontal|vertical (stripe
     direction of cylinder / plane lights), pitch (spacing of the light tubes of cylinder / plane lights in model units, from the base
     tube), dome_pitch_deg (stripe spacing of the dome in degrees), width (bright part 0.05..0.95), rot_x_deg, rot_y_deg,
     rot_z_deg (turn the light), plane_base [x, y, z] (base point of the plane light), plane_offset [dx, dy, dz] (plane light position
-    from the base point), plane_anchor: center|bottom, tube_length, plane_width, plane_height, view_fixed, show_lights, gloss, soft,
-    softness 0.05..1, frozen (freeze the reflection), base_lines, base_line_color, line_width, reset_light (back to the default placement)}
+    from the base point), plane_anchor: center|bottom, tube_length, plane_width, plane_height, view_fixed, show_lights, gloss,
+    gloss_light_deg (where the gloss key light sits: degrees counterclockwise about the screen center from the default upper left;
+    e.g. 90 = lower left, -90 = upper right, 180 = lower right), soft, softness 0.05..1, frozen (freeze the reflection), base_lines, base_line_color, line_width, reset_light (back to the default placement)}
     Coordinates: with view_fixed false (fixed to the model) the axes of rot_* and plane_offset are the world X, Y, Z, and with no
     rotation a plane light faces the model from the -Y side (its default plane_offset is [0, -d, 0]). With view_fixed true the axes are the
     screen right, up and toward you. So "a plane light at Y = -1000 from the origin" = {light: plane, view_fixed: false, plane_base: [0, 0, 0],

@@ -44,7 +44,6 @@ from .context_compaction import (
     message_content_to_text,
     should_compact,
 )
-from .context_trim import is_trigger_reached, trim_old_ai_messages, trim_old_tool_messages
 from .images import image_followup_message
 from .today import with_today
 from .tool_errors import looks_like_error
@@ -545,37 +544,6 @@ def _build_truncation_message(reason: str, messages: list) -> str:
     return "\n\n".join(parts)
 
 
-def _build_llm_input(messages: list, config: Config) -> list:
-    """会話履歴からLLM入力を組み立てる。[context_trim.subagent]（未設定の
-    項目は [context_trim] を継承）が有効かつ trigger_total_tokens の閾値に
-    達していれば、graph.py の pre_model_hook / call_model と同じロジックで
-    古い ToolMessage/AIMessage を間引く（Claude Codeがメイン会話・
-    サブエージェントを区別せず同一のコンテキスト管理を適用するのに倣い、
-    同じ関数をサブエージェントのローカル履歴にも適用する。ただし設定値は
-    サブエージェント専用の context_trim_subagent_* を使う）。
-
-    呼び出し元の messages 本体は書き換えない（トリム結果はこの関数呼び出し
-    1回分のLLM入力としてのみ使う）。
-    """
-    if not config.context_trim_subagent_enabled or not is_trigger_reached(
-        messages, config.context_trim_subagent_trigger_total_tokens
-    ):
-        return messages
-    trimmed = trim_old_tool_messages(
-        messages,
-        keep_recent_iterations=config.context_trim_subagent_keep_recent_tool_iterations,
-        max_chars=config.context_trim_subagent_truncated_max_chars,
-        guarded_tool_max_chars=config.context_trim_subagent_duplicate_guard_tool_max_chars,
-    )
-    if config.context_trim_subagent_ai_messages:
-        trimmed = trim_old_ai_messages(
-            trimmed,
-            keep_recent_iterations=config.context_trim_subagent_keep_recent_ai_iterations,
-            max_chars=config.context_trim_subagent_truncated_max_chars,
-        )
-    return trimmed
-
-
 def _subagent_compaction_config(config: Config) -> Config:
     """should_compact() / maybe_compact()（src.context_compaction）は Config を
     丸ごと受け取り context_compaction_* 属性を参照する設計のため、
@@ -780,7 +748,7 @@ async def run_subagent(
                     )
                 )
                 tool_loop_retries += 1
-            llm_input = _build_llm_input(messages, config)
+            llm_input = messages
             _set_activity(ACTIVITY_THINKING)
             try:
                 response, model, empty_retries_exhausted = await _invoke_with_timeout_retry(

@@ -378,7 +378,7 @@ def test_build_recall_messages_skips_excerpt_of_pinned(tmp_path):
 
 
 def test_token_guard_skips_recall_message():
-    from src.context_trim import last_ai_total_tokens
+    from src.message_history import last_ai_total_tokens
 
     messages = [
         HumanMessage(content="前"),

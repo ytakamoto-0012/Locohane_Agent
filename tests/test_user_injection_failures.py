@@ -34,7 +34,6 @@ def _clear_queues():
 
 def _cfg(**overrides):
     values = dict(
-        context_trim_enabled=False,
         graph_token_guard_enabled=False,
         context_compaction_enabled=False,
         context_compaction_pre_note_threshold=0,

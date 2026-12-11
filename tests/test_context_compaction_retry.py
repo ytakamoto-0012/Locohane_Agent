@@ -34,7 +34,6 @@ from src.llm import ThinkingLoopDetected
 class _FakeConfig:
     context_compaction_keep_recent_iterations: int
     context_compaction_prompt_path: Path
-    context_trim_truncated_max_chars: int
     context_compaction_summary_source_max_chars: int
     context_compaction_skill_reattach_max_chars_per_skill: int
     context_compaction_skill_reattach_total_max_chars: int
@@ -69,7 +68,6 @@ def _config(tmp_path: Path, **overrides) -> _FakeConfig:
     kwargs = dict(
         context_compaction_keep_recent_iterations=1,
         context_compaction_prompt_path=prompt_path,
-        context_trim_truncated_max_chars=2000,
         context_compaction_summary_source_max_chars=2000,
         context_compaction_skill_reattach_max_chars_per_skill=12000,
         context_compaction_skill_reattach_total_max_chars=36000,

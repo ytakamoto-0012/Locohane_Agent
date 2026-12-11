@@ -46,6 +46,9 @@ import {
   createSurfaceMaterial,
   displayZebra,
   dragZebraLight,
+  GLOSS_KEY_LIGHT_BASE_RAD,
+  glossKeyLightView,
+  normalizeGlossLightDeg,
   updateSurfaceUniforms,
   ZebraBaseLines,
   type ZebraOverlay,
@@ -57,11 +60,11 @@ import {
   type ZebraSettings
 } from './surfaceShading';
 import { patchEntry, patchValueAt, type PanelPatch } from './panelInspection';
-import { GIZMO_PIXELS, ZebraGizmo } from './zebraGizmo';
+import { GIZMO_PIXELS, GLOSS_ORBIT_RATIO, GlossLightGizmo, ZebraGizmo } from './zebraGizmo';
 import { AXIS_VECTORS, SectionPlaneVisual, type SectionSettings, sectionClipPlane, sectionDragDistance, sectionSegments } from './sectionPlane';
 
 // 「裏面を色分け」の裏面の色（表は面の色のまま）。
-const BACK_FACE_COLOR = '#d4542f';
+const BACK_FACE_COLOR = '#8c8c8c';
 /** 比較モデル（② ③ ④）を重ねて描くときの、色を決めてもらう前の色。 */
 const COMPARISON_COLOR = '#e5484d';
 // 一度に重ねられる比較モデルの数（② ③ ④。three.js のレイヤー 1〜3 に置く）。
@@ -412,6 +415,10 @@ export class CadScene {
   /** true の間、ゼブラの光源を動かすギズモを出す（setZebraLightDragging）。 */
   private zebraLightDragging = false;
   private zebraGizmo: ZebraGizmo | null = null;
+  // 艶のキーライトの光源と軌跡（艶がオンで、「光源を表示」か「ドラッグで調整」のとき）。
+  private glossGizmo: GlossLightGizmo | null = null;
+  // 艶の光源の玉をドラッグしている間の状態。
+  private glossDrag: { pointerId: number; start: ZebraSettings } | null = null;
   /** ギズモのつまみをドラッグしている最中の、押した位置・始めたときの設定・つまみ・つかんだ点・中心・1 ピクセルのワールドでの長さ。 */
   // 断面（setSection）。平面はワールドの座標で、残す側が正（three.js のクリップ面）。
   private section: SectionSettings | null = null;
@@ -437,7 +444,8 @@ export class CadScene {
   } | null = null;
   // 指定した回転の中心の印（形の中心に戻したら隠す）。
   private pivotMarker: THREE.Points | null = null;
-  // 「回転中心」で指定した点。全体表示・視点の切り替えまで、移動や拡大縮小をしても回転の中心として残す。
+  // 「回転中心」（または Shift + 中ボタンのクリック）で指定した点。外す（clearPivot）まで、移動・拡大縮小・視点の切り替え・
+  // 全体表示をしても回転の中心として残す。
   private fixedPivot: THREE.Vector3 | null = null;
   // 空間の原点 (0, 0, 0) に描く XYZ 軸（X 赤・Y 緑・Z 青、ラベル付き）。
   private originAxes: THREE.Group | null = null;
@@ -627,6 +635,12 @@ export class CadScene {
     // Shift + ホイール・中ボタンの画角変更（めまい効果）は使わない。
     this.controls.unsetMouseAction('WHEEL', 'SHIFT');
     this.controls.unsetMouseAction(1, 'SHIFT');
+    // CQ-Editor に近い操作: 左ドラッグで回転・中ボタンのドラッグで移動・ホイールで拡大縮小（Ctrl + 左ドラッグの移動も残す）。
+    // 右ボタンには何も割り当てない（右ボタンの操作は、離した所がビューアの外だとブラウザのメニューが出ることがあるため）。
+    // Shift + 中ボタンのクリックは回転の中心の指定（handlePivotShortcut。ArcballControls へは渡さない）。
+    this.controls.unsetMouseAction(2);
+    this.controls.unsetMouseAction(1);
+    this.controls.setMouseAction('PAN', 1);
     this.controls.addEventListener('change', () => {
       this.noteInteraction();
       this.requestRender();
@@ -646,6 +660,8 @@ export class CadScene {
     container.addEventListener('pointerdown', this.trackPane, true);
     container.addEventListener('wheel', this.trackPane, true);
     container.addEventListener('pointermove', this.trackPaneHover, true);
+    // Shift + 中ボタンのクリックで回転の中心を指定する（押した画面を覚えた後に受ける）。
+    container.addEventListener('pointerdown', this.handlePivotShortcut, true);
     // ゼブラの光源のギズモのつまみを押したときは捕捉段階で受け、ArcballControls・選択へは渡さない（視点が回らないように）。
     container.addEventListener('pointerdown', this.handleLightDragDown, true);
     container.addEventListener('pointermove', this.handleLightDragMove, true);
@@ -672,6 +688,9 @@ export class CadScene {
     el.addEventListener('pointerup', this.handlePointerUp);
     el.addEventListener('pointermove', this.handlePointerMove);
     el.addEventListener('pointerleave', this.handlePointerLeave);
+    // 中ボタンを押したときのブラウザの自動スクロールと、右クリックのメニューを出さない（どちらもビューアでは使わない）。
+    el.addEventListener('mousedown', this.preventMiddleDefault);
+    el.addEventListener('contextmenu', this.preventContextMenu);
 
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(container);
@@ -736,7 +755,7 @@ export class CadScene {
         .replace('void main() {', 'uniform float uBackTint;\nuniform vec3 uBackColor;\nvoid main() {')
         .replace(
           '#include <color_fragment>',
-          '#include <color_fragment>\n  if (uBackTint > 0.5 && !gl_FrontFacing) diffuseColor.rgb = mix(diffuseColor.rgb, uBackColor, 0.8);'
+          '#include <color_fragment>\n  if (uBackTint > 0.5 && !gl_FrontFacing) diffuseColor.rgb = uBackColor;'
         );
     };
     this.mesh = new THREE.Mesh(geometry, material);
@@ -1197,6 +1216,9 @@ export class CadScene {
     }
     if (!this.surfaceMaterial) {
       this.surfaceMaterial = createSurfaceMaterial();
+      // 「裏面を色分け」は解析表示（ゼブラ・曲率・偏差）の上でも優先して効かせる（同じ値を共有する）。
+      this.surfaceMaterial.uniforms.uBackTint = this.backFace.on;
+      this.surfaceMaterial.uniforms.uBackColor = this.backFace.color;
       this.applyHighlightColors();
     }
     const u = this.surfaceMaterial.uniforms;
@@ -2966,7 +2988,7 @@ export class CadScene {
 
   /**
    * 全体表示: 今の向きのまま、見えている部品（隠した部品を除く）が画面いっぱいに収まるよう寄せる。
-   * 回転の中心もその中心に戻す。
+   * 回転の中心もその中心に戻す（指定した回転中心があれば、それは外さずに残す）。
    */
   fitAll(): void {
     // ArcballControls は回転でカメラの up を書き換えないので、今の画面の上の向きを姿勢から求める。
@@ -2979,7 +3001,7 @@ export class CadScene {
 
   /**
    * items（面・エッジ・頂点・部品）が画面いっぱいに収まるよう、今の向きのまま寄せる（PMI のクリック等）。
-   * 回転の中心もその中心にする。範囲が求まらなければ何もせず false。
+   * 回転の中心もその中心にする（指定した回転中心があれば、それは外さずに残す）。範囲が求まらなければ何もせず false。
    */
   fitItems(items: CadSelection[]): boolean {
     const min = [Infinity, Infinity, Infinity];
@@ -3065,7 +3087,10 @@ export class CadScene {
     return min[0] === Infinity ? null : { min, max };
   }
 
-  /** dir の向き（中心からカメラへ）から、min〜max の箱がちょうど収まる位置にカメラを置き、回転の中心を箱の中心にする。 */
+  /**
+   * dir の向き（中心からカメラへ）から、min〜max の箱がちょうど収まる位置にカメラを置き、回転の中心を箱の中心にする
+   * （指定した回転中心があれば、そちらを中心のままにする）。
+   */
   private fitAlong(dir: THREE.Vector3, min: number[], max: number[], minRatio = 0.1): void {
     const center = new THREE.Vector3(...min).add(new THREE.Vector3(...max)).multiplyScalar(0.5);
     this.camera.position.copy(center).addScaledVector(dir, this.radius * CAMERA_DISTANCE);
@@ -3074,8 +3099,9 @@ export class CadScene {
     this.arcball().target.copy(center);
     // ArcballControls は操作の起点となるカメラの状態・回転の中心を内部に持つので、カメラを動かしたら読み直させる。
     this.controls.setCamera(this.camera);
-    this.fixedPivot = null;
-    if (this.pivotMarker) this.pivotMarker.visible = false;
+    // 指定した回転中心は、視点のボタン・全体表示・項目へ寄せる等では外さない（外すのは利用者が外したときだけ。
+    // clearPivot）。以前はここで外していたため、何かの操作のたびに中心が戻ってしまっていた。
+    this.restoreFixedPivot();
     this.requestRender();
   }
 
@@ -3279,7 +3305,10 @@ export class CadScene {
    */
   setZebraLightDragging(on: boolean): void {
     this.zebraLightDragging = on;
-    if (!on) this.lightDrag = null;
+    if (!on) {
+      this.lightDrag = null;
+      this.glossDrag = null;
+    }
     if (on && !this.zebraGizmo) {
       this.zebraGizmo = new ZebraGizmo();
       this.scene.add(this.zebraGizmo.group);
@@ -3292,6 +3321,38 @@ export class CadScene {
   private gizmoShown(): boolean {
     const display = this.stateOfModel(0)?.surfaceDisplay as SurfaceDisplay | undefined;
     return this.zebraLightDragging && !!this.zebraGizmo && display?.mode === 'zebra';
+  }
+
+  /** 艶の光源を描くか（ゼブラの表示中で艶がオン、かつ「光源を表示」か「ドラッグで調整」）。 */
+  private glossLightShown(): boolean {
+    const display = this.stateOfModel(0)?.surfaceDisplay as SurfaceDisplay | undefined;
+    return display?.mode === 'zebra' && display.zebra.gloss && (this.zebraLightDragging || display.zebra.showLights);
+  }
+
+  /** マウスが艶の光源の玉の上にあるか（「ドラッグで調整」のときだけ。① を映す画面でだけ当てる）。 */
+  private glossPickAt(clientX: number, clientY: number): boolean {
+    if (!this.zebraLightDragging || !this.glossGizmo || !this.glossLightShown()) return false;
+    const ndc = this.ndcAt(clientX, clientY);
+    if (!ndc) return false;
+    this.raycaster.setFromCamera(ndc, this.camera);
+    return this.glossGizmo.pick(this.raycaster);
+  }
+
+  /** マウスの位置に合う艶の光源の角度（度）。画面の上で、モデルの中心からマウスへの向きの角度にする。 */
+  private glossDegAt(clientX: number, clientY: number): number | null {
+    const ndc = this.ndcAt(clientX, clientY, true);
+    if (!ndc) return null;
+    const c = this.center.clone().project(this.camera);
+    const { w, h } = this.viewSize();
+    const dx = ((ndc.x - c.x) * w) / 2;
+    const dy = ((ndc.y - c.y) * h) / 2;
+    if (dx * dx + dy * dy < 1) return null;
+    return normalizeGlossLightDeg(((Math.atan2(dy, dx) - GLOSS_KEY_LIGHT_BASE_RAD) * 180) / Math.PI);
+  }
+
+  private setGlossActive(on: boolean): void {
+    if (this.glossGizmo?.setActive(on)) this.requestRender();
+    this.renderer.domElement.classList.toggle('cad-viewer-light-dragging', on);
   }
 
   /** マウスの下のギズモのつまみ（① を映す画面でだけ当てる）。 */
@@ -3312,6 +3373,15 @@ export class CadScene {
     if (e.button !== 0 || e.target !== this.renderer.domElement) return;
     const display = this.stateOfModel(0)?.surfaceDisplay as SurfaceDisplay | undefined;
     if (display?.mode !== 'zebra') return;
+    if (this.glossPickAt(e.clientX, e.clientY)) {
+      // 艶の光源の玉: 軌跡に沿って回す（視点の操作・選択には渡さない）。
+      e.stopPropagation();
+      e.preventDefault();
+      this.glossDrag = { pointerId: e.pointerId, start: display.zebra };
+      this.setGlossActive(true);
+      this.container.setPointerCapture(e.pointerId);
+      return;
+    }
     const hit = this.gizmoPickAt(e.clientX, e.clientY);
     if (!hit) return;
     // つまみを押したときだけ、視点の操作・選択に渡さずに光源を動かす。
@@ -3332,10 +3402,23 @@ export class CadScene {
   };
 
   private readonly handleLightDragMove = (e: PointerEvent) => {
+    const g = this.glossDrag;
+    if (g) {
+      if (e.pointerId !== g.pointerId) return;
+      e.stopPropagation();
+      const deg = this.glossDegAt(e.clientX, e.clientY);
+      if (deg !== null) this.callbacks.onZebraLightDrag?.({ ...g.start, glossLightDeg: deg });
+      return;
+    }
     const d = this.lightDrag;
     if (!d) {
-      // ドラッグしていないときは、マウスの下のつまみを目立たせる。
-      if (e.buttons === 0 && this.zebraLightDragging) this.setGizmoActive(this.gizmoPickAt(e.clientX, e.clientY)?.handle ?? null);
+      // ドラッグしていないときは、マウスの下のつまみを目立たせる（艶の光源の玉を優先）。
+      if (e.buttons === 0 && this.zebraLightDragging) {
+        const onGloss = this.glossPickAt(e.clientX, e.clientY);
+        this.setGlossActive(onGloss);
+        this.setGizmoActive(onGloss ? null : (this.gizmoPickAt(e.clientX, e.clientY)?.handle ?? null));
+        if (onGloss) this.renderer.domElement.classList.add('cad-viewer-light-dragging');
+      }
       return;
     }
     if (e.pointerId !== d.pointerId) return;
@@ -3345,6 +3428,14 @@ export class CadScene {
   };
 
   private readonly handleLightDragEnd = (e: PointerEvent) => {
+    const g = this.glossDrag;
+    if (g && e.pointerId === g.pointerId) {
+      e.stopPropagation();
+      this.glossDrag = null;
+      if (this.container.hasPointerCapture(e.pointerId)) this.container.releasePointerCapture(e.pointerId);
+      this.setGlossActive(this.glossPickAt(e.clientX, e.clientY));
+      return;
+    }
     const d = this.lightDrag;
     if (!d || e.pointerId !== d.pointerId) return;
     e.stopPropagation();
@@ -3393,6 +3484,36 @@ export class CadScene {
     c._gizmos.updateMatrix();
     c._gizmoMatrixState?.copy(c._gizmos.matrix);
   }
+
+  /** 指定した回転中心を外す（カメラは動かさない。以後はこれまでどおり、移動・拡大縮小に合わせて中心が動く）。 */
+  private clearPivot(): void {
+    if (!this.fixedPivot) return;
+    this.fixedPivot = null;
+    if (this.pivotMarker) this.pivotMarker.visible = false;
+    this.requestRender();
+  }
+
+  /**
+   * Shift + 中ボタンのクリック: その点（面・エッジ・頂点の上）を回転の中心にする。何も無い所なら指定を外す。
+   * ArcballControls（中ボタンのドラッグの移動）・選択へは渡さない。
+   */
+  private readonly handlePivotShortcut = (e: PointerEvent) => {
+    if (e.button !== 1 || !e.shiftKey || e.target !== this.renderer.domElement) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const p = this.pointAt(e.clientX, e.clientY);
+    if (p) this.setPivot(p);
+    else this.clearPivot();
+    this.callbacks.onPivotSet?.();
+  };
+
+  private readonly preventMiddleDefault = (e: MouseEvent) => {
+    if (e.button === 1) e.preventDefault();
+  };
+
+  private readonly preventContextMenu = (e: MouseEvent) => {
+    e.preventDefault();
+  };
 
   /** 今の視点（ワールド座標。ゼブラの「保存した設定」で保存する。savedViews.ts）。 */
   getCameraState(): CadCameraState {
@@ -3450,7 +3571,9 @@ export class CadScene {
       c._gizmos.updateMatrix();
       c._gizmoMatrixState?.copy(c._gizmos.matrix);
     }
-    this.fixedPivot = s.fixedPivot && s.fixedPivot.every(Number.isFinite) ? new THREE.Vector3().fromArray(s.fixedPivot) : null;
+    // 指定した回転中心を持たない視点（保存した設定等）を当てても、今指定している中心は外さない（fitAlong と同じ）。
+    if (s.fixedPivot && s.fixedPivot.every(Number.isFinite)) this.fixedPivot = new THREE.Vector3().fromArray(s.fixedPivot);
+    this.restoreFixedPivot();
     if (this.pivotMarker) {
       if (this.fixedPivot) {
         const attr = this.pivotMarker.geometry.getAttribute('position') as THREE.BufferAttribute;
@@ -3605,6 +3728,7 @@ export class CadScene {
     this.container.removeEventListener('pointerdown', this.trackPane, true);
     this.container.removeEventListener('wheel', this.trackPane, true);
     this.container.removeEventListener('pointermove', this.trackPaneHover, true);
+    this.container.removeEventListener('pointerdown', this.handlePivotShortcut, true);
     this.container.removeEventListener('pointerdown', this.handleLightDragDown, true);
     this.container.removeEventListener('pointermove', this.handleLightDragMove, true);
     this.container.removeEventListener('pointerup', this.handleLightDragEnd, true);
@@ -3621,6 +3745,8 @@ export class CadScene {
     el.removeEventListener('pointerup', this.handlePointerUp);
     el.removeEventListener('pointermove', this.handlePointerMove);
     el.removeEventListener('pointerleave', this.handlePointerLeave);
+    el.removeEventListener('mousedown', this.preventMiddleDefault);
+    el.removeEventListener('contextmenu', this.preventContextMenu);
     this.boxEl.remove();
     this.labelLayer.remove();
     this.pmiLayer.remove();
@@ -4486,10 +4612,9 @@ export class CadScene {
     }
     if (this.pivotPicking) {
       const p = this.pointAt(e.clientX, e.clientY);
-      if (p) {
-        this.setPivot(p);
-        this.callbacks.onPivotSet?.();
-      }
+      if (p) this.setPivot(p);
+      else this.clearPivot();
+      this.callbacks.onPivotSet?.();
       return;
     }
     if (this.measureTool) {
@@ -4732,6 +4857,27 @@ export class CadScene {
       updateSurfaceUniforms(this.surfaceMaterial, this.camera, displayZebra(this.surfaceDisplay), this.zebraFrozenQ);
       if (this.lightGuide?.group.visible && this.surfaceDisplay.mode === 'zebra') {
         this.lightGuide.update(this.surfaceDisplay.zebra, this.center, this.radius);
+      }
+    }
+    {
+      // 艶のキーライトの光源と軌跡。視点に固定した光なので、今のカメラの向きで描く。
+      const shown = this.glossLightShown();
+      if (shown && !this.glossGizmo) {
+        this.glossGizmo = new GlossLightGizmo();
+        this.scene.add(this.glossGizmo.group);
+      }
+      if (this.glossGizmo) {
+        this.glossGizmo.group.visible = shown;
+        const display = this.stateOfModel(0)?.surfaceDisplay as SurfaceDisplay | undefined;
+        if (shown && display?.mode === 'zebra') {
+          this.glossGizmo.update(
+            this.center,
+            this.camera.quaternion,
+            glossKeyLightView(display.zebra.glossLightDeg ?? 0),
+            this.radius * GLOSS_ORBIT_RATIO,
+            this.worldPerPixel()
+          );
+        }
       }
     }
     if (this.zebraGizmo) {

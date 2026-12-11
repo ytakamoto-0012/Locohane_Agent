@@ -307,7 +307,6 @@ async def test_graph_passes_llm_text_and_event_carries_files(monkeypatch):
     monkeypatch.setattr(graph_mod, "filter_main_agent_tools", lambda t, c: t)
     monkeypatch.setattr(graph_mod, "ImageAwareToolNode", ToolNode)
     cfg = SimpleNamespace(
-        context_trim_enabled=False,
         graph_token_guard_enabled=False,
         context_compaction_enabled=False,
         context_compaction_pre_note_threshold=0,

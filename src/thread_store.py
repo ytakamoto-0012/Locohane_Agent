@@ -103,6 +103,17 @@ CREATE TABLE IF NOT EXISTS token_usage_monthly (
   PRIMARY KEY (month, owner)
 );
 
+-- 3D ビューアの右のパネルの AI とのやり取り（src/tools/cad_viewer.py の viewer_ai_step）。チャットの画面には出さない
+-- （Step にすると会話を開き直したときに再生されるため別の表にする）。設定ダッシュボードの会話の表示で読む（admin/monitor.py）。
+-- data_json は {"kind": "user"|"round"|"error", ...}。スレッドを消すと一緒に消える。
+CREATE TABLE IF NOT EXISTS viewer_ai_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL,
+  data_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_viewer_ai_log_thread ON viewer_ai_log(thread_id, created_at);
+
 CREATE TABLE IF NOT EXISTS store_meta (
   key TEXT PRIMARY KEY,
   value TEXT
@@ -412,6 +423,16 @@ async def delete_thread_row(conn: aiosqlite.Connection, thread_id: str, elements
     await conn.commit()
     if elements_dir is not None:
         _remove_thread_elements_dir(elements_dir, thread_id)
+
+
+async def add_viewer_ai_log(conn: aiosqlite.Connection, thread_id: str, data: dict) -> None:
+    """3D ビューアの AI とのやり取りを 1 件残す（viewer_ai_log。スレッドがまだ無ければ残さない）。"""
+    await conn.execute(
+        "INSERT INTO viewer_ai_log (thread_id, created_at, data_json) "
+        "SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM threads WHERE id = ?)",
+        (thread_id, _now(), json.dumps(data, ensure_ascii=False), thread_id),
+    )
+    await conn.commit()
 
 
 async def get_thread_owner(conn: aiosqlite.Connection, thread_id: str) -> str | None:
@@ -1096,6 +1117,10 @@ class ChatThreadDataLayer(BaseDataLayer):
     @queue_until_user_message()
     async def delete_step(self, step_id: str) -> None:
         await delete_step_row(self._conn, step_id)
+
+    async def add_viewer_ai_log(self, thread_id: str, data: dict) -> None:
+        """3D ビューアの AI とのやり取りを 1 件残す（モジュール関数 add_viewer_ai_log）。"""
+        await add_viewer_ai_log(self._conn, thread_id, data)
 
     async def get_thread_author(self, thread_id: str) -> str:
         owner = await get_thread_owner(self._conn, thread_id)

@@ -52,7 +52,7 @@
   `Read`/`Grep`/`analyze_image` 等トークン消費の大きい重量系ツール・スキル
   スクリプトの直接呼び出しをホワイトリストで制限し、委譲を事実上強制する。
 - **メインエージェントのトークン量上限設計**（`agents/worker.md`、
-  `src/main_token_guard.py`、`src/context_trim.py`、`config.ini` の
+  `src/main_token_guard.py`、`src/context_compaction.py`、`config.ini` の
   `[graph] token_guard_*`）: メインエージェントは司令塔であり、不安定化すると
   タスク全体が破綻するため「1リクエストあたりのトークン数を目安128,000以下に
   保つ」ことを設計原則としている（当初は64,000未満を目安としていたが、以下の
@@ -68,7 +68,7 @@
   達して打ち切られた場合の保険として `write_scratch_note` があり、サブエー
   ジェントが調査の節目ごとに分かった内容をスクラッチファイルへ追記しておく
   ことで、打ち切り時も委譲元へファイルのパスだけ引き継げば続きを判断できる。
-  加えて `context_trim` による切り詰めと `main_token_guard` による引継ぎ
+  加えて `context_compaction` による会話履歴の要約と `main_token_guard` による引継ぎ
   プロンプト自動生成で多重に補強している。
 - **bash/npm 相当のツールを持たせない設計**（`src/tools/` の `run_script`
   系ツール、`create_plan`/`approve_plan`、`_GUARD_BLOCKED_CMDS`）: 低パラメータ
@@ -218,8 +218,7 @@ model: Qwen3.6-35B-A3B
   ファイル一覧を `@N`（パスメモリー）付きで末尾に添える（中身は読まない）。`read_skill_file` は
   この `@N` をそのまま受け付ける（skills ルート外を指す `@N` は拒否）。フォルダの `@N` に子パスを続けた
   `@N/xxx.md` も受け付ける。
-- **コンテキスト削減からの保護**: スキル名ごとに最後に読んだ `read_skill` 結果は `[context_trim]` で
-  切り詰めない（`src/context_trim.py`）。`[context_compaction]` で要約対象に入った場合も要約させず、
+- **コンテキスト削減からの保護**: `[context_compaction]` で要約対象に入った `read_skill` 結果（スキル本文）は要約させず、
   要約の後ろへ原文のまま再添付する（`src/context_compaction.py` の `_render_reattached_skills`、
   上限は `skill_reattach_max_chars_per_skill`/`skill_reattach_total_max_chars`）。
 
@@ -479,7 +478,7 @@ Locohane/
 │   │   ├── thinking_control.py # ステップごとの思考レベル切り替え（[thinking_control]）
 │   │   ├── routing.py        # 接続先ルーティング（round_robin/random/priority_failover）
 │   │   └── diagnostics.py    # 診断用ロギング
-│   ├── context_trim.py      # 古い ToolMessage の切り詰め
+│   ├── message_history.py   # 会話履歴の共通処理（安全な切断点の探索・直近のトークン数。context_compaction が使う）
 │   ├── context_compaction.py # 会話履歴の自動要約・圧縮
 │   ├── main_token_guard.py  # メインエージェントのトークン量ガード・引継ぎプロンプト自動生成
 │   ├── tool_loop_guard.py   # 全く同じ応答を連続で繰り返すループの検知（[tool_loop_guard]）
@@ -1120,6 +1119,11 @@ Anthropic公式のModel Context Protocol（[仕様](https://modelcontextprotocol
   未解決の環境変数がある場合、そのサーバーのみ接続をスキップする（警告ログ）。
 - **接続方式**: アプリ起動時（`@cl.on_app_startup`）に `mcpServers` の全件へ自動
   接続する。Chainlit UIから都度追加する機能は提供しない。
+- **使う AI（`scope`）**: サーバーごとに `"scope"` でツールを持たせる AI を選べる。省略または `"main"` ならメインの AI
+  （とサブエージェント）のツール、`"cad_viewer"` なら 3D ビューアの右のパネルの AI だけのツールになり、メインの AI には見せない
+  （CAD とつなぐ MCP サーバー等、ビューアの操作と一緒に使うもの向け。`src/tools/registry.py` の `get_cad_viewer_mcp_tools`）。
+  ビューアの AI は Read 等と同じく 1 周に 1 回呼んで結果を次の周回で見る。それ以外の値のサーバーは「設定不正」でスキップする。
+  モニター画面の「MCPサーバー接続」の「使う AI」列に出る。
 - **ツール名の命名規則**: 衝突を避けるため `mcp__<サーバー名>__<ツール名>`
   （64文字以内に正規化）としてLLMに公開する。
 - **エラー時の挙動**: 個別サーバーへの接続失敗・タイムアウトはそのサーバーのみ
@@ -2013,7 +2017,7 @@ ID は CadQuery の `Workplane().add(shape).faces().vals()` の順（0 始まり
 結果のビューア用データ（JSON）をそのセッションの `_tmp_` フォルダに置く。ビューアは `ask_user_choice` の複数選択と同じく
 `cl.AskElementMessage` + `CustomElement`（名前 `CadViewer`）で出し、フロントエンドの `frontend/src/components/CadViewerBar.tsx` が描く。
 three.js はビューアを開いたときだけ読み込む（`frontend/src/components/cad/CadScene.ts`、チャット画面の本体には含めない）。
-ビューアでは、ドラッグで回転・右ドラッグで移動・ホイールで拡大縮小、クリックで選択／解除、上部のボタンで選ぶ要素の種類を切り替え（ボタンはモデルが持つ種類をすべて出す。AI がツールの `select` で種類を絞っても、
+ビューアでは、左ドラッグで回転・中ボタンのドラッグ（または Ctrl + 左ドラッグ）で移動・ホイールでカーソルの位置へ拡大縮小（CQ-Editor に近い操作。右ボタンには何も割り当てず、ビューアの上では右クリックのメニューも出さない）・Shift + 中ボタンのクリックで回転の中心の指定、クリックで選択／解除、上部のボタンで選ぶ要素の種類を切り替え（ボタンはモデルが持つ種類をすべて出す。AI がツールの `select` で種類を絞っても、
 それは開いたときのモードと AI が欲しい種類の目安になるだけで、利用者はほかの種類にも切り替えられる）、
 「拡大」で画面いっぱいに広げる（「戻す」で戻る。Esc では戻らない）。ビューアはチャット画面の中で前面に置く（`.cad-viewer-bar` の z-index。
 メッセージ欄の上端に固定表示するユーザー指示がビューアに重ならないように）。会話の切り替えをまたいでも、ほかの質問ツールと同じく戻ってきた画面で答えられる。
@@ -2035,7 +2039,7 @@ three.js はビューアを開いたときだけ読み込む（`frontend/src/com
   `-` は裏側から見る（例: `XY+` は +Z 側から X が右・Y が上、`ZX+` は +Y 側から Z が右・X が上）。開いたときは斜めから見る。
 - **範囲選択**: 選び方は「通常」（クリックで 1 つずつ選ぶ・左ドラッグで回転）と範囲選択の 2 つ。「範囲：完全包囲」は左ドラッグの枠に完全に入る要素、「範囲：包囲＋交差」は枠に入る要素と枠に掛かる要素を選ぶ（枠は実線／破線で区別）。
   範囲選択と「範囲の最大値」（左ドラッグで枠を描くモード）の間は、3D 表示の上のカーソルを十字にし、3D 表示の縁を破線で囲み、下端の中央にモードと操作の説明を出す（範囲の最大値は橙色。上端は画面分割のモデルの欄と重なるため）。
-  奥に隠れている要素も含む。Ctrl（⌘）を押しながら囲むと選択から外す。範囲選択のモードでも右ドラッグの移動・ホイールの拡大縮小は使える。
+  奥に隠れている要素も含む。Ctrl（⌘）を押しながら囲むと選択から外す。範囲選択のモードでも中ボタンのドラッグの移動・ホイールの拡大縮小は使える。
 - **全選択／全選択解除**: 全選択は今の種類の、見えている要素をすべて選ぶ。全選択解除は種類を問わず選択をすべて外す。
 - **非表示／表示**: 「非表示」で選んでいる要素を隠す（部品は `hiddenParts` に、面・エッジ・頂点・穴・外周は要素ごとに）。
   「表示」を押すと、隠した要素だけを映す非表示領域（CATIA 等の「表示/非表示空間の切り替え」と同じ考え方）に切り替わり、
@@ -2072,13 +2076,18 @@ three.js はビューアを開いたときだけ読み込む（`frontend/src/com
   保存したデータは色・属性の変更を焼き込んであるため、履歴には変えた面・部品の元の色（`null` = 色なし）と属性を `base` に残し、
   開き直したときに各時点を新しいデータに対する上書きへ直す（色の上書きの `null` は「色なしに戻す」で、AI へは `to: null` と伝わる）。
   履歴の JSON は約 2 MB を超えたら古い時点から捨てる。元の CAD ファイルから開き直したときは履歴は空から始まる。
-- **全体表示**: 今の向きのまま、見えているモデル全体（隠した部品を除く）が画面に収まるように寄せる。回転の中心もその中心に戻す。
-- **回転中心**: 押した後にクリックした面・エッジ・頂点の上の点を回転の中心にする（1 回だけ。もう一度押すとやめる）。向きは変えずに平行移動して
-  その点を画面の中央に寄せ、赤い点で示す。右ドラッグの移動・ホイールの拡大縮小をしても中心はその点のまま残る（ArcballControls はこれらの操作で
-  内部のギズモ＝回転の中心もカメラと一緒に動かすので、操作が終わるたびに指定した点へ戻す。`CadScene.restoreFixedPivot`）。「全体表示」・視点のボタンでモデルの中心に戻る。
+- **全体表示**: 今の向きのまま、見えているモデル全体（隠した部品を除く）が画面に収まるように寄せる。回転の中心もその中心に戻す（「回転中心」で指定した点があれば、それは外さない）。
+- **回転中心**: 押した後にクリックした面・エッジ・頂点の上の点を回転の中心にする（1 回だけ。もう一度押すとやめる。何も無い所をクリックすると指定を外す）。
+  ボタンを押さずに **Shift + 中ボタンのクリック** でも同じように指定・解除できる（`CadScene.handlePivotShortcut`）。向きは変えずに平行移動して
+  その点を画面の中央に寄せ、赤い点で示す。指定した中心は外すまで残る: 移動・拡大縮小（ArcballControls はこれらの操作で内部のギズモ＝回転の中心も
+  カメラと一緒に動かすので、操作が終わるたびに指定した点へ戻す。`CadScene.restoreFixedPivot`）だけでなく、視点のボタン・「全体表示」・PMI や一覧の
+  項目へ寄せる・座標系の切り替え・保存した設定（中心を持たないもの）を当てても外さない（以前はこれらの操作で中心がモデルの中心に戻っていた）。
 - **右のパネル（計測・解析の設定）**: 計測・ゼブラ・曲率・偏差・3点ゲージ・砥石・位置合わせのどれかを開いている間だけ、3D 表示の右に出す。
   開いているものを見出し付きで縦に並べ、見出しの × でそれぞれを閉じる（ツールバーのボタンをもう一度押しても閉じる）。
 - **AI（右のパネル）**: 右のパネルの一番上に会話の窓と指示の入力欄がビューアを開いた時点で表示される。ツールバーの「AI」で閉じる・開くを切り替える（Enter で送信、Shift+Enter で改行）。
+  入力欄にはメインのチャットと同じくファイルを添付できる（クリップのボタン・Ctrl+V の画像の貼り付け・パネルへのドラッグ＆ドロップ。添付だけでも送れる）。
+  送るときに action_callback `cad_viewer_ai_attach`（`app.py`）がメインのチャットの添付と同じ会話の作業フォルダの `uploads/<送信日時>/` へ保存し、
+  保存先と `@N`（`_build_user_llm_text`）を指示の後ろに付けて AI へ送る（AI は Read・analyze_image で開く。会話の窓には添付の名前だけを出す）。
   「φ5 の穴をすべて赤くして上から見せて」のように書くと、AI がビューアの操作を実行する。ビューアを出している間メインの AI は
   `show_cad_viewer` の答えを待って止まっているので、この AI はビューアから action_callback `cad_viewer_ai`（`src/tools/cad_viewer.py` の
   `viewer_ai_step`、プロンプトの組み立てと検証は `src/cad/viewer_ai.py`）で LLM を単発で呼ぶ（接続先は `[cad_viewer] ai_model_role`）。
@@ -2111,6 +2120,18 @@ three.js はビューアを開いたときだけ読み込む（`frontend/src/com
     1 回 8000 文字まで）を答えの `found` で返して `done` を false にする。ブラウザはそれを `tool ...` の結果の行としてやり取りに足し、
     次の周回で AI が見る。ツールの回数の制限は無い（周回の上限 `[cad_viewer] max_iterations` だけ）。画像は `analyze_image` で見られる（メインの AI と
     同じ読み込み。読み込んだ画像は次の周回に添える。重複のガードは通さない。画像を読めないモデルでは画像なしでやり直し、以後は読み込まない）。
+  - **メモリー**: `[cad_viewer] ai_memory_enabled`（既定 true）なら、メインの AI と同じ永続メモリーの `search_memory`・`read_memory`・
+    `list_memories`・`create_memory`・`update_memory` を持つ（`delete_memory` は持たない）。利用者の好み（いつもの表示・色・視点・光源・
+    公差の決まり等）や「いつもの」「前と同じ」に関わる指示では先に検索し、「覚えておいて」と言われたら残す（`system_prompt/cad_viewer_ai_tools.md`
+    の `{{memory}}`）。action_callback はメッセージの処理とは別の文脈で動くので、`app.py` の `on_cad_viewer_ai` が `_bind_memory_root` で
+    この会話のメモリーのルート（別のインスタンスを参照しているならスレッドの写し）を決めてから呼ぶ。
+  - **MCP（ビューアの AI 専用）**: `.locohane/settings.json` で `"scope": "cad_viewer"` にした MCP サーバーのツール（`mcp__<サーバー>__<ツール>`）を
+    持つ（「MCPサーバー接続」節）。CAD とつなぐ等の将来の連携向け。説明は `{{mcp}}`。
+  - **会話の記録**: 1 手番ごとに、新しい指示・その手番の操作（op の並び・引数）・ツールの結果・返事・`done`・失敗を、スレッドの保存先
+    （`chat_threads.sqlite`）の `viewer_ai_log` 表に残す（`src/tools/cad_viewer.py` の `_record_viewer_ai_step`、`src/thread_store.py` の
+    `add_viewer_ai_log`）。チャットの画面には出さない（Step にすると会話を開き直したときに再生されるため別の表）。設定ダッシュボードの会話の表示
+    （`admin/monitor.py` の `thread_detail`）が時刻順に混ぜ、指示を「3Dビューアへの指示」、終わった手番の返事を「3Dビューアの AI」として出す
+    （途中の手番と操作の中身は「ツール実行・思考・UI制御メッセージも表示」のとき）。スレッドを消すと一緒に消える。
   - **スキル（ビューアの AI 専用の拡張）**: `[cad_viewer] ai_skills_dir`（既定 `${common_data_dir}/cad_viewer_skills`。`[paths] project_locohane_dir` と同じリスト形式で複数指定でき、同じ名前はリストの後方を優先）に置いたスキルと、
     同梱スキル（`[paths] skills_dir` = `skills/`。無条件ですべて）を使える。メインの AI のスキル（`.locohane/skills/`・インスタンス専用・
     ドラフト）は使わず、ビューアの AI のスキルはメインの AI には出ない。同じ名前なら専用の置き場のものを使う。一覧（名前と説明）は
@@ -2263,10 +2284,11 @@ three.js はビューアを開いたときだけ読み込む（`frontend/src/com
 - **法線（面の表裏）**: ツールバーの「法線」で ① の面の表裏を変える（面単位。B-rep の面・STL の平面領域。部品を選ぶとその面すべて）。
   「反転」は選んだ面の表裏を逆にする。「そろえる」は隣り合う面と表裏がそろうように面を反転する: 面の境目の辺を、両側の三角形がどちら向きに回るかで
   比べ（そろっていれば共有する辺を逆向きに回る。トポロジートレランスと、縫合していればその縫合トレランス以内の隙間の辺どうしも組にする）、辺の長さで
-  重みを付けた投票で面の組ごとに「同じ／逆」を決め、確かな組から順に面のまとまりの向きを決める（`src/cad/normals.py`）。面を選んでいれば
-  その面の向きに合わせ（その面を含むまとまりだけを変える）、選んでいなければ閉じた形は外向き（符号付き体積が正）、開いた形は面積の多い側に合わせる。
-  「裏面を色分け」をオンにすると、ふつうの表示で面の裏側（法線と反対の側）から見える所を橙色で描く（ビューアは両面を描くので、法線の向きを
-  目で確かめるため）。反転は三角形の回り方・頂点の法線・主曲率（符号と大小）・面の情報の法線・円柱面の `concave` に当て、ビューア用データの
+  重みを付けた投票で面の組ごとに「同じ／逆」を決め、確かな組から順に面のまとまりの向きを決める（`src/cad/normals.py`）。面の選択は使わず、
+  閉じた形は外向き（符号付き体積が正）、開いた形は面積の多い側に合わせる。逆向きにそろったら、何も選ばずに「反転」を押すと ① の面すべてを反転する
+  （「反転」は面を選んでいればその面、選んでいなければ全面）。
+  「裏面を色分け」をオンにすると、面の裏側（法線と反対の側）から見える所を灰色で描く（ビューアは両面を描くので、法線の向きを
+  目で確かめるため）。ゼブラ・曲率・偏差などの解析の表示中も、裏面はこの灰色を優先する。反転は三角形の回り方・頂点の法線・主曲率（符号と大小）・面の情報の法線・円柱面の `concave` に当て、ビューア用データの
   `edits.normal_flips`（元のファイルに対して反転している面の ID）に残す。「保存」は STL なら三角形の回り方のまま、STEP・IGES なら B-rep の面の
   向き（`TopAbs_Orientation`）を逆にして書く（元が STEP のときは XCAF の部品の定義の形を置き換える。何回も使う部品はすべての配置に効く）。
   閉じた立体や縫い合わせた殻の一部の面だけを逆向きにしたファイルは、読み込む側（Open CASCADE を含む多くの CAD）の修復で向きがそろえ直される
@@ -2387,6 +2409,10 @@ three.js はビューアを開いたときだけ読み込む（`frontend/src/com
   全体は縮小すると見える。モデルの縞が隠れないよう、手前側の線は薄く、奥側の線は濃く描く。
   「投影を固定」を押すと、押したときのカメラの姿勢を覚え、縞の反射（と視点に固定した照明）をその姿勢で計算し続ける。視点を回しても縞は面に
   貼り付いたまま動かない（陰影・艶のハイライトは今の視点のまま。`updateSurfaceUniforms` の `frozenQ`・シェーダーの `uReflEye`）。切ると今の視点に戻る。
+  「艶」のキーライト（視点に固定。既定は左上手前）は「艶の光源 °」で、画面の中心を通る視線の軸の周りに回せる（既定の位置から反時計回りの角度。
+  -180〜180。モデルの中心からの距離・手前への傾きは変えない）。艶がオンで「光源を表示」か「ドラッグで調整」のとき、光源（黄色の玉）と、光源が
+  動ける軌跡の円（モデル半径の 1.25 倍の距離）を 3D 空間に描き、「ドラッグで調整」の間は玉をドラッグすると軌跡に沿って回る（`GlossLightGizmo`。
+  玉の角度は画面の上でモデルの中心からマウスへの向きで決める）。ビューアの AI は `zebra` 操作の `gloss_light_deg` で同じ角度を指定する。
   画面分割で ② ③ ④ を映す画面があるときは「① の境界線を重ねる」が出る。オンにすると、その画面を描いた後に奥行きを消して ① の面の奥行きだけを描き、
   同じ奥行きのところに ① の縞の白と黒の境界線（「線の色」で変えられる。既定は赤。「線の太さ (px)」は画面の CSS ピクセルで 0.5〜10、既定 0.5。
 カラーマップに重ねる境界線と共通）を重ねる（`ZebraBaseLines`。シェーダーは `ZEBRA_EDGES` を定義して
@@ -2435,7 +2461,7 @@ three.js はビューアを開いたときだけ読み込む（`frontend/src/com
   切り替えると吹き出しもそれに合わせて出し直す（隠していたモデルを出したときもその値が加わる）。
   「範囲の最大値」（既定でオフ）をオンにすると（「クリックで値を表示」とは切り替えで、片方をオンにするともう片方はオフになる。
   どちらもオフならクリックはふつうの選択。範囲の最大値の間もクリックで値は出る）、左ドラッグが回転でなく枠を描く
-  操作になり（範囲選択より優先。右ドラッグ・ホイールはそのまま）、枠に入った見えている面の頂点（奥に隠れたものも含む。範囲選択と同じ）を覚えて、
+  操作になり（範囲選択より優先。中ボタンのドラッグ・ホイールはそのまま）、枠に入った見えている面の頂点（奥に隠れたものも含む。範囲選択と同じ）を覚えて、
   ＋側（0 以上）のいちばん大きい値と −側のいちばん小さい（絶対値の大きい）値を、それぞれの頂点を指す吹き出しで出す（`CadScene.setValueRegion`）。
   片側しか無ければその側だけ（すべて 0 なら ＋側の 0）。値は描くたびに覚えた頂点の今の値から求め直す。「全モデルの値」がオンなら、ほかのモデルも
   同じ枠（同じカメラ）で頂点を覚え、重ね表示では側ごとに 1 つの吹き出しにモデルの値を並べ（若い番号のモデルの頂点を指す）、画面分割では画面ごとに出す。
@@ -2627,7 +2653,11 @@ Three Point Gauging・仮想ストーニングと同じ考え方）。ツール�
     （`[cad_viewer] datum_d_weight`、既定 0.3）で加わり、先の段で決めた向きは動かさない。各段では、その段の行だけで見た一番強い向きの 1% に満たない
     向き（先の段で決まった向きにほぼ重なる行の残りかす。穴 2 本と A の後の B、長穴の長い向きにピンが当たった行等）は決めない
     （`PRIORITY_MIN_SHARE`。以前はこれをほぼ 0 の固有値で割って大きく回り、穴が探す範囲から外れて「穴が見つからない」エラーになっていた）。
-    1 回の繰り返しで動かす量にも上限がある（回転 0.05 rad・移動は形の対角線の 2%）。「平均」: すべてのデータムを同じ重みにして
+    1 回の繰り返しで動かす量にも上限がある（回転 0.05 rad・移動は形の対角線の 2%）。
+    丸ピンが穴の縁に当たっている間は、押し戻す向きに加えて縁に沿う向きにも動かさない（`_pin_lock_rows`）。押し戻す向きだけを決めると、
+    縁に沿う向きを後の段（穴 2・当て面）が使い、隙間の小さい丸穴では縁に沿って少し動くだけで大きく食い込む。以前はこれを繰り返して
+    収まらず、当て面 A・B は合っているのに穴 1 が赤になることがあった。穴 2 では、押し戻す量を回転で動かせる分の最小二乗にする
+    （穴の間の距離が合わないとき回り過ぎない）。「平均」: すべてのデータムを同じ重みにして
     1 段（6 自由度）の最小二乗で合わせる（平均化）。各データムの重みは点の数によらない。
   - 比較モデルに対応する穴が見つからない基準穴は、エラーにせず使わずに残りのデータムで合わせ（優先順にできる限り）、結果の欄に「対応する穴が
     見つからず（ピンの位置から N 以内）、使わずに合わせました」と出す（`unused_datums`、各穴の `found`・`search`）。どのデータムも使えないときだけ
@@ -2932,6 +2962,7 @@ Claude Code から `/tune-prompt system_prompt` のように実行する。
 | `[cad_viewer]` | `ai_screenshot_long_side_pixels` | その AI が `screenshot` で撮った画面を、次の手番に画像として見せるときの長辺（既定 768。0 で見せない。画像を読めないモデルではそうする） | `CAD_VIEWER_AI_SCREENSHOT_LONG_SIDE_PIXELS` |
 | `[cad_viewer]` | `ai_skills_dir` | その AI 専用のスキルの置き場（既定 `["${common_data_dir}/cad_viewer_skills"]`。`project_locohane_dir` と同じリスト形式で複数指定でき、同じ名前はリストの後方を優先。存在しないフォルダは無視。空で使わない）。同梱スキル（`skills/`）は無条件ですべて使え、同じ名前ならこちらが優先 | `CAD_VIEWER_AI_SKILLS_DIR` |
 | `[cad_viewer]` | `ai_write_enabled` | その AI に Write・Edit を持たせるか（既定 true。書けるのは作業ディレクトリの下だけ。ビューアは計画の承認の後だけ開くので、承認のための中断は無い） | `CAD_VIEWER_AI_WRITE_ENABLED` |
+| `[cad_viewer]` | `ai_memory_enabled` | その AI に永続メモリー（メインの AI と同じ。search_memory・read_memory・list_memories・create_memory・update_memory）を持たせるか（既定 true） | `CAD_VIEWER_AI_MEMORY_ENABLED` |
 | `[plan]` | `allow_badge_unlock` | Plan Mode バッジの双方向切り替えを許可するか | `PLAN_ALLOW_BADGE_UNLOCK` |
 | `[plan]` | `reset_approval_on_recreate` | 承認済み（Edit Automatically）状態で`create_plan`を再度呼んだ際、`plan_approved`を無条件でリセットしてPlan Modeへ戻すか。`false`なら承認状態を維持したままstepsだけ差し替える | `PLAN_RESET_APPROVAL_ON_RECREATE` |
 | `[plan]` | `reset_approval_on_new_message` | 新しいユーザーメッセージを受け取るたびに`plan_approved`を無条件でリセットしてPlan Modeへ戻すか。`false`なら承認状態をメッセージをまたいで維持する（`thinking_loop_guard`のリトライ上限到達後、ユーザーが続行メッセージを送っても再承認が不要になる） | `PLAN_RESET_APPROVAL_ON_NEW_MESSAGE` |
@@ -2997,20 +3028,13 @@ Claude Code から `/tune-prompt system_prompt` のように実行する。
 | `[thinking_control]` | `after_tools` | ルール4の対象ツール一覧（リスト形式`["Read", "Grep"]`）。起動時に存在しないツール名を警告する | `THINKING_CONTROL_AFTER_TOOLS` |
 | `[thinking_control]` | `error_prefixes` | ルール2でエラーとみなすツール結果の先頭文字列（リスト形式。`ToolMessage.status="error"`も対象） | `THINKING_CONTROL_ERROR_PREFIXES` |
 | `[thinking_control]` | `max_consecutive_reduced` | ルール3が働くまでの連続回数（0以下で無効） | `THINKING_CONTROL_MAX_CONSECUTIVE_REDUCED` |
-| `[context_trim]` | `enabled` | 古い `ToolMessage` を切り詰めてプリフィル遅延を抑える機能の有効/無効 | `CONTEXT_TRIM_ENABLED` |
-| `[context_trim]` | `trigger_total_tokens` | トリムを発動させる閾値（Claude APIのcontext editing、`clear_tool_uses_20250919`のtrigger.value相当）。LLM呼び出しのtotal_tokensがこの値未満のうちは発動しない。一度でも達したら、以後その会話ではトリムを継続する（解除・再トリムの繰り返しでプレフィックスキャッシュが毎回外れるのを防ぐため）。コンテキスト圧縮が走ると解除される。0以下なら常に発動 | `CONTEXT_TRIM_TRIGGER_TOTAL_TOKENS` |
-| `[context_trim]` | `keep_recent_tool_iterations` | 全文保持する直近の反復数（1反復＝ReActループ1周＝LLM呼び出し1回。`AIMessage`の件数で数える。ユーザーの発話回数では数えない — 画像フォローアップや各種nudgeが`HumanMessage`として積まれるためずれる。並列tool_callsに対応する`ToolMessage`群は同じ反復内で分断されない） | `CONTEXT_TRIM_KEEP_RECENT_TOOL_ITERATIONS` |
-| `[context_trim]` | `trim_ai_messages` | `ToolMessage`だけでなく`AIMessage`（モデル自身の思考本文・tool_calls引数）も切り詰め対象にするか。`execute_python_code`のcode引数へファイル本文を書き写す使い方をすると`ToolMessage`側だけの切り詰めでは1リクエスト入力が膨らみ続けるため既定で有効 | `CONTEXT_TRIM_AI_MESSAGES` |
-| `[context_trim]` | `keep_recent_ai_iterations` | 全文保持する直近の反復数（`keep_recent_tool_iterations`と同じ判定方式・独立した値。`trim_ai_messages=true`の場合のみ意味を持つ） | `CONTEXT_TRIM_KEEP_RECENT_AI_ITERATIONS` |
-| `[context_trim]` | `truncated_max_chars` | 切り詰め対象 `ToolMessage` の残す最大文字数 | `CONTEXT_TRIM_TRUNCATED_MAX_CHARS` |
-| `[context_trim]` | `duplicate_guard_tool_max_chars` | Read/Glob/Grep/json_query/analyze_image（`[file_tools_duplicate_guard]`の対象ツール）の `ToolMessage` にだけ適用する切り詰め文字数（`truncated_max_chars`の代わりに使う） | `CONTEXT_TRIM_DUPLICATE_GUARD_TOOL_MAX_CHARS` |
 | `[context_compaction]` | `enabled` | 会話履歴の自動要約・圧縮機能（ClaudeCodeのcompact相当）の有効/無効 | `CONTEXT_COMPACTION_ENABLED` |
 | `[context_compaction]` | `token_threshold` | メインエージェントの累積トークン数（圧縮発火のたびに0へリセット）がこの値を超えたら圧縮する条件（1リクエストあたりの上限ではない） | `CONTEXT_COMPACTION_TOKEN_THRESHOLD` |
 | `[context_compaction]` | `single_request_token_threshold` | 直近1回のLLM呼び出しのtotal_tokensがこの値を超えたら圧縮する条件（累積条件とのOR判定） | `CONTEXT_COMPACTION_SINGLE_REQUEST_TOKEN_THRESHOLD` |
-| `[context_compaction]` | `keep_recent_iterations` | 圧縮時に丸ごと保持する直近の反復数（`[context_trim]`の`keep_recent_tool_iterations`と同じ単位）。これとは別に「末尾の`HumanMessage`以降は必ず原文のまま残す」上限も内部で被せる（適用すると要約対象が空になる場合は圧縮の機会自体が失われるため適用しない） | `CONTEXT_COMPACTION_KEEP_RECENT_ITERATIONS` |
+| `[context_compaction]` | `keep_recent_iterations` | 圧縮時に丸ごと保持する直近の反復数（1反復＝ReActループ1周＝LLM呼び出し1回）。これとは別に「末尾の`HumanMessage`以降は必ず原文のまま残す」上限も内部で被せる（適用すると要約対象が空になる場合は圧縮の機会自体が失われるため適用しない） | `CONTEXT_COMPACTION_KEEP_RECENT_ITERATIONS` |
 | `[context_compaction]` | `min_messages_to_compact` | 会話全体のメッセージ数がこの件数未満なら圧縮しない安全弁 | `CONTEXT_COMPACTION_MIN_MESSAGES_TO_COMPACT` |
 | `[context_compaction]` | `compaction_prompt_path` | 要約を指示するプロンプト本文（Markdown）のパス | `CONTEXT_COMPACTION_PROMPT_PATH` |
-| `[context_compaction]` | `summary_source_max_chars` | 要約対象の古い`ToolMessage`を要約LLMへ渡す前に切り詰める文字数（`[context_trim]`とは別枠） | `CONTEXT_COMPACTION_SUMMARY_SOURCE_MAX_CHARS` |
+| `[context_compaction]` | `summary_source_max_chars` | 要約対象の古い`ToolMessage`を要約LLMへ渡す前に切り詰める文字数 | `CONTEXT_COMPACTION_SUMMARY_SOURCE_MAX_CHARS` |
 | `[context_compaction]` | `skill_reattach_max_chars_per_skill` | 要約対象に入った`read_skill`結果（スキル本文）を要約の後ろへ再添付する際の1スキルあたりの最大文字数（サブエージェントも共有） | `CONTEXT_COMPACTION_SKILL_REATTACH_MAX_CHARS_PER_SKILL` |
 | `[context_compaction]` | `skill_reattach_total_max_chars` | 上記の再添付全体の最大文字数。収まらない古いスキルは名前だけを列挙する | `CONTEXT_COMPACTION_SKILL_REATTACH_TOTAL_MAX_CHARS` |
 | `[context_compaction]` | `pre_note_threshold` | 圧縮発火前に`write_thread_note`への書き出しを促す注意メッセージを注入する、直近1回のLLM呼び出しのtotal_tokens閾値（0以下で無効化） | `CONTEXT_COMPACTION_PRE_NOTE_THRESHOLD` |
@@ -3206,6 +3230,13 @@ Claude Code から `/tune-prompt system_prompt` のように実行する。
 - 表示設定（パレットアイコン）の「使い方のチュートリアルを始める」から、いつでも始められる。
 - スマホ幅で引き出しが閉じている部分（会話の一覧・実行の詳細）は強調せず、説明だけを出す。
 
+### ファイルの添付
+
+チャットの添付は、入力欄のクリップのボタン・入力欄への Ctrl+V の画像の貼り付けのほか、チャットの画面（会話の欄・入力欄のある列）への
+ファイルのドラッグ＆ドロップでもできる（`frontend/src/components/Composer.tsx`。ドラッグしている間は列全体を破線で囲んで示す）。
+会話の一覧・実行の詳細・3D ビューアの上では受けない（3D ビューアの AI の入力欄は自分で受ける）。そこへ落としても、ブラウザがファイルを開いて
+画面が移らないよう止める。フォルダは添付しない。AI の質問でファイルを求められている間など、入力欄が使えない間は受けない。
+
 ## 会話スレッド一覧・再開（左サイドバー）
 
 `[thread_store] enabled = true`（既定）にすると、画面左に過去の会話一覧が
@@ -3346,7 +3377,7 @@ AI が作業している間も入力欄に入力でき、送信すると作業�
   以前は後始末が新しいターンの LLM 接続・サブエージェントまで閉じて生成が失敗したり、古いターンの終わりの合図が新しいターンの
   開始の後に届いて画面の更新が止まったように見えたりしていた。待った後は「生成中」の表示を送り直す。
 - **コンテキスト圧縮との関係**: 圧縮は「最後のユーザー発話以降は要約しない」保護をするが、ターン途中の追加指示は
-  その起点にしない（起点にすると依頼文そのものが要約に飲まれるため。`src/context_trim.py` の
+  その起点にしない（起点にすると依頼文そのものが要約に飲まれるため。`src/message_history.py` の
   `find_last_user_message_cut_index`）。追加指示は依頼文より後ろにあるので原文のまま残る。
 - **仕組み**: フロントエンド（`frontend/src/components/Composer.tsx`）が `POST /locohane/threads/{id}/inject` へ送り
   （他の `/locohane/threads*` と違い、`[thread_store] enabled = false` でも登録される）、
@@ -3422,7 +3453,11 @@ AI が作業している間も入力欄に入力でき、送信すると作業�
 `admin/static/admin.js` の `CONFIG_PRESETS` で定義している。
 
 - **並列数**: `[llm] max_concurrent_requests`・`[graph] max_parallel`・`[subagent] max_parallel`
-- **トークン制御**: `[graph] token_guard_soft_threshold`・`[subagent] token_guard_soft_threshold`・`token_guard_hard_threshold`・`[context_trim] enabled`・`trigger_total_tokens`・`[context_compaction] enabled`・`token_threshold`・`single_request_token_threshold`・`pre_note_threshold`・`[token_ratio]` の各キー
+- **トークン制御**: `[graph] token_guard_soft_threshold`・`[subagent] token_guard_soft_threshold`・`token_guard_hard_threshold`・`[context_compaction] enabled`・`token_threshold`・`single_request_token_threshold`・`pre_note_threshold`・`[token_ratio]` の各キー
+- **チャットスターター**: `[chat_starters]` の `prompts`（日本語）・`prompts_en`（英語）・`max_buttons`。先頭に日本語と英語の定型文を
+  同じ位置どうしで並べた対応表を出し、片方にしか無い行は「AI翻訳」（行ごと）・「足りない側をすべてAI翻訳」でもう片方の言語へ訳して
+  足せる（`admin/memories.py` の `POST /api/instances/{name}/config/translate-starters`。訳に使う LLM はメモリーの翻訳と同じ
+  「管理者設定」の「回答に使う LLM」。入力欄へ入れるだけで保存はしない）
 - **スキル関係**: `[paths] project_locohane_dir`・`[subagent] agent_type_run_script_allowlist`・`[main_agent_tool_guard] allow_entries`・`[plan] plan_approval_exempt_scripts`・`[skill_creator]` の各キー・`[skill_lab] instance_locohane_dir`
 - **ベクターDB**: `[vector_db]` の `enabled`・`backend`・`distance`・`qdrant_url`・`qdrant_preset`・`embedding_url`・`local_embedding_model`・`local_embedding_device`・`local_embedding_device_id`・`local_embedding_ram_limit_mb`・`local_embedding_vram_limit_mb`・`local_embedding_threads`・`local_embedding_max_tokens`・`embedding_routing_strategy`・`embedding_max_retries`・`search_embedding_max_retries`・`embedding_retry_interval_seconds`・`embedding_encoding_format`・`query_prefix`・`document_prefix`・`image_input`・`image_input_extensions`・`embedded_images`・`embedded_image_min_px`・`image_dpi`・`office_timeout_seconds`・`ingest_temp_dir`・`ingest_workers`・`ingest_processes`・`ingest_embed_requests`・`scan_workers`・`max_files_per_collection`・`chunk_size`・`chunk_overlap`・`max_file_mb`・`top_k`・`max_result_chars`・`min_score`・`image_min_score`・`path_min_score`・`rrf_weight_text`・`rrf_weight_keyword`・`rrf_weight_image`・`rrf_weight_path_keyword`
 
@@ -3698,6 +3733,15 @@ welcome.md には次の差し込み口を書ける（`src/config.py` の `fill_w
 差し込める。どれも起動時の値を使うため、反映には **インスタンスの再起動が要る**（画面はその後のブラウザの再読み込み）。トップの「表示設定」タブ（共通）には
 置き場が無い（管理ツールは config.ini を書き換えない）ので、案内だけを出す。`[paths] system_prompt_path` で
 独自のシステムプロンプトを使っている場合は、そのファイルに `{{persona}}` を書いた所にだけ差し込まれる。
+
+性格・話し方の欄の **AIで下書き** は、名前・性別と欄に書いたメモ（空でもよい）から、LLM に性格・話し方の文案（3〜6 行の箇条書き。
+ダッシュボードの表示言語）を作らせて欄へ入れる（`POST /api/instances/{name}/persona/draft-personality`、`admin/memories.py`。
+LLM はメモリーの「AIで翻訳」と同じく `[admin] assistant_llm_instance` のインスタンスの接続先）。保存はしないので、確かめてから「保存」を押す。
+
+人物設定の下の **AI のアイコン（avatar.*）** に画像（png・svg・jpg・jpeg・webp・gif、2MB まで）を上げると、チャット画面の AI の回答の横の
+丸いアイコン（応答待ちの表示も）を「AI」の文字の代わりにその画像にする（`instances/<name>/settings/avatar.*`。`/locohane/ui-config` の
+`assistant_avatar` を `MessageThread.tsx` が読む）。人物設定と同じくインスタンスごとの設定で、共通の表示設定には置き場が無い。
+「アイコンを外す」で消すと「AI」の文字に戻る。反映はブラウザの再読み込みで（再起動は要らない）。サブエージェント・システムのアイコンは変えない。
 
 ### モニター（稼働状況・会話閲覧・トークン推移・ログ）
 

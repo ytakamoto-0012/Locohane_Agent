@@ -66,6 +66,11 @@ export interface ZebraSettings {
   showLights: boolean;
   /** true なら塗装面のような艶（視点に固定したキーライトのハイライト・縁の映り込み・上下の明暗の映り込み）を重ねる。 */
   gloss: boolean;
+  /**
+   * 艶のキーライトの位置（度）。画面の中心を通る視線の軸の周りに、既定の位置（左上手前）から反時計回りに回した角度。
+   * 手前への傾き（モデルの中心からの距離）は変えない。
+   */
+  glossLightDeg: number;
   /** true なら白と黒の境界をぼかす（蛍光灯をすりガラス越しに見たような、なだらかな明暗）。 */
   soft: boolean;
   /**
@@ -118,6 +123,7 @@ export const DEFAULT_ZEBRA: ZebraSettings = {
   viewFixed: false,
   showLights: false,
   gloss: true,
+  glossLightDeg: 0,
   soft: false,
   softness: 0.6,
   frozen: false,
@@ -509,6 +515,8 @@ uniform vec3 uOver;
 uniform vec3 uUnder;
 uniform vec3 uHover;
 uniform vec3 uSelected;
+uniform float uBackTint;  // 1 = 裏面（法線と反対の側）を uBackColor で描く（解析の色より優先）
+uniform vec3 uBackColor;
 uniform float uGloss;     // 1 = 艶あり
 uniform vec3 uKeyLight;   // 艶のハイライトを作るキーライトの向き（視点に固定、左上手前）
 varying vec3 vNormalW;
@@ -578,6 +586,7 @@ void main() {
       col = mix(col, vec3(0.02), zebraLit(vPosW - uCenter, reflect(-uReflEye, n)));
     }
   }
+  if (uBackTint > 0.5 && !gl_FrontFacing) col = uBackColor * (0.55 + 0.45 * facing);
   if (vHl > 1.5) col = mix(col, uSelected, 0.55);
   else if (vHl > 0.5) col = mix(col, uHover, 0.5);
   gl_FragColor = vec4(col, 1.0);
@@ -626,10 +635,31 @@ export function createSurfaceMaterial(): THREE.ShaderMaterial {
       uUnder: { value: new THREE.Color(DEFAULT_OUT_OF_RANGE.under) },
       uHover: { value: new THREE.Color('#1fb6d4') },
       uSelected: { value: new THREE.Color('#ff7a00') },
+      uBackTint: { value: 0 },
+      uBackColor: { value: new THREE.Color('#8c8c8c') },
       uGloss: { value: DEFAULT_ZEBRA.gloss ? 1 : 0 },
       uKeyLight: { value: new THREE.Vector3(0, 0, 1) }
     }
   });
+}
+
+/** 艶のキーライトの既定の向き（カメラの座標。右・上・手前）。glossLightDeg = 0 のときの向き。 */
+const GLOSS_KEY_LIGHT = new THREE.Vector3(-0.45, 0.6, 0.66).normalize();
+/** 既定の向きの、画面の上での角度（右 = 0、反時計回り。ラジアン）。 */
+export const GLOSS_KEY_LIGHT_BASE_RAD = Math.atan2(GLOSS_KEY_LIGHT.y, GLOSS_KEY_LIGHT.x);
+
+/** 艶のキーライトの向き（カメラの座標）。視線の軸の周りに deg 度、反時計回りに回す。 */
+export function glossKeyLightView(deg: number, out = new THREE.Vector3()): THREE.Vector3 {
+  const r = Math.hypot(GLOSS_KEY_LIGHT.x, GLOSS_KEY_LIGHT.y);
+  const a = GLOSS_KEY_LIGHT_BASE_RAD + (Number.isFinite(deg) ? deg : 0) * (Math.PI / 180);
+  return out.set(r * Math.cos(a), r * Math.sin(a), GLOSS_KEY_LIGHT.z);
+}
+
+/** 角度を -180〜180 度にそろえる（小数第 1 位まで）。 */
+export function normalizeGlossLightDeg(deg: number): number {
+  if (!Number.isFinite(deg)) return 0;
+  const d = ((((deg + 180) % 360) + 360) % 360) - 180;
+  return Math.round(d * 10) / 10;
 }
 
 const _euler = new THREE.Euler();
@@ -655,7 +685,7 @@ export function updateSurfaceUniforms(
   const camQ = camera.quaternion;
   const q = zebra && frozenQ ? frozenQ : camQ;
   (u.uToEye.value as THREE.Vector3).set(0, 0, 1).applyQuaternion(camQ);
-  (u.uKeyLight.value as THREE.Vector3).set(-0.45, 0.6, 0.66).normalize().applyQuaternion(camQ);
+  glossKeyLightView(zebra?.glossLightDeg ?? 0, u.uKeyLight.value as THREE.Vector3).applyQuaternion(camQ);
   (u.uReflEye.value as THREE.Vector3).set(0, 0, 1).applyQuaternion(q);
   (u.uReflUp.value as THREE.Vector3).set(0, 1, 0).applyQuaternion(q);
   if (!zebra) return;

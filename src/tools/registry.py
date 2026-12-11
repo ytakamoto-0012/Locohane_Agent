@@ -148,6 +148,22 @@ def register_mcp_tools(mcp_tools: list[BaseTool]) -> None:
     _MCP_TOOLS = list(mcp_tools)
 
 
+# 3D ビューアの右のパネルの AI だけに持たせる MCP ツール（.locohane/settings.json で "scope": "cad_viewer" の
+# サーバーのもの）。メインの AI のツール（get_all_tools）には入れない。src/tools/cad_viewer.py の _viewer_ai_tools が使う。
+_CAD_VIEWER_MCP_TOOLS: list[BaseTool] = []
+
+
+def register_cad_viewer_mcp_tools(mcp_tools: list[BaseTool]) -> None:
+    """3D ビューアの AI 専用の MCP ツールを差し替える（src.mcp_client.init_mcp_tools が起動時に呼ぶ）。"""
+    global _CAD_VIEWER_MCP_TOOLS
+    _CAD_VIEWER_MCP_TOOLS = list(mcp_tools)
+
+
+def get_cad_viewer_mcp_tools() -> list[BaseTool]:
+    """3D ビューアの AI 専用の MCP ツール（接続していなければ空）。"""
+    return list(_CAD_VIEWER_MCP_TOOLS)
+
+
 def get_all_tools() -> list[BaseTool]:
     """メインエージェントに渡す全ツール（組み込み + MCP動的登録分）を返す。
 

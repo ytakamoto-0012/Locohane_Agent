@@ -995,55 +995,11 @@ class Config:
             エラーとみなす（ルール2。ToolMessage.status="error" も対象）。
         thinking_control_max_consecutive_reduced: ルール3が働くまでの連続回数。
             0以下なら働かない。
-        context_trim_enabled: 会話履歴中の古い ToolMessage を切り詰めて
-            LLMへの入力を抑える機能の有効/無効（src.context_trim 参照）。
-            メインエージェント（src.graph）向けの設定。サブエージェント
-            （src.subagent の run_subagent、dispatch_agent のローカル履歴）は
-            対応する context_trim_subagent_* を使う（config.ini の
-            [context_trim.subagent] に項目があればその値、無ければこちらの
-            値を継承する）。
-        context_trim_keep_recent_tool_iterations: 全文保持する直近の反復数
-            （src.context_trim.find_iteration_cut_index）。「1反復」は
-            ReActループ1周＝LLM呼び出し1回（AIMessage 1件とそれに対応する
-            ToolMessage群）で、メインの agent→tools 遷移1回・サブエージェント
-            の1 iteration がそのまま単位になる。それより古い ToolMessage の
-            み切り詰め対象にする。ユーザーの発話回数では数えない（画像
-            フォローアップや各種nudgeがHumanMessageとして積まれるためずれ、
-            注入が増えるほど保持範囲が広がってトリムが効かなくなる）。1回の
-            AIMessageが並列発行した複数tool_callsに対応するToolMessage群は
-            必ず反復単位で丸ごと同じ側（保持/切り詰め）に入り、一部だけ
-            分断されることはない。
-        context_trim_truncated_max_chars: 切り詰め対象 ToolMessage /
-            AIMessage の content を、先頭何文字まで残すか
-            （超過分はマーカー文言に置換）。context_trim_duplicate_guard_tool_max_chars
-            の対象ツール（Read/Glob/Grep/json_query/analyze_image）には適用されない。
-        context_trim_duplicate_guard_tool_max_chars: Read/Glob/Grep/
-            json_query/analyze_image（src.tools の _check_file_tools_duplicate
-            等、同一引数での再呼び出しに上限回数があるツール）の ToolMessage
-            にだけ適用する切り詰め文字数。これらのツールは上限到達時
-            「会話履歴にある前回の実行結果を参照してください」と案内するが、
-            前回結果が context_trim_truncated_max_chars（既定は小さめの値）で
-            切り詰められていると、実際にはモデルへ渡っていない分を参照させる
-            ことになり案内が機能しない。そのため通常より大きめの値を
-            別枠で持たせる。
-        context_trim_ai_messages: ToolMessage だけでなく AIMessage
-            （モデル自身の思考本文と tool_calls の引数）も切り詰めるか。
-        context_trim_keep_recent_ai_iterations: 全文保持する直近の反復数
-            （context_trim_keep_recent_tool_iterations と同じ判定方式・独立した値）。
-            それより古い AIMessage のみ切り詰め対象にする。
-        context_trim_trigger_total_tokens: トリムを発動させる閾値
-            （Claude API の context editing、clear_tool_uses_20250919 の
-            trigger.value 相当）。会話履歴内のLLM呼び出しの total_tokens が
-            この値未満のうちはトリムを発動しない。一度でも達したら以後その
-            会話ではトリムを継続し、コンテキスト圧縮で解除される
-            （src.context_trim.is_trigger_reached）。0以下を指定すると常に発動する（この閾値機能が
-            無かった旧来の挙動と同じ）。track_token_usage=false 等で
-            total_tokens を取得できない場合は、閾値未到達とみなし発動しない。
         context_compaction_enabled: メインエージェントの累積トークン数、または
             直近1回のLLM呼び出しのトークン数が閾値を超えたら会話履歴を要約して
-            圧縮する機能の有効/無効（src.context_compaction 参照）。context_trim
-            と異なり永続履歴（checkpointer上のメッセージ）自体を書き換える。
-            context_trim と同様、サブエージェント（src.subagent の
+            圧縮する機能の有効/無効（src.context_compaction 参照）。
+            永続履歴（checkpointer上のメッセージ）自体を書き換える。
+            サブエージェント（src.subagent の
             run_subagent）は対応する context_compaction_subagent_* を使う
             （config.ini の [context_compaction.subagent] に項目があればその値、
             無ければこちらの値を継承する）。ただし「累積トークン数」の起点は
@@ -1052,10 +1008,7 @@ class Config:
             圧縮発火のたびに0へリセットされるのは共通）。
         context_compaction_token_threshold: 圧縮を発火させる、メインエージェントの
             累積 total_tokens（token_usage_cumulative_main、圧縮発火のたびに
-            リセットされる）の閾値。直近1回のLLM呼び出し分だけで判定すると、
-            context_trim による送信ペイロード削減の影響で閾値未満に収まり
-            続け、圧縮が発火しないまま永続履歴だけが肥大化しうるため、
-            累積値でも判定する（context_compaction_single_request_token_threshold
+            リセットされる）の閾値（context_compaction_single_request_token_threshold
             とのOR判定）。track_token_usage=False の場合は判定材料が無いため
             この条件は実質発火しない。
         context_compaction_single_request_token_threshold: 圧縮を発火させる、
@@ -1067,10 +1020,9 @@ class Config:
             の余裕を見てそれより低い値にすること。track_token_usage=False の
             場合は判定材料が無いためこの条件は実質発火しない。
         context_compaction_keep_recent_iterations: 圧縮時に丸ごと保持する直近の
-            反復数（context_trim_keep_recent_tool_iterations と同じ単位＝
-            ReActループ1周＝LLM呼び出し1回）。tool_calls とそれに対応する
+            反復数（ReActループ1周＝LLM呼び出し1回）。tool_calls とそれに対応する
             ToolMessage の対応関係を壊さないよう、安全な切断点
-            （src.context_trim.find_iteration_cut_index）でのみ古い側を
+            （src.message_history.find_iteration_cut_index）でのみ古い側を
             切り離す。圧縮は永続履歴を要約で置き換える恒久的な操作のため、
             この反復数とは別に「末尾のHumanMessage以降は必ず原文のまま残す」
             上限も内部で被せる（src.context_compaction._find_compaction_cut_index。
@@ -1081,12 +1033,9 @@ class Config:
         context_compaction_prompt_path: 要約を指示するプロンプト本文
             （Markdown）の絶対パス。
         context_compaction_summary_source_max_chars: 要約対象の古い
-            ToolMessage を要約LLMへ渡す前に切り詰める文字数。context_trim
-            （プリフィル短縮が目的で、直近以外の全ツール結果に一律適用
-            される小さめの値）とは別枠。要約は永続履歴を置き換える
-            恒久的な操作のため、context_trim と同じ値を使うと要約対象
-            ツール結果の情報がまとめて失われ、要約が内容の薄いものに
-            なりうる（大量ファイル処理タスクでファイル名の列挙しか
+            ToolMessage を要約LLMへ渡す前に切り詰める文字数。小さすぎる値に
+            すると要約対象ツール結果の情報がまとめて失われ、要約が内容の
+            薄いものになりうる（大量ファイル処理タスクでファイル名の列挙しか
             残らない等）。
         context_compaction_skill_reattach_max_chars_per_skill: 圧縮で要約対象に
             入った read_skill 結果（スキル本文）を要約の後ろへ再添付する際の、
@@ -1118,13 +1067,10 @@ class Config:
             指定すると無期限に待つ（write_thread_noteが呼ばれるまで圧縮
             しない。token_guardのsoft/hard閾値による打ち切りに委ねる
             ことになる）。
-        context_trim_subagent_*: 上記 context_trim_* の各項目のサブエージェント
-            専用版。config.ini の [context_trim.subagent] に対応するキーが
-            あればその値、無ければ同名の context_trim_* の値を継承する
-            （[context_trim.subagent] セクション自体が無ければ全項目継承）。
         context_compaction_subagent_*: 上記 context_compaction_* の各項目の
-            サブエージェント専用版。継承ルールは context_trim_subagent_* と
-            同じ（[context_compaction.subagent] 参照）。
+            サブエージェント専用版。config.ini の [context_compaction.subagent] に
+            対応するキーがあればその値、無ければ同名の context_compaction_* の値を
+            継承する。
         auth_enabled: ログイン認証機能のON/OFF（[auth].enabled）。True の場合、
             app.py がモジュール読み込み時に @cl.password_auth_callback を
             登録し、未ログインユーザーはチャット画面にアクセスできなくなる。
@@ -1188,6 +1134,8 @@ class Config:
             （画像を読めないモデル向け。見せようとして断られたら、そのビューアでは自動で画像なしにする）。
         cad_viewer_ai_write_enabled: その AI に Write・Edit を持たせるか（[cad_viewer].ai_write_enabled）。持たせても、
             計画が承認されていなければ書けない（メインの AI と同じ）。
+        cad_viewer_ai_memory_enabled: その AI に永続メモリーのツール（search_memory・read_memory・list_memories・
+            create_memory・update_memory。メインの AI と同じメモリー）を持たせるか（[cad_viewer].ai_memory_enabled）。
         cad_viewer_ai_skills_dirs: その AI 専用のスキルの置き場（[cad_viewer].ai_skills_dir。単一のパスか、
             project_locohane_dir と同じリスト形式で複数。空なら無し）。メインの AI のスキルとは別枠で、この AI だけが使う。
             同じ名前のスキルはリストの後方のものが優先される。同梱スキル（[paths] skills_dir = skills/）は無条件ですべて使え、
@@ -1603,24 +1551,6 @@ class Config:
     thinking_control_error_prefixes: list[str]
     thinking_control_max_consecutive_reduced: int
 
-    # --- 会話履歴トリミング（src/context_trim.py） ---
-    context_trim_enabled: bool
-    context_trim_keep_recent_tool_iterations: int
-    context_trim_truncated_max_chars: int
-    context_trim_duplicate_guard_tool_max_chars: int
-    context_trim_ai_messages: bool
-    context_trim_keep_recent_ai_iterations: int
-    context_trim_trigger_total_tokens: int
-
-    # --- 会話履歴トリミング・サブエージェント専用上書き（[context_trim.subagent]） ---
-    context_trim_subagent_enabled: bool
-    context_trim_subagent_keep_recent_tool_iterations: int
-    context_trim_subagent_truncated_max_chars: int
-    context_trim_subagent_duplicate_guard_tool_max_chars: int
-    context_trim_subagent_ai_messages: bool
-    context_trim_subagent_keep_recent_ai_iterations: int
-    context_trim_subagent_trigger_total_tokens: int
-
     # --- 会話履歴の自動要約・圧縮（src/context_compaction.py） ---
     context_compaction_enabled: bool
     context_compaction_token_threshold: int
@@ -1772,6 +1702,7 @@ class Config:
     cad_viewer_max_iterations: int = 100
     cad_viewer_ai_screenshot_long_side_pixels: int = 768
     cad_viewer_ai_write_enabled: bool = True
+    cad_viewer_ai_memory_enabled: bool = True
     cad_viewer_ai_skills_dirs: list[Path] = field(default_factory=list)
     show_cad_viewer_timeout_seconds: int = 43200
 
@@ -2063,7 +1994,7 @@ def _subagent_override(section, key: str, main_value, converter=lambda v: v):
     config.ini の生値へ直接フォールバックすると環境変数オーバーライドが
     サブエージェント側にだけ反映されなくなるため、必ず呼び出し元で
     環境変数解決済みの値を main_value として渡すこと
-    （context_trim_subagent_*/context_compaction_subagent_* 参照）。
+    （context_compaction_subagent_* 参照）。
 
     Args:
         section: config.ini の [xxx.subagent] セクション（SectionProxy/dict）。
@@ -3690,7 +3621,6 @@ def load_config(
       THINKING_LOOP_GUARD_CHECK_INTERVAL_CHARS / THINKING_LOOP_GUARD_COMPRESSION_RATIO_THRESHOLD /
       THINKING_LOOP_GUARD_CONFIRM_COUNT / THINKING_LOOP_GUARD_MAX_RETRIES /
       THINKING_LOOP_GUARD_NUDGE_MESSAGES
-      CONTEXT_TRIM_ENABLED / CONTEXT_TRIM_KEEP_RECENT_TOOL_ITERATIONS / CONTEXT_TRIM_TRUNCATED_MAX_CHARS
       CONTEXT_COMPACTION_ENABLED / CONTEXT_COMPACTION_TOKEN_THRESHOLD /
       CONTEXT_COMPACTION_KEEP_RECENT_ITERATIONS / CONTEXT_COMPACTION_MIN_MESSAGES_TO_COMPACT /
       CONTEXT_COMPACTION_PROMPT_PATH
@@ -3782,8 +3712,6 @@ def load_config(
     thinking_control = parser["thinking_control"] if parser.has_section("thinking_control") else {}
     tool_loop_guard = parser["tool_loop_guard"] if parser.has_section("tool_loop_guard") else {}
     read_volume_guard = parser["read_volume_guard"] if parser.has_section("read_volume_guard") else {}
-    context_trim = parser["context_trim"] if parser.has_section("context_trim") else {}
-    context_trim_subagent = parser["context_trim.subagent"] if parser.has_section("context_trim.subagent") else {}
     context_compaction = parser["context_compaction"] if parser.has_section("context_compaction") else {}
     context_compaction_subagent = (
         parser["context_compaction.subagent"] if parser.has_section("context_compaction.subagent") else {}
@@ -3791,29 +3719,9 @@ def load_config(
 
     # [xxx.subagent] 側の継承フォールバック（_subagent_override() 参照）に
     # 環境変数オーバーライドを反映させるため、[xxx] 側の実効値を先に計算する。
-    # ここで config.ini の生値（context_trim.get(...) 等）へ直接フォールバック
-    # すると、CONTEXT_TRIM_*/CONTEXT_COMPACTION_* 環境変数がサブエージェント側
+    # ここで config.ini の生値（context_compaction.get(...) 等）へ直接フォールバック
+    # すると、CONTEXT_COMPACTION_* 環境変数がサブエージェント側
     # にだけ反映されなくなる。
-    _context_trim_enabled = _as_bool(os.getenv("CONTEXT_TRIM_ENABLED", context_trim.get("enabled", True)))
-    _context_trim_keep_recent_tool_iterations = int(
-        os.getenv("CONTEXT_TRIM_KEEP_RECENT_TOOL_ITERATIONS", context_trim.get("keep_recent_tool_iterations", 3))
-    )
-    _context_trim_truncated_max_chars = int(
-        os.getenv("CONTEXT_TRIM_TRUNCATED_MAX_CHARS", context_trim.get("truncated_max_chars", 2000))
-    )
-    _context_trim_duplicate_guard_tool_max_chars = int(
-        os.getenv(
-            "CONTEXT_TRIM_DUPLICATE_GUARD_TOOL_MAX_CHARS",
-            context_trim.get("duplicate_guard_tool_max_chars", 2000),
-        )
-    )
-    _context_trim_ai_messages = _as_bool(os.getenv("CONTEXT_TRIM_AI_MESSAGES", context_trim.get("trim_ai_messages", True)))
-    _context_trim_keep_recent_ai_iterations = int(
-        os.getenv("CONTEXT_TRIM_KEEP_RECENT_AI_ITERATIONS", context_trim.get("keep_recent_ai_iterations", 3))
-    )
-    _context_trim_trigger_total_tokens = int(
-        os.getenv("CONTEXT_TRIM_TRIGGER_TOTAL_TOKENS", context_trim.get("trigger_total_tokens", 100_000))
-    )
     _context_compaction_enabled = _as_bool(
         os.getenv("CONTEXT_COMPACTION_ENABLED", context_compaction.get("enabled", True))
     )
@@ -4804,37 +4712,6 @@ def load_config(
         thinking_control_max_consecutive_reduced=int(
             os.getenv("THINKING_CONTROL_MAX_CONSECUTIVE_REDUCED", thinking_control.get("max_consecutive_reduced", 3))
         ),
-        context_trim_enabled=_context_trim_enabled,
-        context_trim_keep_recent_tool_iterations=_context_trim_keep_recent_tool_iterations,
-        context_trim_truncated_max_chars=_context_trim_truncated_max_chars,
-        context_trim_duplicate_guard_tool_max_chars=_context_trim_duplicate_guard_tool_max_chars,
-        context_trim_ai_messages=_context_trim_ai_messages,
-        context_trim_keep_recent_ai_iterations=_context_trim_keep_recent_ai_iterations,
-        context_trim_trigger_total_tokens=_context_trim_trigger_total_tokens,
-        context_trim_subagent_enabled=_subagent_override(
-            context_trim_subagent, "enabled", _context_trim_enabled, _as_bool
-        ),
-        context_trim_subagent_keep_recent_tool_iterations=_subagent_override(
-            context_trim_subagent, "keep_recent_tool_iterations", _context_trim_keep_recent_tool_iterations, int
-        ),
-        context_trim_subagent_truncated_max_chars=_subagent_override(
-            context_trim_subagent, "truncated_max_chars", _context_trim_truncated_max_chars, int
-        ),
-        context_trim_subagent_duplicate_guard_tool_max_chars=_subagent_override(
-            context_trim_subagent,
-            "duplicate_guard_tool_max_chars",
-            _context_trim_duplicate_guard_tool_max_chars,
-            int,
-        ),
-        context_trim_subagent_ai_messages=_subagent_override(
-            context_trim_subagent, "trim_ai_messages", _context_trim_ai_messages, _as_bool
-        ),
-        context_trim_subagent_keep_recent_ai_iterations=_subagent_override(
-            context_trim_subagent, "keep_recent_ai_iterations", _context_trim_keep_recent_ai_iterations, int
-        ),
-        context_trim_subagent_trigger_total_tokens=_subagent_override(
-            context_trim_subagent, "trigger_total_tokens", _context_trim_trigger_total_tokens, int
-        ),
         context_compaction_enabled=_context_compaction_enabled,
         context_compaction_token_threshold=_context_compaction_token_threshold,
         context_compaction_single_request_token_threshold=_context_compaction_single_request_token_threshold,
@@ -5086,6 +4963,7 @@ def load_config(
             int(os.getenv("CAD_VIEWER_AI_SCREENSHOT_LONG_SIDE_PIXELS", cad_viewer.get("ai_screenshot_long_side_pixels", 768))),
         ),
         cad_viewer_ai_write_enabled=_as_bool(os.getenv("CAD_VIEWER_AI_WRITE_ENABLED", cad_viewer.get("ai_write_enabled", True))),
+        cad_viewer_ai_memory_enabled=_as_bool(os.getenv("CAD_VIEWER_AI_MEMORY_ENABLED", cad_viewer.get("ai_memory_enabled", True))),
         cad_viewer_ai_skills_dirs=_as_dir_list_with_placeholders(
             os.getenv("CAD_VIEWER_AI_SKILLS_DIR") or cad_viewer.get("ai_skills_dir", ""),
             common_data_dir,

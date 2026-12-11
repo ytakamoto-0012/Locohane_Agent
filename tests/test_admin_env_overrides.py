@@ -19,9 +19,9 @@ def test_build_mapping_from_real_config_py_finds_known_keys():
 
 
 def test_build_mapping_excludes_subagent_inherited_keys():
-    """[context_trim.subagent]配下は専用の環境変数を持たないため対応表に出ない。"""
+    """[context_compaction.subagent]配下は専用の環境変数を持たないため対応表に出ない。"""
     mapping = env_overrides.build_mapping_from_file(CONFIG_PY_PATH)
-    assert ("context_trim.subagent", "keep_recent_tool_iterations") not in mapping
+    assert ("context_compaction.subagent", "keep_recent_iterations") not in mapping
 
 
 def test_build_mapping_from_synthetic_source():
@@ -35,15 +35,15 @@ value = int(os.getenv("LLM_MAX_TOKENS", llm.get("max_tokens", 4096)))
 
 def test_build_mapping_handles_multiline_call():
     source = '''
-context_trim = parser["context_trim"] if parser.has_section("context_trim") else {}
+context_compaction = parser["context_compaction"] if parser.has_section("context_compaction") else {}
 value = int(
     os.getenv(
-        "CONTEXT_TRIM_KEEP_RECENT_TOOL_ITERATIONS", context_trim.get("keep_recent_tool_iterations", 3)
+        "CONTEXT_COMPACTION_KEEP_RECENT_ITERATIONS", context_compaction.get("keep_recent_iterations", 3)
     )
 )
 '''
     mapping = env_overrides.build_mapping(source)
-    assert mapping == {("context_trim", "keep_recent_tool_iterations"): "CONTEXT_TRIM_KEEP_RECENT_TOOL_ITERATIONS"}
+    assert mapping == {("context_compaction", "keep_recent_iterations"): "CONTEXT_COMPACTION_KEEP_RECENT_ITERATIONS"}
 
 
 def test_active_overrides_filters_by_actual_env():

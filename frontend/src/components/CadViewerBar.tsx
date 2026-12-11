@@ -74,7 +74,7 @@ import {
   type Vec3
 } from './cad/measure';
 import { CadSidebar } from './cad/CadSidebar';
-import { CadAiPanel, type CadAiBusy } from './cad/CadAiPanel';
+import { CadAiPanel, type CadAiBusy, type CadAiFile } from './cad/CadAiPanel';
 import {
   buildAiContext,
   CLIENT_OPS,
@@ -112,7 +112,7 @@ import {
 import { normalsFromInt16, type PanelCheckKind, type PanelCheckSettings, type PanelPatch } from './cad/panelInspection';
 import { loadViewerMemory, sameKind, saveViewerMemory, shapeSignature, viewerMemoryKey, type ViewerMemory } from './cad/viewerMemory';
 import { PanelComputePool, meshFingerprint, panelResultCache, settingsKey, transformKey, type PanelJobSpec, type PanelModelMesh, type PanelResult } from './cad/panelCompute';
-import { autoRange, clampLineWidth, CURVATURE_KINDS, defaultZebra, defaultZebraLightPlacement, defaultZebraLightSize, curvatureValues, DEFAULT_OUT_OF_RANGE, MAX_DOME_PITCH_DEG, migrateZebra, MIN_DOME_PITCH_DEG, ZEBRA_OVERLAY_KINDS, type CurvatureKind, type SurfaceDisplay, type ZebraOverlay, type ZebraOverlayKind, type ZebraSettings } from './cad/surfaceShading';
+import { autoRange, clampLineWidth, CURVATURE_KINDS, defaultZebra, defaultZebraLightPlacement, defaultZebraLightSize, curvatureValues, DEFAULT_OUT_OF_RANGE, MAX_DOME_PITCH_DEG, migrateZebra, MIN_DOME_PITCH_DEG, normalizeGlossLightDeg, ZEBRA_OVERLAY_KINDS, type CurvatureKind, type SurfaceDisplay, type ZebraOverlay, type ZebraOverlayKind, type ZebraSettings } from './cad/surfaceShading';
 
 const KIND_LABEL: Record<CadKind, MessageKey> = {
   face: 'cad.kind.face',
@@ -2196,12 +2196,16 @@ function CadViewerPanel({
   }, [selection, data]);
   const changeNormals = async (op: 'flip' | 'unify'): Promise<{ ok: boolean; count: number; message?: string }> => {
     if (!saveId || normalsState.kind === 'busy') return { ok: false, count: 0, message: 'busy' };
-    if (op === 'flip' && !selectedNormalFaces.length) return { ok: false, count: 0, message: t('cad.normalsNoFaces') };
+    // そろえるは選択を使わない（閉じた形は外向き・開いた形は面積の多い側。逆なら続けて「反転」する）。
+    // 反転は選んだ面、何も選んでいなければ ① の面すべて。
+    const faces =
+      op === 'unify' ? [] : selectedNormalFaces.length ? selectedNormalFaces : data.faces.flatMap((f, i) => (f ? [i] : []));
+    if (op === 'flip' && !faces.length) return { ok: false, count: 0, message: t('cad.normalsNoFaces') };
     setNormalsState({ kind: 'busy' });
     const action: IAction = {
       id: '',
       name: 'cad_viewer_normals',
-      payload: { save_id: saveId, op, faces: selectedNormalFaces },
+      payload: { save_id: saveId, op, faces },
       label: '',
       tooltip: '',
       forId: '',
@@ -3727,6 +3731,7 @@ function CadViewerPanel({
               viewFixed: typeof a.view_fixed === 'boolean' ? a.view_fixed : undefined,
               showLights: typeof a.show_lights === 'boolean' ? a.show_lights : undefined,
               gloss: typeof a.gloss === 'boolean' ? a.gloss : undefined,
+              glossLightDeg: typeof a.gloss_light_deg === 'number' ? normalizeGlossLightDeg(a.gloss_light_deg) : undefined,
               soft: typeof a.soft === 'boolean' ? a.soft : undefined,
               softness: clamp(a.softness, 0.05, 1),
               frozen: typeof a.frozen === 'boolean' ? a.frozen : undefined,
@@ -4073,17 +4078,53 @@ function CadViewerPanel({
     }
   };
 
+  /** 入力欄に添付したファイルを会話の作業フォルダへ保存させ、AI へ添える本文（保存先と @N）を受け取る。 */
+  const attachAiFiles = async (ids: string[]): Promise<{ ok: true; text: string } | { ok: false; error: string }> => {
+    const action: IAction = {
+      id: '',
+      name: 'cad_viewer_ai_attach',
+      payload: { files: ids },
+      label: '',
+      tooltip: '',
+      forId: '',
+      onClick: () => {}
+    };
+    try {
+      const r = (await client.callAction(action, sessionId))?.response;
+      if (!r?.ok || typeof r.text !== 'string') return { ok: false, error: String(r?.error ?? t('cad.ai.failedUnknown')) };
+      return { ok: true, text: r.text };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  };
+
   /**
    * 指示を受けて、AI が終わるまで（上限の回数まで）「AI に頼む → 操作を当てる」を繰り返す。
    * 戻り値: 'done' = AI が終えた、'failed' = AI を呼べなかった、'stopped' = 停止・会話を消す・確定で止まった、
    * 'max' = 上限の回数に達した、'busy' = 別の指示を実行中・閉じる途中で受け付けなかった。
    * from: 'agent' = メインの AI が show_cad_viewer の viewer_ai_instruction で任せた指示（会話の窓での名前を変える）。
    */
-  const askAi = async (text: string, from?: 'agent'): Promise<'done' | 'failed' | 'stopped' | 'max' | 'busy'> => {
+  const askAi = async (
+    text: string,
+    from?: 'agent',
+    files?: CadAiFile[]
+  ): Promise<'done' | 'failed' | 'stopped' | 'max' | 'busy'> => {
     if (aiBusy || closing) return 'busy';
     const runId = ++aiRun.current;
-    pushAi({ role: 'user', text, ...(from ? { from } : {}) });
     try {
+      // 添付は、メインのチャットと同じく会話の作業フォルダへ保存し、保存先（@N）を指示の後ろに付けて送る（app.py の cad_viewer_ai_attach）。
+      if (files?.length) {
+        setAiBusy({ round: 1, phase: 'thinking' });
+        const res = await attachAiFiles(files.map((f) => f.id));
+        if (aiRun.current !== runId) return 'stopped';
+        pushAi({ role: 'user', text, files: files.map((f) => f.name), ...(res.ok ? { attached: res.text } : {}) });
+        if (!res.ok) {
+          pushAi({ role: 'error', text: t('cad.ai.attachFailed', { error: res.error }) });
+          return 'failed';
+        }
+      } else {
+        pushAi({ role: 'user', text, ...(from ? { from } : {}) });
+      }
       for (let round = 1; round <= aiMaxRounds; round++) {
         setAiBusy({ round, phase: 'thinking' });
         const r = await callAi();
@@ -4357,7 +4398,7 @@ function CadViewerPanel({
                     type="button"
                     className="cad-viewer-chip"
                     title={t('cad.normalsFlipTitle')}
-                    disabled={!selectedNormalFaces.length || normalsState.kind === 'busy' || !!closing}
+                    disabled={normalsState.kind === 'busy' || !!closing}
                     onClick={() => void changeNormals('flip')}
                   >
                     {t('cad.normalsFlip')}
@@ -4754,7 +4795,7 @@ function CadViewerPanel({
                 busy={aiBusy}
                 maxRounds={aiMaxRounds}
                 disabled={!!closing}
-                onSend={(text) => void askAi(text)}
+                onSend={(text, files) => void askAi(text, undefined, files)}
                 onStop={stopAi}
                 onClear={clearAi}
                 onClose={() => {

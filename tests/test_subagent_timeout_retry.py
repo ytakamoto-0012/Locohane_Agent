@@ -29,8 +29,7 @@ from src import subagent
 
 @dataclass
 class _FakeConfig:
-    """run_subagent が実際に参照するのは context_trim_subagent_*/
-    context_compaction_subagent_* 側（[context_trim.subagent]/
+    """run_subagent が実際に参照するのは context_compaction_subagent_* 側（
     [context_compaction.subagent] 導入後の src/subagent.py の実装。config.py
     docstring参照）。run_subagent 内の _subagent_compaction_config が
     dataclasses.replace() を使うため dataclass にする必要があり、かつ
@@ -48,7 +47,6 @@ class _FakeConfig:
     subagent_empty_response_max_retries: int = 0
     subagent_token_guard_enabled: bool = False
     track_token_usage: bool = False
-    context_trim_subagent_enabled: bool = False
     context_compaction_enabled: bool = False
     context_compaction_token_threshold: int = 0
     context_compaction_single_request_token_threshold: int = 0

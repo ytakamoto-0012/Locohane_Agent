@@ -294,6 +294,65 @@ def _clip(text: object) -> tuple[str, bool]:
     return s, False
 
 
+def _time_key(value: object) -> float:
+    """Step の createdAt（末尾 Z）と viewer_ai_log の created_at（+00:00）を同じ物差しで並べる。"""
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def _viewer_ai_steps(rows: list, include_internal: bool) -> list[dict]:
+    """3D ビューアの AI とのやり取り（viewer_ai_log。src/tools/cad_viewer.py の _record_viewer_ai_step）を会話の表示の形にする。
+
+    指示（viewer_user）・終わった手番の返事（viewer_ai）・失敗（viewer_error）は会話として出し、
+    途中の手番（viewer_round）は内部の表示（include_internal）のときだけ出す。
+    """
+    out: list[dict] = []
+    for i, (created_at, data_json) in enumerate(rows):
+        try:
+            data = json.loads(data_json)
+        except ValueError:
+            continue
+        kind = data.get("kind")
+        inp = ""
+        if kind == "user":
+            step_type, output = "viewer_user", str(data.get("text") or "")
+        elif kind == "error":
+            step_type, output = "viewer_error", str(data.get("text") or "")
+        elif kind == "round":
+            ops = ", ".join(str(o) for o in data.get("ops") or [])
+            tools = str(data.get("tools") or "")
+            inp = "\n".join(x for x in (str(data.get("actions") or ""), tools) if x and x != "[]")
+            if data.get("done"):
+                step_type = "viewer_ai"
+                output = str(data.get("reply") or "")
+            elif include_internal:
+                step_type = "viewer_round"
+                output = "\n".join(x for x in (ops and _t("操作: {0}", ops), str(data.get("reply") or "")) if x) or _t("（ツールの呼び出しのみ）")
+            else:
+                continue
+            if step_type == "viewer_ai" and include_internal and ops:
+                output = f"{output}\n\n" + _t("操作: {0}", ops)
+        else:
+            continue
+        out_text, out_trunc = _clip(output)
+        inp_text, inp_trunc = _clip(inp if include_internal else "")
+        out.append(
+            {
+                "id": f"viewer-ai-{i}",
+                "type": step_type,
+                "name": None,
+                "created_at": created_at,
+                "input": inp_text,
+                "output": out_text,
+                "truncated": out_trunc or inp_trunc,
+                "is_control": False,
+            }
+        )
+    return out
+
+
 def thread_detail(db_path: Path, thread_id: str, *, include_internal: bool = False) -> dict | None:
     """スレッドの会話内容。include_internal=False ならユーザー発言とAIの応答のみ。"""
     with closing(_connect(db_path)) as conn:
@@ -305,6 +364,12 @@ def thread_detail(db_path: Path, thread_id: str, *, include_internal: bool = Fal
         step_rows = conn.execute(
             "SELECT data_json FROM steps WHERE thread_id = ? ORDER BY created_at", (thread_id,)
         ).fetchall()
+        try:
+            viewer_rows = conn.execute(
+                "SELECT created_at, data_json FROM viewer_ai_log WHERE thread_id = ? ORDER BY created_at, id", (thread_id,)
+            ).fetchall()
+        except sqlite3.OperationalError:
+            viewer_rows = []  # 表を足す前の版の会話の保存先
     steps = []
     for (data_json,) in step_rows:
         try:
@@ -334,6 +399,9 @@ def thread_detail(db_path: Path, thread_id: str, *, include_internal: bool = Fal
                 "is_control": is_control,
             }
         )
+    viewer_steps = _viewer_ai_steps(viewer_rows, include_internal)
+    if viewer_steps:
+        steps = sorted([*steps, *viewer_steps], key=lambda s: _time_key(s.get("created_at")))
     try:
         metadata = json.loads(row["metadata_json"] or "{}")
     except ValueError:

@@ -475,3 +475,42 @@ def test_mcp_summary_hidden_when_unused():
     assert monitor.mcp_summary({"enabled": False, "servers": [{"name": "a", "state": "connected"}]}) is None
     assert monitor.mcp_summary({"enabled": True, "servers": []}) is None
     assert monitor.mcp_summary({"enabled": True, "servers": [], "settings_error": "x"})["settings_error"] == "x"
+
+
+def test_thread_detail_merges_viewer_ai_log_in_time_order(tmp_path: Path):
+    """3D ビューアの AI とのやり取り（src/thread_store.py の viewer_ai_log）を会話の時刻順に混ぜて出す。"""
+    from src import thread_store
+
+    db = tmp_path / "threads.sqlite"
+
+    async def build() -> None:
+        conn = await thread_store.init_db(db)
+        try:
+            await thread_store.upsert_thread_stub(conn, "t1", "alice")
+            await thread_store.upsert_step_row(
+                conn, {"id": "s1", "threadId": "t1", "type": "user_message", "output": "見せて", "createdAt": "2026-10-01T00:00:00Z"}
+            )
+            await thread_store.upsert_step_row(
+                conn, {"id": "s2", "threadId": "t1", "type": "assistant_message", "output": "どうぞ", "createdAt": "2026-10-01T00:00:01Z"}
+            )
+            await thread_store.add_viewer_ai_log(conn, "t1", {"kind": "user", "text": "穴を選んで"})
+            await thread_store.add_viewer_ai_log(conn, "t1", {"kind": "round", "reply": "", "done": False, "ops": ["query"], "actions": "[]"})
+            await thread_store.add_viewer_ai_log(conn, "t1", {"kind": "round", "reply": "3 個選びました", "done": True, "ops": ["select"], "actions": "[{\"op\": \"select\"}]"})
+            # スレッドが無い会話には残さない（外部キーで失敗させない）
+            await thread_store.add_viewer_ai_log(conn, "missing", {"kind": "user", "text": "x"})
+        finally:
+            await conn.close()
+
+    asyncio.run(build())
+    detail = monitor.thread_detail(db, "t1")
+    assert [(s["type"], s["output"]) for s in detail["steps"]] == [
+        ("user_message", "見せて"),
+        ("assistant_message", "どうぞ"),
+        ("viewer_user", "穴を選んで"),
+        ("viewer_ai", "3 個選びました"),
+    ]
+    full = monitor.thread_detail(db, "t1", include_internal=True)
+    assert [s["type"] for s in full["steps"]][2:] == ["viewer_user", "viewer_round", "viewer_ai"]
+    assert "select" in full["steps"][-1]["input"]
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM viewer_ai_log WHERE thread_id = 'missing'").fetchone()[0] == 0

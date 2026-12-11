@@ -1186,8 +1186,6 @@ const CONFIG_PRESETS = [
       "graph.token_guard_soft_threshold",
       "subagent.token_guard_soft_threshold",
       "subagent.token_guard_hard_threshold",
-      "context_trim.enabled",
-      "context_trim.trigger_total_tokens",
       "context_compaction.enabled",
       "context_compaction.token_threshold",
       "context_compaction.single_request_token_threshold",
@@ -1195,10 +1193,15 @@ const CONFIG_PRESETS = [
       "token_ratio.enabled",
       "token_ratio.subagent.token_guard_soft_threshold",
       "token_ratio.subagent.token_guard_hard_threshold",
-      "token_ratio.context_trim.trigger_total_tokens",
       "token_ratio.context_compaction.single_request_token_threshold",
       "token_ratio.context_compaction.pre_note_threshold",
     ],
+  },
+  {
+    // チャット開始時の定型文ボタン。日本語・英語の対応表と AI 翻訳（buildStarterPairPanel）を上に出す。
+    name: _t("チャットスターター"),
+    starterPair: true,
+    keys: ["chat_starters.prompts", "chat_starters.prompts_en", "chat_starters.max_buttons"],
   },
   {
     name: _t("スキル関係"),
@@ -1375,6 +1378,9 @@ function renderKeyList() {
   if (activePreset && activePreset.tokenRatio && tokenRatioPairs().length > 0) {
     listEl.appendChild(buildTokenRatioBanner());
   }
+  if (activePreset && activePreset.starterPair && findConfigKey(STARTER_JA_ID) && findConfigKey(STARTER_EN_ID)) {
+    listEl.appendChild(buildStarterPairPanel());
+  }
   const keys = activePreset
     ? activePreset.keys.map((id) => configKeys.find((k) => keyId(k) === id)).filter(Boolean)
     : configKeys;
@@ -1388,6 +1394,115 @@ function renderKeyList() {
   if (shown === 0) {
     listEl.innerHTML = _t('<p class="hint">該当するキーがありません。</p>');
   }
+}
+
+/* --- チャットスターター（[chat_starters] prompts / prompts_en）の日英の対応表 ---
+ * prompts（日本語）と prompts_en（英語）は別々のリストなので、同じ位置どうしを 1 行に並べて見せ、片方にしか無い
+ * 定型文を AI でもう片方の言語へ訳して足せるようにする（admin/memories.py の translate-starters。保存はしない）。 */
+
+const STARTER_JA_ID = "chat_starters.prompts";
+const STARTER_EN_ID = "chat_starters.prompts_en";
+
+function starterLists() {
+  const read = (id) => {
+    try {
+      return parsePyList(effectiveValue(findConfigKey(id))).map((x) => String(x ?? ""));
+    } catch (e) {
+      return null; // リストとして読めない（手で書いた値の誤り）
+    }
+  };
+  return { ja: read(STARTER_JA_ID), en: read(STARTER_EN_ID) };
+}
+
+// 片方だけにある行（index）を、無い側の言語へ訳して足す。rows を省くと足りない行をすべて訳す。
+async function translateStarters(rows, status, buttons) {
+  const { ja, en } = starterLists();
+  if (!ja || !en) return;
+  const n = Math.max(ja.length, en.length);
+  const todo = (rows || [...Array(n).keys()]).filter((i) => !(ja[i] || "").trim() !== !(en[i] || "").trim());
+  if (!todo.length) {
+    status.textContent = _t("日本語と英語の定型文はそろっています。");
+    return;
+  }
+  buttons.forEach((b) => beginButtonBusy(b));
+  status.textContent = _t("翻訳しています…");
+  try {
+    for (const target of ["ja", "en"]) {
+      const idx = todo.filter((i) => !((target === "ja" ? ja : en)[i] || "").trim());
+      if (!idx.length) continue;
+      const source = target === "ja" ? en : ja;
+      const result = await api(`/api/instances/${encodeURIComponent(currentInstanceName)}/config/translate-starters`, {
+        method: "POST",
+        body: { texts: idx.map((i) => source[i]), target },
+      });
+      const dest = target === "ja" ? ja : en;
+      idx.forEach((i, j) => {
+        while (dest.length <= i) dest.push("");
+        dest[i] = result.texts[j];
+      });
+    }
+    // 途中の空き（もう片方が長かった分）は訳で埋まっているので、末尾の空きだけ落とす。
+    const trim = (arr) => {
+      while (arr.length && !arr[arr.length - 1].trim()) arr.pop();
+      return arr;
+    };
+    storeEdit(findConfigKey(STARTER_JA_ID), serializePyList(trim(ja)));
+    storeEdit(findConfigKey(STARTER_EN_ID), serializePyList(trim(en)));
+    renderKeyList();
+    updateFooter();
+    const fresh = $("#config-keys .starter-pair-panel .hint.status");
+    if (fresh) fresh.textContent = _t("{0} 件を翻訳して足しました（まだ保存していません。内容を確かめてから「保存」を押してください）。", todo.length);
+  } catch (e) {
+    status.textContent = e.message;
+  } finally {
+    buttons.forEach((b) => endButtonBusy(b, false));
+  }
+}
+
+function buildStarterPairPanel() {
+  const box = el("div", { class: "starter-pair-panel" });
+  const status = el("span", { class: "hint status" });
+  const { ja, en } = starterLists();
+  box.append(
+    el("p", {
+      class: "hint",
+      text: _t("日本語（prompts）と英語（prompts_en）の定型文を同じ位置どうしで並べています。片方にしか無い行は「AI翻訳」でもう片方の言語へ訳して足せます（英語が空なら、英語表示でも日本語の定型文が出ます）。"),
+    })
+  );
+  if (!ja || !en) {
+    box.append(el("p", { class: "error-text", text: _t("定型文のリストを読み取れません。下の欄の書式を直してください。") }));
+    return box;
+  }
+  const buttons = [];
+  const n = Math.max(ja.length, en.length);
+  const table = el("table", { class: "data-table starter-pair-table" }, [
+    el("thead", {}, [el("tr", {}, [el("th", { text: "#" }), el("th", { text: _t("日本語") }), el("th", { text: "English" }), el("th", { text: "" })])]),
+  ]);
+  const tbody = el("tbody");
+  let missing = 0;
+  for (let i = 0; i < n; i++) {
+    const a = (ja[i] || "").trim();
+    const b = (en[i] || "").trim();
+    const lonely = !a !== !b;
+    if (lonely) missing++;
+    const cell = (text) => (text ? el("td", { text }) : el("td", { class: "hint", text: _t("（なし）") }));
+    let action = el("td");
+    if (lonely) {
+      const btn = el("button", { type: "button", text: _t("AI翻訳"), title: a ? _t("英語へ訳して足します") : _t("日本語へ訳して足します") });
+      btn.addEventListener("click", () => translateStarters([i], status, buttons));
+      buttons.push(btn);
+      action = el("td", {}, [btn]);
+    }
+    tbody.append(el("tr", { class: lonely ? "starter-pair-missing" : "" }, [el("td", { text: String(i + 1) }), cell(a), cell(b), action]));
+  }
+  table.append(tbody);
+  if (n) box.append(table);
+  else box.append(el("p", { class: "hint", text: _t("定型文がありません。") }));
+  const all = el("button", { type: "button", text: _t("足りない側をすべてAI翻訳"), disabled: missing === 0 ? "" : null });
+  all.addEventListener("click", () => translateStarters(null, status, buttons));
+  buttons.push(all);
+  box.append(el("div", { class: "polish-row" }, [all, status]));
+  return box;
 }
 
 /* --- トークン制御の相対比連動（config.ini の [token_ratio] 参照） --- */
@@ -2542,6 +2657,11 @@ function buildScalarEditor(value, set) {
 function setEdit(k, newValue) {
   storeEdit(k, newValue);
   refreshKeyRows(applyLinkedEdits(k));
+  if (keyId(k) === STARTER_JA_ID || keyId(k) === STARTER_EN_ID) {
+    // 定型文を手で直したら、日英の対応表も今の値で作り直す（入力中の欄は対応表の外なので壊れない）。
+    const panel = $("#config-keys .starter-pair-panel");
+    if (panel) panel.replaceWith(buildStarterPairPanel());
+  }
   if (keyId(k) === `${TOKEN_RATIO_SECTION}.enabled`) {
     const banner = $("#config-keys .token-ratio-banner");
     if (banner) banner.replaceWith(buildTokenRatioBanner());
@@ -2580,7 +2700,7 @@ function buildUpdatePayload() {
 }
 
 function splitKeyId(id, keys) {
-  // セクション名自体にドットを含む場合(例: context_trim.subagent)があるため、
+  // セクション名自体にドットを含む場合(例: context_compaction.subagent)があるため、
   // 先頭一致でキー一覧と突き合わせて正しく分割する。
   for (const k of keys) {
     if (keyId(k) === id) return [k.section, k.key];
@@ -3615,6 +3735,7 @@ async function renderSettingsPanel(container, target) {
   });
   $(".save-persona-btn").addEventListener("click", savePersona);
   $(".reset-persona-btn").addEventListener("click", resetPersona);
+  $(".draft-personality-btn").addEventListener("click", draftPersonality);
   await Promise.all([loadSettings(), loadPersona()]);
 }
 
@@ -3630,6 +3751,8 @@ function personaInput(key) {
 async function loadPersona() {
   const fields = $(".persona-fields");
   // 共通の表示設定（public/settings/）には置き場が無い（config.ini は管理ツールから書き換えない）ため、案内だけを出す。
+  // AI のアイコン（avatar.*）も人物設定と同じくインスタンスごと（共通の表示設定では設定しない）。
+  $(".persona-avatar-section").classList.toggle("hidden", !settingsTarget);
   if (!settingsTarget) {
     fields.classList.add("hidden");
     $("#persona-hint").textContent = _t(
@@ -3691,6 +3814,29 @@ async function savePersona() {
   await putPersona({ updates, resets });
 }
 
+// 名前・性別と性格の欄のメモ（空でもよい）から、AI に性格・話し方の文案を作らせて欄へ入れる（保存はしない。admin/memories.py の draft-personality）。
+async function draftPersonality() {
+  const btn = $(".draft-personality-btn");
+  const status = $("#draft-personality-status");
+  const field = personaInput("personality");
+  if (field.disabled) return;
+  if (field.value.trim() && !confirm(_t("性格・話し方の欄の内容を、AI の下書きで置き換えます（今の内容は下書きの方向づけに使います）。よろしいですか？"))) return;
+  beginButtonBusy(btn);
+  status.textContent = _t("下書きしています…");
+  try {
+    const result = await api(`/api/instances/${encodeURIComponent(settingsTarget)}/persona/draft-personality`, {
+      method: "POST",
+      body: { name: personaInput("name").value, gender: personaInput("gender").value, personality: field.value },
+    });
+    field.value = result.text;
+    status.textContent = _t("下書きしました（まだ保存していません。内容を確かめてから「保存」を押してください）。");
+  } catch (e) {
+    status.textContent = e.message;
+  } finally {
+    endButtonBusy(btn, false);
+  }
+}
+
 function resetPersona() {
   if (!confirm(_t("このインスタンス専用の AI の人物設定を削除し、config.ini の既定値に戻します。よろしいですか？"))) return;
   const resets = PERSONA_KEYS.filter((key) => {
@@ -3739,7 +3885,8 @@ async function loadSettings() {
   $$(".settings-section[data-image]").forEach((section) => {
     const info = data.images[section.dataset.image];
     section.querySelector(".image-current").textContent = info.filename || _t("（なし）");
-    section.querySelector(".setting-source").textContent = sourceLabel(info.overridden);
+    // AI のアイコンには共通設定が無い（インスタンスごと）ので、「共通設定を使用中」とは出さない。
+    section.querySelector(".setting-source").textContent = section.dataset.image === "avatar" ? "" : sourceLabel(info.overridden);
     section.querySelector(".reset-setting-btn").classList.toggle("hidden", !info.overridden);
   });
 }
@@ -3755,10 +3902,15 @@ async function settingsAction(fn, message) {
 }
 
 function resetSetting(target) {
-  if (!confirm(_t("このインスタンス専用の設定を削除し、共通設定に戻します。よろしいですか？"))) return;
+  // AI のアイコンは共通の設定が無い（インスタンスごと）ので、消すと「AI」の文字に戻る。
+  const avatar = target === "images/avatar";
+  const question = avatar
+    ? _t("AI のアイコンを外し、「AI」の文字の表示に戻します。よろしいですか？")
+    : _t("このインスタンス専用の設定を削除し、共通設定に戻します。よろしいですか？");
+  if (!confirm(question)) return;
   settingsAction(
     () => api(`/api/settings/${target}${settingsQuery()}`, { method: "DELETE" }),
-    _t("共通設定に戻しました（ブラウザの再読み込みで反映されます）。")
+    avatar ? _t("アイコンを外しました（ブラウザの再読み込みで反映されます）。") : _t("共通設定に戻しました（ブラウザの再読み込みで反映されます）。")
   );
 }
 
@@ -4109,9 +4261,10 @@ function renderMcpStatus(box, data) {
   };
   parts.push(
     dataTable(
-      [_t("サーバー"), _t("状態"), _t("ツール数"), _t("接続日時"), _t("呼び出し（失敗）"), _t("最後の呼び出し"), _t("詳細")],
+      [_t("サーバー"), _t("使う AI"), _t("状態"), _t("ツール数"), _t("接続日時"), _t("呼び出し（失敗）"), _t("最後の呼び出し"), _t("詳細")],
       m.servers.map((s) => [
         s.name,
+        s.scope === "cad_viewer" ? _t("3Dビューアの AI") : _t("メインの AI"),
         stateBadge(s),
         s.state === "connected" || s.state === "disconnected" ? el("span", { text: String(s.tools.length), title: s.tools.join("\n") }) : el("span", { class: "hint", text: "-" }),
         s.connected_at ? fmtTime(s.connected_at) : "-",
@@ -4265,7 +4418,20 @@ async function renderThreads(container, opts) {
   if (opts.openThreadId) openThreadViewer(viewer, opts.openThreadId);
 }
 
-const STEP_LABELS = { user_message: _t("ユーザー"), assistant_message: "AI", system_message: _t("システム"), tool: _t("ツール"), llm: _t("思考") };
+const STEP_LABELS = {
+  user_message: _t("ユーザー"),
+  assistant_message: "AI",
+  system_message: _t("システム"),
+  tool: _t("ツール"),
+  llm: _t("思考"),
+  // 3D ビューアの右のパネルの AI とのやり取り（admin/monitor.py の _viewer_ai_steps）
+  viewer_user: _t("3Dビューアへの指示"),
+  viewer_ai: _t("3Dビューアの AI"),
+  viewer_round: _t("3Dビューアの AI（途中の手番）"),
+  viewer_error: _t("3Dビューアの AI（失敗）"),
+};
+const USER_STEP_TYPES = new Set(["user_message", "viewer_user"]);
+const AI_STEP_TYPES = new Set(["assistant_message", "system_message", "viewer_ai", "viewer_error"]);
 
 async function openThreadViewer(viewer, threadId, internal) {
   const seq = nextRequestSeq(viewer);
@@ -4301,7 +4467,7 @@ async function openThreadViewer(viewer, threadId, internal) {
 
   const messages = el("div", { class: "conversation" });
   for (const s of detail.steps) {
-    const role = s.type === "user_message" ? "user" : s.type === "assistant_message" || s.type === "system_message" ? "ai" : "internal";
+    const role = USER_STEP_TYPES.has(s.type) ? "user" : AI_STEP_TYPES.has(s.type) ? "ai" : "internal";
     const head = el("div", { class: "msg-head" }, [
       el("strong", { text: s.type === "tool" ? _t(`ツール: {0}`, s.name || "") : STEP_LABELS[s.type] || s.type }),
       el("span", { class: "hint", text: fmtTime(s.created_at) }),
@@ -4316,6 +4482,12 @@ async function openThreadViewer(viewer, threadId, internal) {
       ]);
     } else {
       bodyNode = el("pre", { class: "msg-body", text: s.output });
+      if (s.input) {
+        bodyNode = el("div", {}, [
+          bodyNode,
+          el("details", {}, [el("summary", { text: _t("入力:\n").trim() }), el("pre", { class: "msg-pre", text: s.input })]),
+        ]);
+      }
     }
     messages.append(el("div", { class: `msg msg-${role}` }, [head, bodyNode]));
   }

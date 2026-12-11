@@ -227,7 +227,7 @@ function setupGuideInstanceListSteps(name, label) {
   return [
     {
       title: _t("はじめてのチュートリアル"),
-      body: _t("インスタンス「{0}」を使い始めるまでを、画面を順に開きながら案内します。光っている所を見ながら「次へ」で進めてください。\nまず、いま開いている「インスタンス」の画面の見方を説明し、そのあと設定画面で、使い始めるのに要る設定を1つずつ確かめます。\n「スキップする」でいつでも終えられます。あとから、インスタンスの一覧の「はじめてのチュートリアル」でもう一度始められます。", label),
+      body: _t("インスタンス「{0}」を使い始めるまでを、画面を順に開きながら案内します。光っている所を見ながら「次へ」で進めてください。\nまず、いま開いている「インスタンス」の画面の見方を説明し、そのあと設定画面で、使い始めるのに要る設定を1つずつ確かめます。\n「スキップする」で終えられます（操作を待っている手順では、その操作を終えてから）。あとから、インスタンスの一覧の「はじめてのチュートリアル」でもう一度始められます。", label),
       enter: openList,
       target: () => [$('.tab-btn[data-view="instances"]')],
     },
@@ -696,6 +696,11 @@ function setupGuideRenderCard() {
 
   const skipBtn = el("button", { type: "button", class: "link-btn", text: _t("スキップする") });
   if (guide.skipTitle) skipBtn.title = guide.skipTitle;
+  // 「次へ」が押せない（操作を待っている）手順ではスキップもさせない（うっかり終えて、操作の途中のまま迷わないように）。
+  if (step.waitLabel) {
+    skipBtn.disabled = true;
+    skipBtn.title = _t("案内している操作を終えると、次へ進んだりスキップしたりできます");
+  }
   skipBtn.addEventListener("click", () => finishSetupGuide("skipped"));
   const backBtn = el("button", { type: "button", text: _t("戻る") });
   backBtn.disabled = guide.index === 0 || Boolean(step.noBack);

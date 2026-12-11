@@ -38,7 +38,6 @@ from langgraph.prebuilt import create_react_agent
 from . import user_injection
 from .config import Config
 from .context_compaction import maybe_append_precompact_note_nudge
-from .context_trim import is_trigger_reached, trim_old_ai_messages, trim_old_tool_messages
 from .llm import (
     ThinkingLoopDetected,
     ToolCallLoopDetected,
@@ -126,36 +125,12 @@ async def _build_handwritten_graph(config: Config, system_prompt: str, checkpoin
             response は tool_calls を含みうる AIMessage。
         """
         history = state["messages"]
-        if config.context_trim_enabled and is_trigger_reached(
-            history, config.context_trim_trigger_total_tokens
-        ):
-            # 古い ToolMessage（サイズ上限のないツール実行結果）が会話履歴に
-            # 蓄積し続けるとプロンプトプリフィルが極端に遅くなるため、モデル
-            # への入力だけを間引く（state 自体・checkpointer上の永続履歴は
-            # 書き換えない。src/context_trim.py 参照）。トリム自体の発動は
-            # context_trim_trigger_total_tokens（Claude API の context editing
-            # 相当）の閾値到達が条件（is_trigger_reached）。
-            history = trim_old_tool_messages(
-                history,
-                keep_recent_iterations=config.context_trim_keep_recent_tool_iterations,
-                max_chars=config.context_trim_truncated_max_chars,
-                guarded_tool_max_chars=config.context_trim_duplicate_guard_tool_max_chars,
-            )
-            if config.context_trim_ai_messages:
-                # モデル自身が tool_calls の引数へファイル本文を書き写した場合、
-                # ToolMessage 側だけを絞っても入力は膨らみ続けるため AIMessage も
-                # 対象にする（src/context_trim.py 参照）。
-                history = trim_old_ai_messages(
-                    history,
-                    keep_recent_iterations=config.context_trim_keep_recent_ai_iterations,
-                    max_chars=config.context_trim_truncated_max_chars,
-                )
         # 全く同じ応答（ツール呼び出し）を繰り返していれば、LLMを呼ばずに打ち切って
         # 注意メッセージ付きの再試行へ回す（src/tool_loop_guard.py）。下のガード・
         # ナッジが末尾に HumanMessage を足すと連続が途切れたとみなされ、閾値超過中は
         # 検知できなくなるため、それらより前に判定する。
         raise_if_tool_call_loop(history, config)
-        # 切り詰めてもなお1リクエストあたりのトークン量が閾値に達している場合は、
+        # 1リクエストあたりのトークン量が閾値に達している場合は、
         # 引継ぎプロンプトを出させて安全に終えるよう促す（src/main_token_guard.py）。
         before_guard = history
         history = maybe_append_token_guard(history, config)
@@ -251,7 +226,7 @@ async def _build_prebuilt_graph(config: Config, system_prompt: str, checkpointer
 
         create_react_agent 標準のフック。戻り値に "llm_input_messages" を
         含めると、今回のモデル呼び出しの入力だけが差し替わり、state 自体・
-        checkpointer上の永続履歴はそのまま残る（src/context_trim.py 参照）。
+        checkpointer上の永続履歴はそのまま残る。
         生成中に届いたユーザーの追加指示は "messages" で state へ足す
         （フックは agent とは別ノードなので、モデル呼び出しより前に確定する）。
         指示を足した時点で末尾が HumanMessage になるため、ツール呼び出しのループ検知は
@@ -281,33 +256,14 @@ async def _build_prebuilt_graph(config: Config, system_prompt: str, checkpointer
     app_config = config
 
     def _prepare_llm_input(trimmed: list) -> list:
-        """pre_model_hook の本体（入力の切り詰め・ループ検知・ガード・ナッジ）。"""
+        """pre_model_hook の本体（ループ検知・ガード・ナッジ）。"""
         config = app_config
-        should_trim = config.context_trim_enabled and is_trigger_reached(
-            trimmed, config.context_trim_trigger_total_tokens
-        )
-        if should_trim:
-            trimmed = trim_old_tool_messages(
-                trimmed,
-                keep_recent_iterations=config.context_trim_keep_recent_tool_iterations,
-                max_chars=config.context_trim_truncated_max_chars,
-                guarded_tool_max_chars=config.context_trim_duplicate_guard_tool_max_chars,
-            )
-        if should_trim and config.context_trim_ai_messages:
-            # モデル自身が tool_calls の引数へファイル本文を書き写した場合、
-            # ToolMessage 側だけを絞っても入力は膨らみ続けるため AIMessage も
-            # 対象にする（src/context_trim.py 参照）。
-            trimmed = trim_old_ai_messages(
-                trimmed,
-                keep_recent_iterations=config.context_trim_keep_recent_ai_iterations,
-                max_chars=config.context_trim_truncated_max_chars,
-            )
         # 全く同じ応答（ツール呼び出し）を繰り返していれば、LLMを呼ばずに打ち切って
         # 注意メッセージ付きの再試行へ回す（src/tool_loop_guard.py）。下のガード・
         # ナッジが末尾に HumanMessage を足すと連続が途切れたとみなされ、閾値超過中は
         # 検知できなくなるため、それらより前に判定する。
         raise_if_tool_call_loop(trimmed, config)
-        # 切り詰めてもなお1リクエストあたりのトークン量が閾値に達している場合は、
+        # 1リクエストあたりのトークン量が閾値に達している場合は、
         # 引継ぎプロンプトを出させて安全に終えるよう促す（src/main_token_guard.py）。
         before_guard = trimmed
         trimmed = maybe_append_token_guard(trimmed, config)

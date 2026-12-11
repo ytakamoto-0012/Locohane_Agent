@@ -1306,8 +1306,10 @@ def _datum_rows(
     floor: float,
     part: str = "all",
     loops: HoleLoopSet | None = None,
+    lock: bool = False,
 ) -> tuple[np.ndarray, np.ndarray] | None:
     """データム 1 つの、今の変換 T での (ヤコビアン (n,6), 残差 (n,))。拘束しない（穴がピンとの隙間の中）なら None。
+    lock は丸ピンが縁に当たっている間、縁に沿う向きにも動かさないか（_pin_lock_rows。優先のときの穴だけの段）。
 
     比較モデルに対応する穴が見つからなければ _HoleMissing を投げる。part は当て面の行の種類（PAD_PARTS）。
     loops（比較モデルの穴の一覧）があれば、基準穴はその中から対応穴を選び、穴の縁の線で測る（_loop_rows）。一覧に対応する
@@ -1319,8 +1321,8 @@ def _datum_rows(
     if got is not None:
         loop, fitted = got
         if fitted is not None:
-            return _fitted_rows(datum, fitted, T, center, scale, index)
-        return _loop_rows(datum, loop, T, center, scale, index)
+            return _fitted_rows(datum, fitted, T, center, scale, index, lock)
+        return _loop_rows(datum, loop, T, center, scale, index, lock and datum.profile is None)
     if datum.profile is not None:
         return _profile_rows(datum, T, center, scale, index)
     q = apply(T, datum.center[None])[0]
@@ -1340,8 +1342,7 @@ def _datum_rows(
         res = dirs @ e
     elif dist > clear - band:
         # 穴の縁がピンに当たる（はみ出す）分だけ押し戻す。縁の近くでは、それ以上外へ出ないよう今の位置で止める。
-        dirs = (e / dist)[None]
-        res = np.array([max(dist - clear, 0.0)])
+        dirs, res = _pin_lock_rows(a, e / dist, max(dist - clear, 0.0), lock)
     else:
         return None
     J = np.hstack([np.cross(np.repeat((q - center)[None], len(dirs), axis=0), dirs) / scale, dirs])
@@ -1639,12 +1640,13 @@ class HoleLoopSet:
 
 
 def _loop_rows(
-    datum: HoleDatum, loop: HoleLoop, T: np.ndarray, center: np.ndarray, scale: float, index: SurfaceIndex
+    datum: HoleDatum, loop: HoleLoop, T: np.ndarray, center: np.ndarray, scale: float, index: SurfaceIndex, lock: bool = False
 ) -> tuple[np.ndarray, np.ndarray] | None:
     """穴の縁で測る基準穴の行: ピン（半径 pin/2）の軸から縁の線までの距離が半径より小さい（縁がピンに食い込む）分を、
     当たっている縁の点ごとにその点から軸への向きへ押し戻す。縁の近く（半径 + 帯）の点は、それ以上食い込まないよう今の位置で止める。
 
     ピンの軸が穴の外にあるときは、穴の中心へ寄せる。丸以外の穴・変形した穴も、実際に縁の当たるところで止まる。
+    lock なら、縁に当たっている間は縁に沿う向きにも動かさない（_pin_lock_rows）。
     """
     q, a, _x, _y = datum.frame(T)
     rp = datum.pin / 2
@@ -1673,6 +1675,11 @@ def _loop_rows(
         # 縁の点から軸への向き（q を動かすとその点からの距離が増える向き）。
         dirs = -(c[ids, 0:1] * u + c[ids, 1:2] * v) / dist[ids, None]
         res = np.minimum(dist[ids] - rp, 0.0)
+        if lock:
+            mean = dirs.sum(axis=0)
+            if float(np.linalg.norm(mean)) > 1e-9:
+                t = np.cross(a, mean / np.linalg.norm(mean))
+                dirs, res = np.vstack([dirs, t[None]]), np.append(res, 0.0)
     J = np.hstack([np.cross(np.repeat((q - center)[None], len(dirs), axis=0), dirs) / scale, dirs])
     return J, -res
 
@@ -1702,11 +1709,12 @@ def _loop_report(datum: HoleDatum, loop: HoleLoop, T: np.ndarray) -> dict[str, A
 
 
 def _fitted_rows(
-    datum: HoleDatum, hole: FittedHole, T: np.ndarray, center: np.ndarray, scale: float, index: SurfaceIndex
+    datum: HoleDatum, hole: FittedHole, T: np.ndarray, center: np.ndarray, scale: float, index: SurfaceIndex, lock: bool = False
 ) -> tuple[np.ndarray, np.ndarray] | None:
     """縁に当てはめた形で測る基準穴の行: ピン（半径 pin/2）の軸が、形の輪郭をピンの半径だけ内側へ縮めた範囲から出る分を押し戻す
     （残差は max(符号付き距離 + 半径, 0)）。縁の近く（帯の中）では、それ以上出ないよう今の位置で止める。丸穴で隙間が無い（ピンが
-    穴と同じか太い）ときは、穴の中心をピンの軸に合わせる（軸に直交する 2 つの向き）。"""
+    穴と同じか太い）ときは、穴の中心をピンの軸に合わせる（軸に直交する 2 つの向き）。lock なら、丸穴の縁に当たっている間は
+    縁に沿う向きにも動かさない（_pin_lock_rows）。"""
     q, a, _x, _y = datum.frame(T)
     rp = datum.pin / 2
     clear = hole.inradius - rp
@@ -1725,10 +1733,24 @@ def _fitted_rows(
         norm = float(np.linalg.norm(g))
         if norm < 1e-12:
             return None
-        dirs = (g / norm)[None]
-        res = np.array([max(val, 0.0)])
+        dirs, res = _pin_lock_rows(a, g / norm, max(val, 0.0), lock and hole.profile["shape"] == "circle")
     J = np.hstack([np.cross(np.repeat((q - center)[None], len(dirs), axis=0), dirs) / scale, dirs])
     return J, -res
+
+
+def _pin_lock_rows(a: np.ndarray, push: np.ndarray, amount: float, lock: bool) -> tuple[np.ndarray, np.ndarray]:
+    """丸ピンが穴の縁に当たっているときの向きと残差。push（押し戻す向き）へ amount だけ戻す。
+
+    lock なら、縁に沿う向き（push と軸 a に直交）にも今の位置で止める行を足す。優先のときの穴だけの段（穴 1・穴 2）で使う:
+    押し戻す向きだけを決めると、縁に沿う向きは後の段（穴 2・当て面）が自由に使えるが、丸穴の縁は曲がっているので、縁に沿って動かすと
+    ピンは隙間の小ささに応じて大きく食い込む（隙間 0.03 で 0.4 動くと 0.4 近く食い込む）。次の繰り返しで押し戻しても、また後の段が
+    ずらすのを繰り返して収まらず、当て面 A・B は合っているのに穴 1 が赤になっていた。検査具の丸ピンと同じく、縁に当たったら
+    面内の位置を決める。1 自由度だけを決める穴 2 では、2 行の最小二乗で押し戻す量が回転で動かせる分に収まる（押し戻す向きが
+    回転の向きとほぼ直交する、穴の間の距離が合わないときに、1 行で割り戻して大きく回り過ぎない）。
+    """
+    if not lock:
+        return push[None], np.array([amount])
+    return np.stack([push, np.cross(a, push)]), np.array([amount, 0.0])
 
 
 def _fitted_report(datum: HoleDatum, hole: FittedHole, T: np.ndarray, loops: HoleLoopSet) -> dict[str, Any]:
@@ -1794,9 +1816,11 @@ def datum_icp(
         missing = set()
         for members, cap in stages:
             Js, rs = [], []
+            # 穴だけの段（優先のときの穴 1・穴 2）は、丸ピンが縁に当たったら縁に沿う向きにも止める（_pin_lock_rows）。
+            lock = len(members) == 1 and isinstance(members[0][0], HoleDatum)
             for datum, weight, part in members:
                 try:
-                    got = _datum_rows(datum, T, center, scale, index, floor, part, loops)
+                    got = _datum_rows(datum, T, center, scale, index, floor, part, loops, lock)
                 except _HoleMissing:
                     missing.add(datum.name)
                     continue

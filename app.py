@@ -1075,6 +1075,7 @@ _NON_CHAT_ACTION_NAMES = frozenset(
         "cad_viewer_align_status",
         "cad_viewer_curvature_ref",
         "cad_viewer_ai",
+        "cad_viewer_ai_attach",
     }
 )
 
@@ -1813,7 +1814,26 @@ SETTINGS_DIR = Path(__file__).resolve().parent / "public" / "settings"
 INSTANCE_SETTINGS_DIR = _INSTANCE_DIR / "settings"
 # icon.* / favicon.* は拡張子違いを1組として扱う（フロントエンドは拡張子を順に
 # 試すため、インスタンス側に1つでもあれば共通側の別拡張子を見せてはいけない）。
-_SETTINGS_IMAGE_KINDS = ("icon", "favicon")
+_SETTINGS_IMAGE_KINDS = ("icon", "favicon", "avatar")
+# AI の人物設定のアイコン（avatar.*。設定ダッシュボードの表示設定でインスタンスごとに置く。admin/settings_files.py）。
+_AVATAR_EXTENSIONS = ("png", "svg", "jpg", "jpeg", "webp", "gif")
+
+
+def _assistant_avatar_url() -> str:
+    """チャット画面の AI の回答の横に出すアイコンの URL（無ければ空文字で、従来の「AI」の文字のまま）。
+
+    インスタンス専用の表示設定にだけ置く（共通の表示設定には置き場を作らない）。差し替えたときにブラウザの
+    キャッシュで古い画像が出ないよう、更新日時を ?v= に付ける。
+    """
+    for ext in _AVATAR_EXTENSIONS:
+        path = INSTANCE_SETTINGS_DIR / f"avatar.{ext}"
+        if path.is_file():
+            try:
+                version = int(path.stat().st_mtime)
+            except OSError:
+                version = 0
+            return f"/public/settings/avatar.{ext}?v={version}"
+    return ""
 
 
 def _resolve_settings_file(filename: str) -> Path | None:
@@ -1871,9 +1891,11 @@ def _register_instance_settings_route() -> None:
         # assistant_name: 会話欄で AI の回答の上に出す名前（[persona] name。空なら名前の行を出さず従来の見た目のまま。
         # MessageThread.tsx）。ヘッダー等と同じくログイン前に見えてよい表示用の値。
         # starter_max_buttons: 定型文をボタンで並べる上限（[chat_starters].max_buttons。超えたら一覧から選ぶ。StarterPrompts.tsx）。
+        # assistant_avatar: AI の回答の横の丸アイコンの画像の URL（表示設定の avatar.*。空なら「AI」の文字のまま）。
         return {
             "default_language": _config.ui_default_language,
             "assistant_name": _config.persona_name,
+            "assistant_avatar": _assistant_avatar_url(),
             "starter_max_buttons": _config.chat_starter_max_buttons,
         }
 
@@ -3856,7 +3878,48 @@ async def on_cad_viewer_ai(action: cl.Action) -> dict:
     """
     from src.tools.cad_viewer import viewer_ai_step
 
+    # action_callback は on_message とは別の文脈で動くので、メモリーのツール（[cad_viewer] ai_memory_enabled）が
+    # この会話のメモリー（別のインスタンスを参照しているならスレッドの写し）を使うよう、ここでも決める。
+    _bind_memory_root()
     return await viewer_ai_step(dict(action.payload or {}))
+
+
+@cl.action_callback("cad_viewer_ai_attach")
+async def on_cad_viewer_ai_attach(action: cl.Action) -> dict:
+    """3D ビューアの AI の入力欄に添付したファイル（クリップ・貼り付け・ドロップ）を、指示を送る前に保存する。
+
+    メインのチャットの添付（_save_uploads）と同じく、この会話の作業フォルダの `uploads/<送信日時>/` へコピーし、
+    指示に添える本文（保存先と `@N`。_build_user_llm_text）を返す。ブラウザはそれを指示の後ろに付けて AI へ送る
+    （ビューアの AI は Read・analyze_image でそのパスを開ける）。アップロードしたファイルはこのセッションの
+    ものに限る（session.files にあるもの）。
+
+    Args:
+        action: payload の files にアップロード済みのファイル ID（Chainlit の uploadFile が返したもの）の並び。
+
+    Returns:
+        {"ok": True, "text", "names"} か {"ok": False, "error"}。
+    """
+    payload = dict(action.payload or {})
+    file_ids = list(dict.fromkeys(f for f in payload.get("files") or [] if isinstance(f, str) and f))
+    if not file_ids:
+        return {"ok": False, "error": "No files were attached."}
+    session = cl.context.session
+    sources: list[tuple[str, str | None]] = []
+    for file_id in file_ids:
+        info = (getattr(session, "files", None) or {}).get(file_id)
+        if info is None or not Path(info["path"]).is_file():
+            return {"ok": False, "error": "The attached files are not available. Attach them again."}
+        sources.append((str(info["path"]), info.get("name")))
+    try:
+        saved = await asyncio.to_thread(_copy_uploads, sources, _resolve_exec_workdir())
+    except OSError:
+        logging.getLogger(__name__).warning("Failed to save the attachments for the 3D viewer AI", exc_info=True)
+        return {"ok": False, "error": "Failed to save the attached files."}
+    return {
+        "ok": True,
+        "text": _build_user_llm_text("", saved).strip(),
+        "names": [Path(p).name for p in saved],
+    }
 
 
 @cl.action_callback("work_dir_server_info")

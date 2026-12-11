@@ -25,7 +25,7 @@ from typing import Any
 # セクションヘッダ: "[section]"（前後の空白は許容、行末は改行のみ）。
 _SECTION_RE = re.compile(r"^\[([^\]]+)\]\s*$")
 # キー行: 行頭が空白でなく、識別子っぽい名前 = 値、の形。
-# config.ini のキー名は英数字・アンダースコア・ドットのみ（例: context_trim.subagent
+# config.ini のキー名は英数字・アンダースコア・ドットのみ（例: context_compaction.subagent
 # はセクション名であり、キー名自体にドットを含む例は無いが、将来の拡張に備え許容する）。
 _KEY_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_.]*)\s*=\s*(.*)$")
 # グループ見出しコメント: "# --- 見出しテキスト ---" 形式。

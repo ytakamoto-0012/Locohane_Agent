@@ -1,7 +1,7 @@
 """表示設定（public/settings/ = 共通、instances/<name>/settings/ = インスタンス専用）の読み書き。
 
 header.md / tab_title.md / welcome.md（テキスト、app.py が起動時・チャット
-開始時に読む）と icon.*/favicon.*（画像）を対象とする。各インスタンスは
+開始時に読む）と icon.*/favicon.*/avatar.*（画像）を対象とする。各インスタンスは
 instances/<name>/settings/ にファイルがあればそれを、無ければ public/settings/
 を使う（app.py の _resolve_settings_file 参照）。
 
@@ -22,6 +22,11 @@ TEXT_FILE_NAMES = frozenset({"header.md", "tab_title.md", "welcome.md"})
 ICON_EXTENSIONS = ("png", "svg", "jpg", "jpeg")
 # favicon.png / favicon.svg（public/settings/favicon.png 等）。
 FAVICON_EXTENSIONS = ("png", "svg", "ico")
+# avatar.*: チャット画面の AI の回答の横の丸アイコン（AI の人物設定のアイコン。app.py の _serve_ui_config、
+# frontend/src/components/MessageThread.tsx）。無ければ従来の「AI」の文字のまま。
+AVATAR_EXTENSIONS = ("png", "svg", "jpg", "jpeg", "webp", "gif")
+# 画像の種別 → 許す拡張子（この順で探す）。
+IMAGE_EXTENSIONS = {"icon": ICON_EXTENSIONS, "favicon": FAVICON_EXTENSIONS, "avatar": AVATAR_EXTENSIONS}
 
 _MAX_IMAGE_BYTES = 2 * 1024 * 1024  # 2MB
 
@@ -67,10 +72,10 @@ def write_text_file(settings_dir: Path, name: str, content: str, backup_dir: Pat
 def write_image(
     settings_dir: Path, kind: str, filename: str, content: bytes, backup_dir: Path, backup_keep: int
 ) -> str:
-    """icon または favicon 画像を書き込む。
+    """icon・favicon・avatar の画像を書き込む。
 
     Args:
-        kind: "icon" または "favicon"。
+        kind: "icon"・"favicon"・"avatar"（IMAGE_EXTENSIONS）。
         filename: アップロードされた元のファイル名（拡張子の判定にのみ使う）。
         content: 画像バイナリ。
 
@@ -80,9 +85,9 @@ def write_image(
     Raises:
         SettingsFileError: kind不正・拡張子不許可・サイズ超過。
     """
-    if kind not in ("icon", "favicon"):
+    if kind not in IMAGE_EXTENSIONS:
         raise SettingsFileError(_t("不正な種別です: {0}", kind))
-    allowed = ICON_EXTENSIONS if kind == "icon" else FAVICON_EXTENSIONS
+    allowed = IMAGE_EXTENSIONS[kind]
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
     if ext not in allowed:
         raise SettingsFileError(_t("許可されていない拡張子です（{0} のいずれか）: {1!r}", ', '.join(allowed), ext))
@@ -110,8 +115,8 @@ def has_text_file(settings_dir: Path, name: str) -> bool:
 
 
 def image_file(settings_dir: Path, kind: str) -> str | None:
-    """settings_dir にある kind（icon/favicon）の画像ファイル名。無ければ None。"""
-    allowed = ICON_EXTENSIONS if kind == "icon" else FAVICON_EXTENSIONS
+    """settings_dir にある kind（icon/favicon/avatar）の画像ファイル名。無ければ None。"""
+    allowed = IMAGE_EXTENSIONS.get(kind, ())
     for ext in allowed:
         if (settings_dir / f"{kind}.{ext}").is_file():
             return f"{kind}.{ext}"
@@ -119,15 +124,15 @@ def image_file(settings_dir: Path, kind: str) -> str | None:
 
 
 def delete_file(settings_dir: Path, target: str, backup_dir: Path, backup_keep: int) -> None:
-    """テキストファイル名、または画像の種別（icon/favicon の全拡張子）を削除する。
+    """テキストファイル名、または画像の種別（icon/favicon/avatar の全拡張子）を削除する。
 
     インスタンス専用の表示設定を消して共通設定（public/settings/）へ戻す用途。
     """
     if target in TEXT_FILE_NAMES:
         paths = [settings_dir / target]
         prefix = f"settings_{target}"
-    elif target in ("icon", "favicon"):
-        allowed = ICON_EXTENSIONS if target == "icon" else FAVICON_EXTENSIONS
+    elif target in IMAGE_EXTENSIONS:
+        allowed = IMAGE_EXTENSIONS[target]
         paths = [settings_dir / f"{target}.{ext}" for ext in allowed]
         prefix = f"settings_{target}"
     else:

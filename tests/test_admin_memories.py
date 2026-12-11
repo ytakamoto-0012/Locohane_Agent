@@ -177,6 +177,31 @@ def test_translate_uses_selected_llm_and_does_not_save(env):
     assert empty.status_code == 400
 
 
+def test_draft_personality_uses_name_gender_and_note(env):
+    """人物設定の「AIで下書き」: 名前・性別・メモを LLM へ渡し、表示言語で文案を返す（保存はしない）。"""
+    _FakeModel.calls.clear()
+    res = env["client"].post(
+        "/api/instances/default/persona/draft-personality",
+        json={"name": "こはね", "gender": "女性", "personality": "明るい"},
+    )
+    assert res.status_code == 200
+    assert res.json()["llm_instance"] == "llm-inst" and res.json()["language"] == "ja"
+    system, prompt = _FakeModel.calls[0][1], _FakeModel.calls[0][2]
+    assert "personality and speaking style" in system and "in Japanese" in system
+    assert "Name: こはね" in prompt and "Gender: 女性" in prompt and "明るい" in prompt
+    assert res.json()["text"].startswith("EN:Name: こはね")
+    assert not env["memory_dir"].exists()
+    # 何も書いていなくても作れる（空の項目は (none) として渡す）。英語表示なら英語で書かせる。
+    _FakeModel.calls.clear()
+    res = env["client"].post(
+        "/api/instances/default/persona/draft-personality", json={}, headers={"X-Locohane-Lang": "en"}
+    )
+    assert res.status_code == 200 and "in English" in _FakeModel.calls[0][1]
+    assert "Name: (none)" in _FakeModel.calls[0][2]
+    # 無いインスタンスは 404
+    assert env["client"].post("/api/instances/nope/persona/draft-personality", json={}).status_code == 404
+
+
 def test_polish_criteria_uses_dashboard_language_and_selected_llm(env):
     _FakeModel.calls.clear()
     res = env["client"].post(
@@ -317,3 +342,28 @@ def test_dashboard_records_author_and_updated_by(env):
     assert res.status_code == 200
     m = mem_store.read_memory(env["memory_dir"], "by-admin")
     assert m.updated_by is not None and m.updated_by.endswith("(dashboard)")
+
+
+def test_translate_starters_returns_one_translation_per_prompt(env, monkeypatch):
+    """設定の「チャットスターター」の AI 翻訳: 訳先の言語を指定し、同じ件数の JSON 配列で受け取る（保存はしない）。"""
+    _FakeModel.calls.clear()
+
+    async def answer(self, messages):
+        _FakeModel.calls.append((self.config.name, messages[0].content, messages[1].content))
+        texts = json.loads(messages[1].content)
+        return types.SimpleNamespace(content="Here:\n" + json.dumps([f"EN {t}" for t in texts]))
+
+    monkeypatch.setattr(_FakeModel, "ainvoke", answer)
+    res = env["client"].post("/api/instances/default/config/translate-starters", json={"texts": ["使い方", "PDF は？"], "target": "en"})
+    assert res.status_code == 200
+    assert res.json()["texts"] == ["EN 使い方", "EN PDF は？"]
+    assert "into English" in _FakeModel.calls[0][1]
+    assert env["client"].post("/api/instances/default/config/translate-starters", json={"texts": ["x"], "target": "fr"}).status_code == 400
+    assert env["client"].post("/api/instances/default/config/translate-starters", json={"texts": [" "], "target": "ja"}).status_code == 400
+
+    async def wrong_count(self, messages):
+        return types.SimpleNamespace(content='["only one"]')
+
+    monkeypatch.setattr(_FakeModel, "ainvoke", wrong_count)
+    bad = env["client"].post("/api/instances/default/config/translate-starters", json={"texts": ["a", "b"], "target": "ja"})
+    assert bad.status_code == 502

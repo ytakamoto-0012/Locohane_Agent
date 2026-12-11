@@ -353,7 +353,6 @@ async def test_prebuilt_hook_detects_loop_even_when_token_guard_appends(monkeypa
     from types import SimpleNamespace
 
     cfg = SimpleNamespace(
-        context_trim_enabled=False,
         graph_token_guard_enabled=True,
         context_compaction_enabled=False,
         context_compaction_pre_note_threshold=0,

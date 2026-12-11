@@ -509,9 +509,6 @@ function App() {
           olderStatus={olderStatus}
           onReachTop={currentThreadId && config?.dataPersistence ? loadOlder : undefined}
         />
-        <AskActionBar />
-        <AskFormBar />
-        <AskChoiceFormBar />
         <CadViewerBar />
         <AskTextBar />
         <AskFileDropzone />
@@ -522,6 +519,13 @@ function App() {
             onAttachmentsSent={handleAttachmentsSent}
           />
         )}
+        <div className="composer-dock">
+          {/* AIからの質問（選択肢・フォーム）は入力欄の上に重ねて出し、画面下の余白を使う */}
+          <div className="ask-overlay">
+            <AskActionBar />
+            <AskFormBar />
+            <AskChoiceFormBar />
+          </div>
         <Composer
           plan={plan}
           remoteGenerating={remoteGenerating}
@@ -537,6 +541,7 @@ function App() {
           inputLimits={inputLimits}
           interrupted={interrupted}
         />
+        </div>
       </div>
       <SidePanel
         sideSteps={displaySideSteps}

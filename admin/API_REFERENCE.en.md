@@ -480,6 +480,9 @@ $C -X POST $BASE/api/instances/default/memories/translate -H "$H" -H "$J" -H "X-
 # not saved; the response has text/language/llm_instance)
 $C -X POST $BASE/api/instances/default/memories/polish-criteria -H "$H" -H "$J" -H "X-Locohane-Lang: en" \
   -d '{"kind":"private","text":"(a rough note of what should be private)"}'
+# Translate the starter prompts of the "Chat starters" settings (target is ja / en; returns texts in the same count and order; not saved; the response has texts/llm_instance)
+$C -X POST $BASE/api/instances/default/config/translate-starters -H "$H" -H "$J" \
+  -d '{"texts":["How do I use this?"],"target":"ja"}'
 # Candidate users to create a draft skill for (owners, default (anonymous), draft_dir, other_users_drafts)
 $C $BASE/api/instances/default/memories/draft-skill-owners
 # Create a draft skill from selected memories (the LLM drafts SKILL.md, saved in [skill_creator] draft_dir/<owner>/<skill_name>/;

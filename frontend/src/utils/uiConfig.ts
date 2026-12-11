@@ -6,6 +6,8 @@ export interface UiConfig {
   default_language?: string;
   /** 会話欄で AI の回答の上に出す名前（config.ini [persona] name。未設定なら空で、名前の行を出さない）。 */
   assistant_name?: string;
+  /** AI の回答の横の丸アイコンの画像の URL（設定ダッシュボードの表示設定の avatar.*。未設定なら空で「AI」の文字のまま）。 */
+  assistant_avatar?: string;
   /** 定型文をボタンで並べる上限（config.ini [chat_starters] max_buttons）。超えたら一覧から選ぶ。0 以下なら常にボタン。 */
   starter_max_buttons?: number;
 }
@@ -40,6 +42,24 @@ export function useAssistantName(): string {
     };
   }, []);
   return name;
+}
+
+/** AI のアイコンの画像の URL（取れるまで・取れなければ・未設定なら空文字。空なら「AI」の文字を出す）。 */
+export function useAssistantAvatar(): string {
+  const [url, setUrl] = useState('');
+  useEffect(() => {
+    let alive = true;
+    fetchUiConfig()
+      .then((config) => {
+        const value = typeof config.assistant_avatar === 'string' ? config.assistant_avatar.trim() : '';
+        if (alive && value) setUrl(value.startsWith('/') ? `${BACKEND_URL}${value}` : value);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+  return url;
 }
 
 /** 定型文をボタンで並べる上限（取れるまでは既定の 4。取れなければ既定のまま）。 */

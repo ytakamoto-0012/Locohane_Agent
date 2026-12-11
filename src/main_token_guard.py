@@ -25,7 +25,7 @@ import logging
 from langchain_core.messages import BaseMessage, HumanMessage
 
 from .config import Config
-from .context_trim import last_ai_total_tokens as _last_ai_total_tokens
+from .message_history import last_ai_total_tokens as _last_ai_total_tokens
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +40,7 @@ def maybe_append_token_guard(
 
     Args:
         messages: 今回のモデル呼び出しへ渡す予定のメッセージ列
-            （context_trim 適用後のものを想定）。書き換えない。
+            書き換えない。
         config: graph_token_guard_* / graph_handoff_prompt_path を含むアプリ設定。
 
     Returns:

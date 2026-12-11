@@ -602,7 +602,14 @@ export function ChatTutorial({
               ))}
           </div>
           <div className="chat-tutorial-actions">
-            <button type="button" className="chat-tutorial-skip" title={t('tutorial.skipTitle')} onClick={finish}>
+            {/* 「次へ」が押せない（操作を待っている）ステップではスキップもさせない（うっかり終えて、操作の途中のまま迷わないように）。 */}
+            <button
+              type="button"
+              className="chat-tutorial-skip"
+              disabled={waiting}
+              title={waiting ? t('tutorial.skipWaitingTitle') : t('tutorial.skipTitle')}
+              onClick={finish}
+            >
               {t('tutorial.skip')}
             </button>
             <button type="button" disabled={backDisabled} onClick={() => setIndex(position - 1)}>

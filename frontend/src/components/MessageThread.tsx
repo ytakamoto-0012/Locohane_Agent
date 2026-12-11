@@ -18,7 +18,7 @@ import { useI18n } from '../i18n';
 import { FileLink } from './FileLink';
 import { stepDisplayLabel } from '../utils/stepLabel';
 import { SUBAGENT_MESSAGE_AUTHOR } from '../utils/messageTree';
-import { useAssistantName } from '../utils/uiConfig';
+import { useAssistantAvatar, useAssistantName } from '../utils/uiConfig';
 
 function MessageElements({ messageId }: { messageId: string }) {
   const elements = useRecoilValue(elementState);
@@ -87,7 +87,16 @@ const markdownSanitizeSchema = {
 // step が同じなら描き直さない（memo）。
 // assistantName: メインエージェントの回答の上に出す AI の名前（config.ini [persona] name）。未設定のとき・
 // /locohane/ui-config が取れるまでは空で、名前の行を出さない（従来の見た目のまま）。
-const MessageBubble = memo(function MessageBubble({ step, assistantName }: { step: IStep; assistantName: string }) {
+// assistantAvatar: メインエージェントの回答の横の丸アイコンの画像（表示設定の avatar.*）。空なら「AI」の文字のまま。
+const MessageBubble = memo(function MessageBubble({
+  step,
+  assistantName,
+  assistantAvatar
+}: {
+  step: IStep;
+  assistantName: string;
+  assistantAvatar: string;
+}) {
   const category = messageCategory(step);
   const isUser = category === 'user';
   const author = category === 'assistant' ? assistantName : '';
@@ -100,8 +109,11 @@ const MessageBubble = memo(function MessageBubble({ step, assistantName }: { ste
       data-message-id={step.id}
     >
       {!isUser ? (
-        <div className={`avatar avatar--${category}`} title={author || undefined}>
-          {AVATAR_LABEL[category]}
+        <div
+          className={`avatar avatar--${category}${category === 'assistant' && assistantAvatar ? ' avatar--image' : ''}`}
+          title={author || undefined}
+        >
+          {category === 'assistant' && assistantAvatar ? <img src={assistantAvatar} alt="" /> : AVATAR_LABEL[category]}
         </div>
       ) : null}
       <MessageAuthor name={author}>
@@ -139,7 +151,15 @@ function MessageAuthor({ name, children }: { name: string; children: ReactNode }
 
 /** 応答待ちの「...」。横に今している処理（サイドパネルの実行中Stepと同じ表記）を出す。
  *  サブエージェント実行中は「SUB: explore › ツール: Read」のように外側と一番内側の処理を並べる。 */
-function TypingIndicator({ runningSteps, assistantName }: { runningSteps: IStep[]; assistantName: string }) {
+function TypingIndicator({
+  runningSteps,
+  assistantName,
+  assistantAvatar
+}: {
+  runningSteps: IStep[];
+  assistantName: string;
+  assistantAvatar: string;
+}) {
   const { t } = useI18n();
   const outer = runningSteps[0];
   const inner = runningSteps[runningSteps.length - 1];
@@ -150,8 +170,8 @@ function TypingIndicator({ runningSteps, assistantName }: { runningSteps: IStep[
     : '';
   return (
     <div className="message-row message-row--assistant">
-      <div className="avatar avatar--assistant" title={assistantName || undefined}>
-        AI
+      <div className={`avatar avatar--assistant${assistantAvatar ? ' avatar--image' : ''}`} title={assistantName || undefined}>
+        {assistantAvatar ? <img src={assistantAvatar} alt="" /> : 'AI'}
       </div>
       <MessageAuthor name={assistantName}>
       <div className="message-bubble message-bubble--assistant message-bubble--typing">
@@ -211,6 +231,7 @@ export function MessageThread({
   const { t } = useI18n();
   const resuming = useResumingThread();
   const assistantName = useAssistantName();
+  const assistantAvatar = useAssistantAvatar();
   if (messages.length === 0 && !showTyping) {
     return <div className="message-thread-empty">{t(resuming ? 'messages.resuming' : 'messages.empty')}</div>;
   }
@@ -227,9 +248,9 @@ export function MessageThread({
         </div>
       ) : null}
       {messages.map((step) => (
-        <MessageBubble key={step.id} step={step} assistantName={assistantName} />
+        <MessageBubble key={step.id} step={step} assistantName={assistantName} assistantAvatar={assistantAvatar} />
       ))}
-      {showTyping ? <TypingIndicator runningSteps={runningSteps} assistantName={assistantName} /> : null}
+      {showTyping ? <TypingIndicator runningSteps={runningSteps} assistantName={assistantName} assistantAvatar={assistantAvatar} /> : null}
     </div>
   );
 }

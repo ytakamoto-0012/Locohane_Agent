@@ -1,8 +1,6 @@
-"""src/context_trim.py の find_iteration_cut_index() の回帰テスト。
+"""src/message_history.py の find_iteration_cut_index() の回帰テスト。
 
-context_compaction.py の要約対象切り出しと、context_trim.py の
-trim_old_tool_messages/trim_old_ai_messages（直近何反復分を全文保持
-するか）の両方で共有される境界計算ロジック。
+context_compaction.py の要約対象切り出しで使う境界計算ロジック。
 
 「1反復」は ReActループ1周＝LLM呼び出し1回（AIMessage 1件とそれに対応する
 ToolMessage群）。数える対象を AIMessage にしているのは、過去2つの実装が
@@ -26,7 +24,7 @@ ToolMessage群）。数える対象を AIMessage にしているのは、過去2
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
-from src.context_trim import find_iteration_cut_index
+from src.message_history import find_iteration_cut_index
 
 
 def _tool_call(call_id: str) -> dict:
@@ -128,7 +126,7 @@ def test_keep_recent_iterations_zero_does_not_raise_and_cuts_everything() -> Non
     assert messages[cut_index:] == []
 
 
-def test_injected_human_messages_do_not_shrink_the_trim_range() -> None:
+def test_injected_human_messages_do_not_shrink_the_kept_range() -> None:
     """注入HumanMessage（画像フォローアップ・各種nudge）が何件混ざっても、
     保持範囲は反復数だけで決まること。
 
@@ -178,3 +176,16 @@ def test_larger_keep_never_keeps_less() -> None:
         cut = find_iteration_cut_index(messages, keep_recent_iterations=keep)
         cut_indices.append(len(messages) if cut is None else cut)
     assert cut_indices == sorted(cut_indices, reverse=True)
+
+
+def test_last_ai_total_tokens_returns_most_recent_value() -> None:
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    from src.message_history import last_ai_total_tokens
+
+    def ai(total: int) -> AIMessage:
+        msg = AIMessage(content="ok")
+        msg.usage_metadata = {"input_tokens": total - 10, "output_tokens": 10, "total_tokens": total}
+        return msg
+
+    assert last_ai_total_tokens([ai(100), HumanMessage(content="次"), ai(2000)]) == 2000

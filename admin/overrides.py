@@ -29,6 +29,9 @@ from admin.i18n import t as _t
 # [data_backup] も全インスタンス共通の管理ツールの設定（ダッシュボードの「データバックアップ」画面で編集する。
 # admin/data_backup.py）のため対象外。
 _EXEMPT_SECTIONS = frozenset({"admin", "data_backup"})
+# 廃止した設定。古い config_overrides.json に残っていれば、次に保存するときに取り除く。
+_REMOVED_SECTIONS = frozenset({"context_trim", "context_trim.subagent"})
+_REMOVED_KEYS = frozenset({("token_ratio", "context_trim.trigger_total_tokens")})
 # src/config.py の ADMIN_SETTING_KEYS（取り込みの並列数・「AIに相談」のインスタンス）も全インスタンス共通の
 # 設定のため、インスタンス別には保存させない（「管理者設定」画面で変える。admin/admin_settings.py）。
 
@@ -127,7 +130,11 @@ def _build_new_data(
     Raises:
         ValidationError: 存在しないキーが指定された、または [admin] セクションが指定された。
     """
-    new_data: dict[str, dict[str, str]] = {section: dict(kv) for section, kv in existing.items()}
+    new_data: dict[str, dict[str, str]] = {
+        section: {k: v for k, v in kv.items() if (section, k) not in _REMOVED_KEYS}
+        for section, kv in existing.items()
+        if section not in _REMOVED_SECTIONS
+    }
     key_index = {(info.section, info.key): info for info in ini_catalog.keys}
 
     for (section, key), value in updates.items():

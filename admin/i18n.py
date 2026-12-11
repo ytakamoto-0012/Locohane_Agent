@@ -429,4 +429,9 @@ EN: dict[str, str] = {
     'ドラフトを移せませんでした（ファイルを開いていないか確かめてください）: {0}': 'Could not move the draft (check that none of its files are open): {0}',
     '変更する種類・公開範囲・「システムプロンプトに表示」のどれかを指定してください。': 'Specify the type, the visibility or "Show in the system prompt" to change.',
     '参照元にできません: {0}': 'Cannot use as the source: {0}',
+    '操作: {0}': 'Operations: {0}',
+    '（ツールの呼び出しのみ）': '(tool calls only)',
+    '翻訳先の言語が不正です: {0!r}': 'Invalid target language: {0!r}',
+    '翻訳する定型文がありません。': 'There are no starter prompts to translate.',
+    'LLM の応答を読み取れませんでした。もう一度試してください。': 'Could not read the LLM response. Try again.',
 }

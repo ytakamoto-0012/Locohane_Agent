@@ -6,4 +6,4 @@ viewer with viewer_step. Their results come back to you in the next turn. Search
   ({{workdir}}). The model shown in the viewer: {{model_path}}.
 - analyze_image shows you an image file (a drawing, a photo, a picture in the working directory, ...; any absolute path), so
   you can read it. The image is shown to you once, in the next turn: put what you need from it in your reply.
-{{knowledge}}{{write}}{{skills}}- What you did with these tools is kept as 'tool' lines in the results, so you can use it in later turns without doing it again.
+{{knowledge}}{{write}}{{memory}}{{mcp}}{{skills}}- What you did with these tools is kept as 'tool' lines in the results, so you can use it in later turns without doing it again.

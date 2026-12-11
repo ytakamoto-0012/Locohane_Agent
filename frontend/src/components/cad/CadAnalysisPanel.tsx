@@ -23,7 +23,7 @@ import { fmtNum, fmtScalar } from './measure';
 import { NumberInput } from './NumberInput';
 import { SavedViewsRow, type SavedViewsProps } from './SavedViewsRow';
 import { PANEL_DIRECTIONS, STONING_SIDES, type PanelCheckSettings } from './panelInspection';
-import { CURVATURE_KINDS, MAX_DOME_PITCH_DEG, MAX_LINE_WIDTH, MIN_DOME_PITCH_DEG, MIN_LINE_WIDTH, ZEBRA_OVERLAY_KINDS, clampLineWidth, legendGradient, type ZebraOverlayKind, type CurvatureKind, type OutOfRangeColors, type ScalarScheme, type ZebraLight, type ZebraOrientation, type ZebraPlaneAnchor, type ZebraSettings } from './surfaceShading';
+import { CURVATURE_KINDS, MAX_DOME_PITCH_DEG, MAX_LINE_WIDTH, MIN_DOME_PITCH_DEG, MIN_LINE_WIDTH, ZEBRA_OVERLAY_KINDS, clampLineWidth, legendGradient, normalizeGlossLightDeg, type ZebraOverlayKind, type CurvatureKind, type OutOfRangeColors, type ScalarScheme, type ZebraLight, type ZebraOrientation, type ZebraPlaneAnchor, type ZebraSettings } from './surfaceShading';
 
 export type AnalysisMode = 'normal' | 'zebra' | 'curvature' | 'deviation' | 'gauge' | 'stoning';
 /** 外板の面ひずみの解析（3 点ゲージ・砥石。panelInspection.ts）か。 */
@@ -376,6 +376,17 @@ export function AnalysisSettingsRow(p: SettingsProps) {
         >
           {t('cad.zebra.gloss')}
         </button>
+        {z.gloss && (
+          <NumberField
+            label={t('cad.zebra.glossLight')}
+            title={t('cad.zebra.glossLightTitle')}
+            value={z.glossLightDeg ?? 0}
+            step={5}
+            min={-180}
+            max={180}
+            onChange={(v) => p.onZebra({ ...z, glossLightDeg: normalizeGlossLightDeg(v) })}
+          />
+        )}
         <FreezeButton zebra={z} onZebra={p.onZebra} />
         {p.splitCompare && (
           <>

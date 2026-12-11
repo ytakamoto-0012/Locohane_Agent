@@ -75,6 +75,18 @@ def test_parse_settings_skips_invalid_server_name(tmp_path) -> None:
     assert mcp_client._parse_settings(path) == []
 
 
+def test_parse_settings_reads_scope_and_skips_unknown_scope(tmp_path) -> None:
+    path = tmp_path / "settings.json"
+    path.write_text(
+        json.dumps({"mcpServers": {"cad": {"command": "npx", "scope": "cad_viewer"}, "odd": {"command": "npx", "scope": "other"}}}),
+        encoding="utf-8",
+    )
+
+    specs = mcp_client._parse_settings(path)
+    assert [(s.name, s.scope) for s in specs] == [("cad", "cad_viewer")]
+    assert mcp_client._STATUS["odd"]["skip_reason"] == "invalid"
+
+
 def test_parse_settings_skips_disabled_entry(tmp_path) -> None:
     path = tmp_path / "settings.json"
     path.write_text(

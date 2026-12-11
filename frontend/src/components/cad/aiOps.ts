@@ -42,6 +42,7 @@ export function zebraForAi(z: ZebraSettings): Record<string, unknown> {
     view_fixed: z.viewFixed,
     show_lights: z.showLights,
     gloss: z.gloss,
+    gloss_light_deg: z.glossLightDeg ?? 0,
     soft: z.soft,
     softness: z.softness,
     frozen: z.frozen,
@@ -127,6 +128,10 @@ export interface AiLogEntry {
   actions?: AiAction[];
   /** user: 'agent' = メインの AI が show_cad_viewer の viewer_ai_instruction で任せた指示（会話の窓に「メイン AI」と出す）。 */
   from?: 'agent';
+  /** user: 添付したファイルの名前（会話の窓に出す）。 */
+  files?: string[];
+  /** user: 添付の保存先と @N（app.py の cad_viewer_ai_attach が返した本文）。AI へは指示の後ろに付けて送る。 */
+  attached?: string;
 }
 
 /** AI が返した操作 1 つ（op と引数。backend で形を確かめてある）。 */
@@ -603,6 +608,9 @@ export function logForAi(log: AiLogEntry[]): AiSentEntry[] {
       const acts = e.actions?.length ? `\n[actions] ${JSON.stringify(e.actions)}` : '';
       return [{ role: 'ai', text: `${e.text || '(no reply)'}${acts}` }];
     }
+    if (e.role === 'user' && e.attached) return [{ role: 'user', text: e.text ? `${e.text}
+
+${e.attached}` : e.attached }];
     return [{ role: e.role, text: e.text }];
   });
 }

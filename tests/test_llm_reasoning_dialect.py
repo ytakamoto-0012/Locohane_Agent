@@ -9,7 +9,6 @@ import pytest
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
 
 from src import config as config_module
-from src.context_trim import trim_old_ai_messages
 from src.llm import dialect
 from src.llm.chat_model import ChatLlamaCpp
 
@@ -262,22 +261,6 @@ def test_non_stream_result_reasoning_is_normalized(field_name):
     }
     result = _model()._create_chat_result(response)
     assert result.generations[0].message.additional_kwargs["reasoning_content"] == "think"
-
-
-# --- context_trim ---
-
-
-def test_trim_old_ai_messages_drops_old_reasoning_only():
-    messages = [
-        HumanMessage("q1"),
-        AIMessage("a1", additional_kwargs={"reasoning_content": "old", "other": 1}),
-        HumanMessage("q2"),
-        AIMessage("a2", additional_kwargs={"reasoning_content": "new"}),
-    ]
-    trimmed = trim_old_ai_messages(messages, keep_recent_iterations=1, max_chars=1000)
-    assert trimmed[1].additional_kwargs == {"other": 1}
-    assert trimmed[3].additional_kwargs == {"reasoning_content": "new"}
-    assert messages[1].additional_kwargs["reasoning_content"] == "old"  # 元の履歴は書き換えない
 
 
 # --- config ---

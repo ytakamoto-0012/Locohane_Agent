@@ -17,7 +17,8 @@ X-Locohane-Lang）へ訳させて返すだけで、保存はしない（管理�
 自身）の [llm] 接続先を使う。
 
 設定画面の [memory] shared_criteria / private_criteria の「AIで清書」も同じ LLM で、管理者の下書きを
-ダッシュボードの表示言語の箇条書きへ整えて返すだけ（保存は設定画面の「保存」で行う）。
+ダッシュボードの表示言語の箇条書きへ整えて返すだけ（保存は設定画面の「保存」で行う）。表示設定の「AI の人物設定」の
+「AIで下書き」（性格・話し方の文案。/api/instances/{name}/persona/draft-personality）も同じ LLM・同じ扱い。
 
 一覧で選んだメモリー（複数可）から、同じ LLM にドラフトスキル（SKILL.md）を下書きさせ、指定したユーザーの
 ドラフト置き場 [skill_creator] draft_dir/<ユーザー>/<スキル名>/ へ保存することもできる（既定のユーザーは
@@ -82,6 +83,35 @@ _TRANSLATE_SYSTEM = (
 )
 
 
+class TextsTranslateBody(BaseModel):
+    texts: list[str]
+    target: str
+
+
+# 設定の「チャットスターター」（[chat_starters] prompts / prompts_en）で、片方の言語にしか無い定型文を訳す。
+_STARTERS_SYSTEM = (
+    "You translate chat starter prompts into {language}. Each one is the text of a button that is sent as the user's first "
+    "message to an AI assistant, so keep it short and natural, in the voice of a user asking the assistant. The input is a "
+    "JSON array of strings. Output only a JSON array of strings of the same length, with the translations in the same "
+    "order, and nothing else (no preface, no code fence). Do not translate product names, file extensions, code or "
+    "abbreviations such as VBA, PDF or Excel."
+)
+
+
+def parse_json_string_list(text: str, expected: int) -> list[str] | None:
+    """LLM の答えから文字列の JSON 配列（expected 件）を取り出す。前後の文・コードフェンスは読み飛ばす。取れなければ None。"""
+    start, end = text.find("["), text.rfind("]")
+    if start < 0 or end <= start:
+        return None
+    try:
+        value = json.loads(text[start : end + 1])
+    except ValueError:
+        return None
+    if not isinstance(value, list) or len(value) != expected or not all(isinstance(v, str) for v in value):
+        return None
+    return [" ".join(v.split()) for v in value]
+
+
 class CriteriaPolishBody(BaseModel):
     kind: str
     text: str
@@ -96,6 +126,26 @@ _POLISH_CRITERIA_SYSTEM = (
     "{language} as clear, concise criteria the assistant can apply to a memory's content. Keep every condition and "
     "example in the note and add none of your own. One condition per line, each starting with \"- \"; put examples "
     "in parentheses. Output only the criteria: no heading, no preface, no explanation, no code fence."
+)
+
+
+class PersonaDraftBody(BaseModel):
+    name: str = ""
+    gender: str = ""
+    # 入力欄の今の内容（空でもよい）。あれば、その方向性を活かして書き直させる。
+    personality: str = ""
+
+
+# 表示設定の「AI の人物設定」の「AIで下書き」。結果は [persona] personality としてシステムプロンプトの Persona 節
+# （src/config.py の render_persona_block）にそのまま入る。言語はダッシュボードの表示言語。
+_DRAFT_PERSONALITY_SYSTEM = (
+    "You write the personality and speaking style of an AI assistant character for an in-house chat assistant. "
+    "The administrator gives the character's name and gender (either may be empty) and, optionally, a rough note "
+    "about the personality. Write it in {language}: 3 to 6 short lines, each starting with \"- \", covering the "
+    "attitude toward the user, the tone and typical sentence endings or wording, and one or two distinctive habits. "
+    "If there is a note, keep its direction and every point in it, and make it concrete; if there is none, invent "
+    "a likeable character that fits the name and gender. Describe only how the character talks and behaves, not "
+    "work procedures or abilities. Output only the lines: no heading, no preface, no explanation, no code fence."
 )
 
 
@@ -721,6 +771,70 @@ def build_router(
             raise HTTPException(status_code=502, detail=_t("LLM の応答が空でした。"))
         # 説明は索引に1行で載るため、訳で改行が入っても1行に戻す。
         return {"description": " ".join(description.split()), "content": content, "language": current_lang(), "llm_instance": llm_name}
+
+    @router.post("/api/instances/{name}/config/translate-starters")
+    async def translate_starters(
+        name: str,
+        body: TextsTranslateBody,
+        user: str = Depends(require_login),
+        _csrf: None = Depends(require_csrf),
+    ):
+        """設定の「チャットスターター」の定型文を、日本語（target=ja）か英語（en）へ訳して返す（保存はしない）。
+
+        [chat_starters] prompts（日本語）と prompts_en（英語）の片方にしか無い定型文を、もう片方へ足すのに使う
+        （admin/static/admin.js の buildStarterPairPanel）。
+        """
+        _config(name)
+        if body.target not in TRANSLATE_LANGUAGES:
+            raise HTTPException(status_code=400, detail=_t("翻訳先の言語が不正です: {0!r}", body.target))
+        texts = [t.strip() for t in body.texts]
+        if not texts or not all(texts):
+            raise HTTPException(status_code=400, detail=_t("翻訳する定型文がありません。"))
+        llm_name = llm_instance(name) or name
+        try:
+            system = _STARTERS_SYSTEM.format(language=TRANSLATE_LANGUAGES[body.target])
+            reply = await _complete(config_loader(llm_name), system, json.dumps(texts, ensure_ascii=False))
+        except Exception as exc:  # noqa: BLE001 - 接続失敗等は画面に出す
+            logger.warning("Starter translation failed (llm=%s): %s", llm_name, exc)
+            raise HTTPException(
+                status_code=502,
+                detail=_t("LLM（インスタンス {0!r} の [llm] 接続先）から応答を得られませんでした: {1}", llm_name, exc)
+                + _t("（「管理者設定」の「回答に使う LLM」で、LLM に接続できるインスタンスを選べます）"),
+            ) from exc
+        translated = parse_json_string_list(reply, len(texts))
+        if translated is None or not all(translated):
+            raise HTTPException(status_code=502, detail=_t("LLM の応答を読み取れませんでした。もう一度試してください。"))
+        return {"texts": translated, "llm_instance": llm_name}
+
+    @router.post("/api/instances/{name}/persona/draft-personality")
+    async def draft_personality(
+        name: str,
+        body: PersonaDraftBody,
+        user: str = Depends(require_login),
+        _csrf: None = Depends(require_csrf),
+    ):
+        """[persona] personality（性格・話し方）の文案を、名前・性別・入力中のメモから作って返す（保存はしない）。"""
+        _config(name)
+        llm_name = llm_instance(name) or name
+        prompt = (
+            f"Name: {body.name.strip() or '(none)'}\n"
+            f"Gender: {body.gender.strip() or '(none)'}\n"
+            f"Note about the personality:\n{body.personality.strip() or '(none)'}"
+        )
+        try:
+            system = _DRAFT_PERSONALITY_SYSTEM.format(language=TRANSLATE_LANGUAGES[current_lang()])
+            text = await _complete(config_loader(llm_name), system, prompt)
+        except Exception as exc:  # noqa: BLE001 - 接続失敗等は画面に出す
+            logger.warning("Personality drafting failed (llm=%s): %s", llm_name, exc)
+            raise HTTPException(
+                status_code=502,
+                detail=_t("LLM（インスタンス {0!r} の [llm] 接続先）から応答を得られませんでした: {1}", llm_name, exc)
+                + _t("（「管理者設定」の「回答に使う LLM」で、LLM に接続できるインスタンスを選べます）"),
+            ) from exc
+        drafted = _clean_criteria(text)
+        if not drafted:
+            raise HTTPException(status_code=502, detail=_t("LLM の応答が空でした。"))
+        return {"text": drafted, "language": current_lang(), "llm_instance": llm_name}
 
     @router.post("/api/instances/{name}/memories/polish-criteria")
     async def polish_criteria(

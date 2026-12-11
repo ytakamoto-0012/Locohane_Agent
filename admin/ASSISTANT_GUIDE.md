@@ -44,7 +44,7 @@ language when you answer.
 - **The chat screen does not open / does not start**: the state on the card (stopped, crashed, configuration error) -> "Logs" in the details. A port conflict is reported as an error when creating or starting. "Running externally" means it was started directly with app.bat and cannot be stopped or restarted from the admin tool.
 - **The LLM cannot be reached / no response**: the LLM endpoint reachability in "Monitor" -> `[llm] main_url` and `sub_url` in config.ini. Also check that the inference server (llama.cpp / vLLM) itself is running.
 - **Responses are slow / users wait when using it at the same time**: the "parallelism" preset (`[llm] max_concurrent_requests`, `[graph] max_parallel`, `[subagent] max_parallel`), the number of parallel slots on the inference server, `[llm] main_routing_strategy`.
-- **Long conversations fail / the context overflows**: the "token control" preset (`[context_compaction]`, `[context_trim]`, `token_guard_*`). Decide together with the context length of the inference server.
+- **Long conversations fail / the context overflows**: the "token control" preset (`[context_compaction]`, `token_guard_*`). Decide together with the context length of the inference server.
 - **Timeouts**: `[llm] request_timeout_seconds`, `[user_response_timeouts]`, `[scripts] timeout`, `[llm] stream_chunk_timeout_seconds`.
 - **Skills cannot be used / script runs are refused**: the "skills" preset (`[paths]`, `[main_agent_tool_guard]`, `[plan] plan_approval_exempt_scripts`, `[subagent] agent_type_run_script_allowlist`).
 - **Cannot log in (chat screen)**: "Users" in the details. The `[auth]` settings.

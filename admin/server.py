@@ -1171,7 +1171,7 @@ def get_settings_overview(instance: str | None = None, user: str = Depends(requi
         source_dir = target_dir if overridden else SETTINGS_DIR
         texts[name] = {"content": settings_files.read_text_file(source_dir, name), "overridden": overridden}
     images = {}
-    for kind in ("icon", "favicon"):
+    for kind in settings_files.IMAGE_EXTENSIONS:
         own = settings_files.image_file(target_dir, kind) if instance else None
         images[kind] = {
             "overridden": own is not None,
@@ -1232,7 +1232,7 @@ def delete_setting_image(
 ):
     """インスタンス専用の画像を削除し、共通設定に戻す。"""
     target_dir, backup_dir = _settings_target(instance)
-    if kind not in ("icon", "favicon"):
+    if kind not in settings_files.IMAGE_EXTENSIONS:
         raise HTTPException(status_code=400, detail=_t("不正な種別です: {0}", kind))
     settings_files.delete_file(target_dir, kind, backup_dir, _cfg.admin_backup_keep)
     _audit_settings(request, user, instance, "settings_reset_to_shared", kind)

@@ -1,7 +1,5 @@
 """read_skill 結果（スキル本文）のコンテキスト削減からの保護の回帰テスト。
 
-- context_trim: スキル名ごとの最新の read_skill 結果は切り詰めない
-  （古い再読込分・エラー応答・他ツールは従来どおり切り詰める）。
 - context_compaction: 要約対象に入ったスキル本文は要約させず、要約の後ろへ
   原文のまま再添付する（直近側に同じスキルが残っていれば除く・合計上限を
   超えた古いスキルは名前だけ列挙する）。
@@ -15,7 +13,6 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from src import tools
 from src.context_compaction import _SKILL_REATTACH_SEPARATOR, _render_reattached_skills, maybe_compact
-from src.context_trim import trim_old_tool_messages
 from src.skills import wrap_skill_content
 
 
@@ -28,43 +25,6 @@ def _round_trip(name: str, content: str, call_id: str) -> list:
 
 def _skill(name: str, body_len: int = 500) -> str:
     return wrap_skill_content(name, name[0] * body_len)
-
-
-class TestTrimProtection:
-    def test_latest_skill_content_is_not_truncated(self) -> None:
-        skill = _skill("skill-a")
-        messages = [
-            *_round_trip("read_skill", skill, "c1"),
-            *_round_trip("execute_python_code", "x" * 500, "c2"),
-        ]
-
-        result = trim_old_tool_messages(messages, keep_recent_iterations=0, max_chars=50)
-
-        assert result[1].content == skill
-        assert len(result[3].content) < 500
-
-    def test_older_reread_and_error_are_truncated(self) -> None:
-        old_read = _skill("skill-a")
-        new_read = _skill("skill-a")
-        error = "エラー: " + "e" * 500
-        messages = [
-            *_round_trip("read_skill", old_read, "c1"),
-            *_round_trip("read_skill", error, "c2"),
-            *_round_trip("read_skill", new_read, "c3"),
-        ]
-
-        result = trim_old_tool_messages(messages, keep_recent_iterations=0, max_chars=50)
-
-        assert "[truncated" in result[1].content
-        assert "[truncated" in result[3].content
-        assert result[5].content == new_read
-
-    def test_protection_can_be_disabled(self) -> None:
-        messages = _round_trip("read_skill", _skill("skill-a"), "c1")
-
-        result = trim_old_tool_messages(messages, keep_recent_iterations=0, max_chars=50, protect_skill_content=False)
-
-        assert "[truncated" in result[1].content
 
 
 class TestRenderReattachedSkills:
@@ -132,7 +92,6 @@ class TestRenderReattachedSkills:
 class _FakeConfig:
     context_compaction_keep_recent_iterations: int
     context_compaction_prompt_path: Path
-    context_trim_truncated_max_chars: int
     context_compaction_summary_source_max_chars: int
     context_compaction_skill_reattach_max_chars_per_skill: int
     context_compaction_skill_reattach_total_max_chars: int
@@ -163,7 +122,6 @@ async def test_maybe_compact_reattaches_skill_instead_of_summarizing(monkeypatch
     config = _FakeConfig(
         context_compaction_keep_recent_iterations=1,
         context_compaction_prompt_path=prompt_path,
-        context_trim_truncated_max_chars=2000,
         context_compaction_summary_source_max_chars=100,
         context_compaction_skill_reattach_max_chars_per_skill=12000,
         context_compaction_skill_reattach_total_max_chars=36000,

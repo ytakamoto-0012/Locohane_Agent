@@ -28,8 +28,10 @@ def _make_config(settings_path: Path, connect_timeout: float = 20.0, call_timeou
 @pytest.fixture(autouse=True)
 def _reset_mcp_tools(monkeypatch):
     monkeypatch.setattr(tools.registry, "_MCP_TOOLS", [])
+    monkeypatch.setattr(tools.registry, "_CAD_VIEWER_MCP_TOOLS", [])
     yield
     monkeypatch.setattr(tools.registry, "_MCP_TOOLS", [])
+    monkeypatch.setattr(tools.registry, "_CAD_VIEWER_MCP_TOOLS", [])
 
 
 @pytest.mark.asyncio
@@ -59,6 +61,29 @@ async def test_init_mcp_tools_connects_and_registers_tool(tmp_path) -> None:
 
         result = await wrapped.ainvoke({"text": "hi"})
         assert result == "echo:hi"
+    finally:
+        await mcp_client.shutdown_mcp_tools()
+
+
+@pytest.mark.asyncio
+async def test_cad_viewer_scope_registers_tools_only_for_the_viewer_ai(tmp_path) -> None:
+    # "scope": "cad_viewer" のサーバーのツールは 3D ビューアの AI だけが持ち、メインの AI には見せない。
+    settings_path = tmp_path / "settings.json"
+    settings_path.write_text(
+        json.dumps({"mcpServers": {"cad": {"command": sys.executable, "args": [str(_FIXTURE_SERVER)], "scope": "cad_viewer"}}}),
+        encoding="utf-8",
+    )
+    try:
+        await mcp_client.init_mcp_tools(_make_config(settings_path))
+        assert not any(t.name.startswith("mcp__cad__") for t in tools.get_all_tools())
+        viewer_tools = tools.get_cad_viewer_mcp_tools()
+        wrapped = next(t for t in viewer_tools if t.name == "mcp__cad__echo")
+        assert await wrapped.ainvoke({"text": "hi"}) == "echo:hi"
+        assert mcp_client.get_mcp_status()["servers"][0]["scope"] == "cad_viewer"
+
+        from src.tools import cad_viewer
+
+        assert "mcp__cad__echo" in {t.name for t in cad_viewer._viewer_ai_tools()}
     finally:
         await mcp_client.shutdown_mcp_tools()
 

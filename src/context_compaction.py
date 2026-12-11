@@ -1,9 +1,8 @@
 """会話履歴が長くなった際に、古い部分をLLM自身に要約させて圧縮する。
 
-ClaudeCode の compact 相当。src/context_trim.py が「今回のLLM呼び出しへの
-入力だけを縮める・永続履歴（checkpointer上のメッセージ）は書き換えない」
-方針であるのに対し、こちらは永続履歴自体を書き換える恒久的な圧縮であり、
-会話が長引くほどプリフィル遅延・トークン量の両方に効く。
+ClaudeCode の compact 相当。永続履歴（checkpointer上のメッセージ）自体を
+書き換える恒久的な圧縮であり、会話が長引くほどプリフィル遅延・トークン量の
+両方に効く。
 
 app.py の on_message から、そのターンの astream_events ループが完全に
 終了した後（進行中のグラフ実行と aupdate_state が競合しないタイミング）に
@@ -21,13 +20,12 @@ from typing import Literal
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 
 from .config import Config
-from .context_trim import (
-    COMPACTION_KEPT_KEY,
+from .message_history import (
     find_iteration_cut_index,
     find_last_user_message_cut_index,
     last_ai_total_tokens,
     latest_skill_content_indices,
-    trim_old_tool_messages,
+    truncate_tool_messages,
 )
 from .images import IMAGE_REFS_KEY
 from .skills import skill_content_name
@@ -207,7 +205,7 @@ def maybe_append_precompact_note_nudge(messages: list[BaseMessage], config: Conf
 
     Args:
         messages: 今回のモデル呼び出しへ渡す予定のメッセージ列
-            （context_trim 適用後のものを想定）。書き換えない。
+            書き換えない。
         config: context_compaction_pre_note_* を含むアプリ設定。
 
     Returns:
@@ -370,12 +368,7 @@ async def force_write_thread_note(
     cut_index = find_iteration_cut_index(messages, config.context_compaction_keep_recent_iterations)
     old_messages = messages[:cut_index] if cut_index else messages
     trimmed_old = _without_reattached_skills(
-        trim_old_tool_messages(
-            old_messages,
-            keep_recent_iterations=0,
-            max_chars=config.context_compaction_summary_source_max_chars,
-            protect_skill_content=False,
-        )
+        truncate_tool_messages(old_messages, config.context_compaction_summary_source_max_chars)
     )
     text = _messages_to_text(trimmed_old)
     prompt = (
@@ -456,11 +449,8 @@ def should_compact(
 
     2つの独立した条件のOR判定になっている:
 
-    1. 累積条件: 直近1回のLLM呼び出し分だけで判定すると、context_trim による
-       送信ペイロード削減の影響で閾値未満に収まり続け、圧縮が長期間発火しない
-       まま永続履歴（state["messages"]）だけが肥大化しうる。そのため、会話
-       全体を通じたメインエージェントの累積トークン量（サブエージェント呼び出し
-       分は含まない）でも判定する。
+    1. 累積条件: 会話全体を通じたメインエージェントの累積トークン量
+       （サブエージェント呼び出し分は含まない）で判定する。
     2. 単発条件: 会話全体の累積は低くても、1ターンで巨大なツール結果や
        ファイル内容を一気に積むなどして、単発のリクエストがモデルの
        context window上限に迫るケースがある。これは累積条件では捉えられない
@@ -715,24 +705,15 @@ async def maybe_compact(
         return None
 
     # 要約対象自体が長大だと要約プロンプト自体のプリフィルが遅くなるため、
-    # context_trim と同様の切り詰めを要約対象にも適用してから渡す
-    # （keep_recent_iterations=0: 要約対象内では「直近だから全文保持」は意味を持たない）。
-    # ただし max_chars は [context_trim] のものを流用せず、要約専用の
-    # context_compaction_summary_source_max_chars を使う。要約は永続履歴を
-    # 置き換える恒久的な操作のため、プリフィル短縮目的の[context_trim]と
-    # 同じ小さめの値を使うと、要約対象のツール結果がまとめて情報欠落し、
-    # 要約が内容の薄いものになりうる（例: 大量ファイル処理タスクで
+    # 要約対象の ToolMessage を context_compaction_summary_source_max_chars で
+    # 切り詰めてから渡す。小さすぎる値にすると要約対象のツール結果がまとめて
+    # 情報欠落し、要約が内容の薄いものになりうる（例: 大量ファイル処理タスクで
     # ファイル名の列挙しか残らない）。
     # スキル本文は要約させず（要約LLMに手順を薄められないよう）、下記の
     # _render_reattached_skills で原文のまま要約の後ろへ再添付する。
     # 前回の圧縮で要約メッセージへ再添付したスキル本文も同様に要約させない。
     trimmed_old = _without_reattached_skills(
-        trim_old_tool_messages(
-            old_messages,
-            keep_recent_iterations=0,
-            max_chars=config.context_compaction_summary_source_max_chars,
-            protect_skill_content=False,
-        )
+        truncate_tool_messages(old_messages, config.context_compaction_summary_source_max_chars)
     )
     text = _messages_to_text(trimmed_old)
     if not text.strip():
@@ -828,8 +809,7 @@ async def maybe_compact(
     # 計画・thread noteの存在が反映される保証が無い）。
     # tools.py からの import はモジュール先頭ではなくここで遅延させる: tools.py は
     # 起動時に `from .subagent import run_subagent` を行っており、subagent.py が
-    # このモジュール（context_compaction）を（context_trim と同様の位置づけで）
-    # サブエージェントにも使い回すために import すると、
+    # このモジュール（context_compaction）をサブエージェントにも使い回すために import すると、
     # tools.py → subagent.py → context_compaction.py → tools.py という循環
     # importになり ImportError になる（subagent.py 冒頭のコメント参照）。
     # 実際に呼ばれるのはアプリ起動が完了しモジュール初期化が済んだ後のため、
@@ -854,19 +834,7 @@ async def maybe_compact(
     # kept_messages は同一の aupdate_state 呼び出し内で RemoveMessage と
     # 競合しないよう、新しい id を振った複製にする（add_messages リデューサは
     # 既存stateに無いidのメッセージを渡された順に末尾へ追記する）。
-    # AIMessage の複製には COMPACTION_KEPT_KEY を付け、圧縮前の usage_metadata で
-    # トリムが継続しないようにする（context_trim.is_trigger_reached 参照）。
-    kept_copies = [
-        m.model_copy(
-            update={
-                "id": str(uuid.uuid4()),
-                "response_metadata": {**m.response_metadata, COMPACTION_KEPT_KEY: True},
-            }
-        )
-        if isinstance(m, AIMessage)
-        else m.model_copy(update={"id": str(uuid.uuid4())})
-        for m in kept_messages
-    ]
+    kept_copies = [m.model_copy(update={"id": str(uuid.uuid4())}) for m in kept_messages]
 
     logger.warning(
         "Compacted the conversation history: %d messages -> 1 summary + last %d",

@@ -23,6 +23,12 @@
 - MCPツールの応答はテキストブロックのみ抽出する（image/embedded resource
   は対象外。既存の analyze_image パイプラインとは統合しない）。
 
+使う AI（サーバーごとの "scope"）:
+- 省略または "main" : メインの AI（とサブエージェント）のツールにする（src.tools.register_mcp_tools）。
+- "cad_viewer"      : 3D ビューアの右のパネルの AI だけのツールにする（src.tools.register_cad_viewer_mcp_tools。
+  メインの AI には見せない）。CAD とつなぐ MCP サーバー等、ビューアの操作と一緒に使うもの向け。
+- それ以外の値はそのサーバーを不正としてスキップする。
+
 接続状況の公開:
 - サーバーごとの状態（接続中・接続済み・失敗・スキップ・切断）とツール一覧・
   呼び出し回数・最後の呼び出しを _STATUS に記録し、get_mcp_status() で返す。
@@ -57,6 +63,9 @@ from .tools.tool_node import MCP_TOOL_NAME_PREFIX
 
 logger = logging.getLogger(__name__)
 
+# settings.json の mcpServers の各サーバーの "scope"（ツールを持たせる AI）に書ける値。
+MCP_SCOPES = ("main", "cad_viewer")
+
 _ENV_VAR_PATTERN = re.compile(r"^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$")
 _SERVER_NAME_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
 _TOOL_NAME_MAX_CHARS = 64  # OpenAI互換API / Claude Codeのツール名慣習に合わせる
@@ -71,6 +80,8 @@ class McpServerSpec:
     args: list[str]
     env: dict[str, str]
     cwd: str | None
+    # ツールを持たせる AI（"main" か "cad_viewer"。モジュールの説明を参照）。
+    scope: str = "main"
 
 
 @dataclass
@@ -118,6 +129,7 @@ def _set_status(name: str, **fields: Any) -> None:
             "calls": 0,
             "failures": 0,
             "last_call": None,
+            "scope": "main",
         },
     )
     entry.update(fields)
@@ -230,16 +242,21 @@ def _parse_settings(path: Path) -> list[McpServerSpec]:
             logger.warning("Skipping MCP server '%s' because its definition is invalid (command is required)", name)
             _set_status(name, state="skipped", skip_reason="invalid", error="command is required")
             continue
+        scope = raw.get("scope") or "main"
+        if scope not in MCP_SCOPES:
+            logger.warning("Skipping MCP server '%s' because its scope %r is not one of %s", name, scope, MCP_SCOPES)
+            _set_status(name, state="skipped", skip_reason="invalid", error=f"scope must be one of {', '.join(MCP_SCOPES)}")
+            continue
         if raw.get("disabled"):
             logger.info("Skipping MCP server '%s' because disabled=true", name)
-            _set_status(name, state="skipped", skip_reason="disabled")
+            _set_status(name, state="skipped", skip_reason="disabled", scope=scope)
             continue
         env = _resolve_env(name, raw.get("env", {}) or {})
         if env is None:
             continue
         # 接続は1台ずつ順に行うため、順番を待っているサーバーも「接続中」として見えるよう先に載せる
         # （ここで載せると、スキップしたサーバーと合わせて settings.json の記載順に並ぶ）。
-        _set_status(name, state="connecting")
+        _set_status(name, state="connecting", scope=scope)
         specs.append(
             McpServerSpec(
                 name=name,
@@ -247,6 +264,7 @@ def _parse_settings(path: Path) -> list[McpServerSpec]:
                 args=[str(a) for a in raw.get("args", [])],
                 env=env,
                 cwd=raw.get("cwd"),
+                scope=scope,
             )
         )
     return specs
@@ -395,7 +413,8 @@ async def init_mcp_tools(config: Config) -> None:
     """アプリ起動時（@cl.on_app_startup）に1回呼ぶ。
 
     .locohane/settings.json の mcpServers 全件へ並行接続し、成功したサーバー
-    のツールのみを src.tools.register_mcp_tools() へ登録する。接続に失敗
+    のツールのみを src.tools.register_mcp_tools()（"scope": "cad_viewer" のサーバーは
+    src.tools.register_cad_viewer_mcp_tools()）へ登録する。接続に失敗
     したサーバーは警告ログを出すだけでスキップし、アプリ全体の起動は継続する。
 
     Args:
@@ -414,9 +433,11 @@ async def init_mcp_tools(config: Config) -> None:
         raise
     if not specs:
         tools_module.register_mcp_tools([])
+        tools_module.register_cad_viewer_mcp_tools([])
         return
 
     all_wrapped: list[BaseTool] = []
+    viewer_wrapped: list[BaseTool] = []
     lifecycles: list[_ServerLifecycle] = []
     for spec in specs:
         ready_event: asyncio.Event = asyncio.Event()
@@ -454,8 +475,9 @@ async def init_mcp_tools(config: Config) -> None:
             tools=[t.name for t in mcp_tools],
             connected_at=_now_iso(),
         )
+        dest = viewer_wrapped if spec.scope == "cad_viewer" else all_wrapped
         for mcp_tool in mcp_tools:
-            all_wrapped.append(
+            dest.append(
                 _wrap_mcp_tool(spec.name, session_holder, mcp_tool, config.mcp_call_timeout_seconds)
             )
         lifecycles.append(_ServerLifecycle(spec.name, task, stop_event))
@@ -465,6 +487,7 @@ async def init_mcp_tools(config: Config) -> None:
 
     _LIFECYCLES = lifecycles
     tools_module.register_mcp_tools(all_wrapped)
+    tools_module.register_cad_viewer_mcp_tools(viewer_wrapped)
 
 
 async def shutdown_mcp_tools() -> None:

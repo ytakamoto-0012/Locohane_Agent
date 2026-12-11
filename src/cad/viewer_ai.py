@@ -116,6 +116,7 @@ _OPS: dict[str, dict[str, str]] = {
         "view_fixed": "bool",
         "show_lights": "bool",
         "gloss": "bool",
+        "gloss_light_deg": "num",
         "soft": "bool",
         "softness": "num",
         "frozen": "bool",
@@ -367,6 +368,20 @@ _WRITE_NOTE = (
 
 
 # スキルを持たせるときに {{skills}} へ入れる説明（一覧はこの後ろに続ける）。
+_MEMORY_NOTE = (
+    "- Memory (the same persistent memory as the main assistant): when a request depends on how this user likes things "
+    "(their usual display, colors, views, light, tolerances, report format, ...) or says 'as usual' / 'like last time', "
+    "call search_memory first and follow what you find (read_memory for the full text). When the user asks you to remember "
+    "something, or states a lasting preference for the viewer, save it with create_memory (or update_memory if a matching "
+    "memory exists); say in 'reply' what you saved.\n"
+)
+
+_MCP_NOTE = (
+    "- Tools named mcp__<server>__<tool> come from external systems connected for this viewer (for example a CAD system). "
+    "Use them when the request is about that system (their descriptions say what they do); their results come back like "
+    "the other tools.\n"
+)
+
 _SKILLS_NOTE = (
     "- Skills: procedures (and scripts) for tasks. When one fits the request, read it with read_skill first and follow it "
     "(read_skill_file / run_script as it says). Available skills:\n"
@@ -395,6 +410,8 @@ def tools_note(
         else ""
     )
     write = _WRITE_NOTE if "Write" in tool_names or "Edit" in tool_names else ""
+    memory = _MEMORY_NOTE if "search_memory" in tool_names else ""
+    mcp = _MCP_NOTE if any(n.startswith("mcp__") for n in tool_names) else ""
     skill_text = (
         _SKILLS_NOTE + "\n".join("  " + line for line in skills.splitlines()) + "\n" if skills and "read_skill" in tool_names else ""
     )
@@ -404,6 +421,8 @@ def tools_note(
         "model_path": model_path or "(unknown)",
         "knowledge": knowledge,
         "write": write,
+        "memory": memory,
+        "mcp": mcp,
         "skills": skill_text,
     }
     text = _prompt_text(TOOLS_PROMPT_FILE, config)

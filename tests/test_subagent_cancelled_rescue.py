@@ -31,7 +31,6 @@ class _FakeConfig:
     subagent_empty_response_max_retries: int = 0
     subagent_token_guard_enabled: bool = False
     track_token_usage: bool = False
-    context_trim_subagent_enabled: bool = False
     context_compaction_enabled: bool = False
     context_compaction_token_threshold: int = 0
     context_compaction_single_request_token_threshold: int = 0

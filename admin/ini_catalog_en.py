@@ -144,7 +144,7 @@ DESCRIPTIONS: dict[str, str] = {
     'llm.reasoning_preserve': (
         'Whether to keep the thinking of past assistant messages in the conversation history sent (equivalent to --reasoning-preserve / --no-reasoning-preserve when starting llama-server; both preserve_reasoning and preserve_thinking are put in chat_template_kwargs of extra_body). If true, the thinking of past responses kept by this app is also included in requests (context consumption increases). Only thinking after the last user message (within the current tool loop) is included; thinking from earlier user turns is not sent.\n'
         'The field name follows the provider (llama_cpp: reasoning_content,\n'
-        'vllm: reasoning, openai_compatible: both). If [context_trim].trim_ai_messages is enabled, old thinking outside the kept range is not sent when trimming kicks in.\n'
+        'vllm: reasoning, openai_compatible: both).\n'
         'It has no effect on models whose template does not support it (e.g. Qwen3.5 always discards thinking before the last user message regardless of preserve_thinking; Qwen3.8 supports it).\n'
         'If empty, not specified (left to the server default).'
     ),
@@ -306,40 +306,13 @@ DESCRIPTIONS: dict[str, str] = {
         'For skills like pdf-tools that mix read-only scripts (read_pdf.py / render_pdf_pages.py) and write scripts (create_pdf.py) under the same skill, allow them individually with the latter form, not per skill name.\n'
         'A value saved on the settings dashboard (the per-instance config_overrides.json) does not replace the defaults; only entries not in the defaults are added (default entries cannot be removed, so that new skills added to the defaults by an update are not wiped out by a previously saved value).'
     ),
-    'context_trim.enabled': (
-        'Settings for the main agent (src/graph.py). Sub-agents (dispatch_agent, run_subagent in src/subagent.py) use the values in the [context_trim.subagent] section below where items are given, and items not given inherit the values of this section (by default no items are given = full inheritance, so unless you edit [context_trim.subagent], the same values apply to main and sub as before).\n'
-        'A countermeasure for long ReAct loops (tasks that repeat tool calls such as reading files), where tool results with no size limit (e.g. the full Markdown of OCR results) keep piling up as ToolMessages in the conversation history and prompt prefill on llama.cpp becomes extremely slow. The content of ToolMessages other than the most recent ones is truncated, narrowing down only the input to the LLM (the conversation history itself is not rewritten; see src/context_trim.py).\n'
-        'Not recommended, because trimming temporarily breaks the prompt cache.'
-    ),
-    'context_trim.trigger_total_tokens': (
-        "The threshold that triggers trimming (equivalent to trigger.value of clear_tool_uses_20250919 in the Claude API's context editing). While the total_tokens of LLM calls is below this value, trimming does not kick in (short conversations are not truncated). Once the threshold has been reached, trimming continues for the rest of that conversation (repeatedly lifting and re-applying it every time trimming brings the input below the threshold would miss llama-server's prefix cache each time and redo the full prefill). Trimming is lifted when context compaction ([context_compaction]) runs. 0 or less makes it always kick in (the same as the old behavior before this threshold existed). Note that when total_tokens cannot be obtained, e.g. with [llm].track_token_usage=false, the threshold is considered not reached and it does not kick in."
-    ),
-    'context_trim.keep_recent_tool_iterations': (
-        'Number of most recent iterations kept in full (find_iteration_cut_index in src/context_trim.py).\n'
-        '"One iteration" here is one round of the ReAct loop = one LLM call (one AIMessage and its corresponding ToolMessages); one agent -> tools transition of the main agent or one iteration of a sub-agent is the unit as is. Only ToolMessages older than this are truncated.\n'
-        'It is not counted in user messages: image follow-ups of analyze_image and various nudges (loop guards, the token_guard soft warning, hallucination retries) are stacked in the history as HumanMessages, so it would drift from the number of user messages. The more injections, the more the kept range would widen unintentionally, and trimming would stop working.\n'
-        'It is not a simple message count either: that avoids splitting the ToolMessages corresponding to the multiple tool_calls issued in parallel by one AIMessage, keeping some and truncating the rest (one iteration always goes entirely to the same side).'
-    ),
-    'context_trim.truncated_max_chars': (
-        'How many leading characters of the content of truncated ToolMessages / AIMessages to keep (the rest is replaced with a marker text).'
-    ),
-    'context_trim.duplicate_guard_tool_max_chars': (
-        'Truncation length applied only to ToolMessages of Read/Glob/Grep/json_query/analyze_image (the tools covered by [file_tools_duplicate_guard], which limit the number of calls with the same arguments) (used instead of truncated_max_chars). When the limit is reached, these tools say "refer to the previous result in the conversation history", but if the previous result was truncated to truncated_max_chars (kept small to shorten prefill), the model would be told to refer to parts it never actually received, and the guidance would not work. So they get a separate, larger value.'
-    ),
-    'context_trim.trim_ai_messages': (
-        "Whether to truncate not only ToolMessages but also AIMessages (the model's own reasoning text and tool_call arguments). With usages like copying file contents into the code argument of execute_python_code, narrowing only the ToolMessage side does not stop the input per request from growing and sticking to the context limit, so it is enabled by default. The id/name and number of tool_calls are not changed, so the correspondence with ToolMessages is not broken."
-    ),
-    'context_trim.keep_recent_ai_iterations': (
-        'Number of most recent iterations kept in full (the same method as keep_recent_tool_iterations;\n'
-        'it can be set independently of the tool side). Only AIMessages older than this are truncated.'
-    ),
     'context_compaction.enabled': (
         "Equivalent to Claude Code's compact. When either of the following two conditions is met, the LLM itself summarizes the old conversation history and the persistent history (the messages in the checkpointer) itself is compacted (see src/context_compaction.py):\n"
         "1. The main agent's cumulative token count (token_usage_cumulative_main, reset to 0 each time compaction fires) exceeds token_threshold.\n"
         '2. The total_tokens of the most recent LLM call exceeds single_request_token_threshold.\n'
-        'With only the cumulative condition, the payload reduction by [context_trim] keeps the token count of individual recent requests below the threshold, so compaction never fires while only the persistent history grows, and when it finally fires, the summarizing LLM call itself can exceed the context length. Conversely, with only the single-request condition, it does not fire however long the conversation gets unless a huge tool result or file content is stacked in one turn. So both are checked.\n'
-        '[context_trim] follows the policy "shrink only the current input, never rewrite the persistent history", whereas this shrinks the persistent history itself, so it is a permanent countermeasure against prefill delay and token volume, which matter more the longer the conversation gets.\n'
-        'Like [context_trim], sub-agents (dispatch_agent) use the values in the [context_compaction.subagent] section below where items are given, and items not given inherit the values of this section (full inheritance by default).\n'
+        'With only the single-request condition, it does not fire however long the conversation gets unless a huge tool result or file content is stacked in one turn, so the cumulative count is checked too.\n'
+        'This shrinks the persistent history itself, so it is a permanent countermeasure against prefill delay and token volume, which matter more the longer the conversation gets.\n'
+        'Sub-agents (dispatch_agent) use the values in the [context_compaction.subagent] section below where items are given, and items not given inherit the values of this section (full inheritance by default).\n'
         'But the starting point of "the cumulative token count" differs between main and sub (main = cumulative over the whole thread, sub = cumulative only within one dispatch_agent call; both are reset to 0 each time it fires).'
     ),
     'context_compaction.token_threshold': (
@@ -350,7 +323,7 @@ DESCRIPTIONS: dict[str, str] = {
         'With low-parameter models, each request must stay below the context window, so set it lower than that, with a margin for one round trip of tool results.'
     ),
     'context_compaction.keep_recent_iterations': (
-        'Number of most recent iterations kept whole when compacting (the same unit as keep_recent_tool_iterations of [context_trim] = one round of the ReAct loop = one LLM call).\n'
+        'Number of most recent iterations kept whole when compacting (the unit is one round of the ReAct loop = one LLM call).\n'
         'A safe cut point is searched for structurally (matching issued tool_call ids with returned ToolMessage ids), and the older side is cut off there as the target of summarization.\n'
         'Since compaction is a permanent operation that replaces the persistent history with a summary, an additional internal limit, "always keep everything from the last HumanMessage onward verbatim", is applied on top of this iteration count (_find_compaction_cut_index in src/context_compaction.py). But when applying that limit as is would leave nothing to compact (long tasks that repeat LLM calls dozens of times within one turn), it is not applied, since the chance to compact would be lost altogether.'
     ),
@@ -362,7 +335,7 @@ DESCRIPTIONS: dict[str, str] = {
     ),
     'context_compaction.summary_source_max_chars': (
         'Number of characters to which old ToolMessages being summarized are truncated before being passed to the summarizing LLM (so that the prefill of the summary prompt itself does not get slow).\n'
-        'Separate from [context_trim].truncated_max_chars. Summarizing is a permanent operation that replaces the persistent history, so using the same small value as [context_trim] would lose information across the summarized tool results and could make the summary thin (e.g. in tasks processing many files, only a list of file names remains).'
+        'Summarizing is a permanent operation that replaces the persistent history, so too small a value would lose information across the summarized tool results and could make the summary thin (e.g. in tasks processing many files, only a list of file names remains).'
     ),
     'context_compaction.skill_reattach_max_chars_per_skill': (
         'read_skill results (skill bodies) that fall within the summarized part are not summarized but reattached verbatim after the summary (so that the summarizing LLM cannot water down the procedures; _render_reattached_skills in src/context_compaction.py). Skills are packed starting from the most recently read, anything over the per-skill / total character limits is truncated, and older skills that do not fit in the total are only listed by name, prompting a reread with read_skill. Sub-agents share this value (it cannot be overridden in [context_compaction.subagent]).'
@@ -396,9 +369,6 @@ DESCRIPTIONS: dict[str, str] = {
     ),
     'token_ratio.subagent.token_guard_hard_threshold': (
         'Ratio for [subagent].token_guard_hard_threshold. Make it larger than the ratio of subagent.token_guard_soft_threshold.'
-    ),
-    'token_ratio.context_trim.trigger_total_tokens': (
-        'Ratio for [context_trim].trigger_total_tokens.'
     ),
     'token_ratio.context_compaction.single_request_token_threshold': (
         "Ratio for [context_compaction].single_request_token_threshold. Keep it below 1 so that compaction kicks in before the main agent's handoff (the base value)."
@@ -1666,6 +1636,12 @@ DESCRIPTIONS: dict[str, str] = {
     'cad_viewer.ai_write_enabled': (
         'Whether that AI gets Write and Edit (create and change files). It writes only under the working directory and, like the main AI, cannot write while the plan is not approved (Plan Mode).\n'
         'false = it can only read and search.'
+    ),
+    'cad_viewer.ai_memory_enabled': (
+        "Whether that AI gets the persistent memory tools (the same memory as the main AI: search_memory, read_memory, list_memories, create_memory, update_memory). "
+        "With true it looks up the user's preferences (usual displays, colors, views, tolerance rules, ...) before acting, and saves them when asked to remember. "
+        "When this instance refers to the memory of another instance, it uses the thread's copy like the main AI.\n"
+        'false = it does not use the memory.'
     ),
     'plan.allow_badge_unlock': (
         'Behavior when clicking the Plan Mode / Edit Automatically badge shown near the send button.\n'

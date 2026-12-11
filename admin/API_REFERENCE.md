@@ -477,6 +477,9 @@ $C -X POST $BASE/api/instances/default/memories/translate -H "$H" -H "$J" -H "X-
 # 保存はしない。応答は text/language/llm_instance）
 $C -X POST $BASE/api/instances/default/memories/polish-criteria -H "$H" -H "$J" \
   -d '{"kind":"private","text":"本人・家族のこと"}'
+# 設定の「チャットスターター」の定型文を訳す（target は ja / en。texts と同じ件数・順で返す。保存はしない。応答は texts/llm_instance）
+$C -X POST $BASE/api/instances/default/config/translate-starters -H "$H" -H "$J" \
+  -d '{"texts":["使い方を教えて"],"target":"en"}'
 # ドラフトスキルの作成先ユーザーの候補（owners・default（anonymous）・draft_dir・other_users_drafts）
 $C $BASE/api/instances/default/memories/draft-skill-owners
 # 選んだメモリーからドラフトスキルを作成（LLM が SKILL.md を下書きし、[skill_creator] draft_dir/<owner>/<skill_name>/ へ保存。

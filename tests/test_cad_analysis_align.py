@@ -873,3 +873,26 @@ def test_a_jagged_scan_hole_is_fitted_and_the_edge_coefficient_picks_tips_middle
     _T, info = A.align(target, index, "datum", start=np.eye(4), datums=datums, pad_radius=5, hole_loops=loops, hole_edge_fit=0.0, hole_edge_sigma=0)
     assert info["datums"]["H1"]["nominal_diameter"] < got[0.0]["H1"]["nominal_diameter"] - 0.1
     assert info["datums"]["H1"]["edge_points"][0] == info["datums"]["H1"]["edge_points"][1]
+
+
+def test_priority_keeps_datum_hole_1_seated_when_the_other_datums_pull_it() -> None:
+    # 優先では穴 1 が必ず合う（ピンが縁に食い込まない）。以前は丸ピンが縁に当たったとき押し戻す向きだけを決め、縁に沿う向きを
+    # 後の段（穴 2・当て面）が使って隙間の小さい穴の縁へずらすのを繰り返し、当て面 A・B は合っているのに穴 1 が赤になっていた。
+    rng = np.random.default_rng(0)
+    for _ in range(6):
+        dy1, dx2, dy2 = rng.uniform(-0.5, 0.5), rng.uniform(-0.8, 0.8), rng.uniform(-0.8, 0.8)
+        p, idx, loops = _fem_shell([(60, 80 + dy1), (340 + dx2, 80 + dy2)], nseg=32)
+        p = p.copy()
+        p[:, 2] += rng.uniform(-2, 2) * ((p[:, 0] - 200) / 200) * ((p[:, 1] - 150) / 150)
+        index = A.SurfaceIndex(p, idx)
+        T0 = np.eye(4)
+        T0[:3, :3] = A.rotation(np.radians(rng.uniform(-1, 1, 3)))
+        T0[:3, 3] = rng.uniform(-1.5, 1.5, 3)
+        datums = _hole_datums(9.9)
+        datums["B"] = {"type": "point", "point": [30, 30, 0.6]}
+        datums["C"] = {"type": "point", "point": [370, 30, 0.6]}
+        _T, info = A.align(_cad_plate_target(), index, "datum", start=T0, datums=datums, pad_radius=5, hole_loops=loops)
+        assert info["datums"]["H1"]["interference"] < 1e-3, info["datums"]["H1"]
+        assert info["iterations"] < A.ICP_ITERATIONS
+        # 穴 2 は穴の間の距離のずれ（丸ピン 2 本では入らない分）より大きく食い込まない（回り過ぎない）。
+        assert info["datums"]["H2"]["interference"] < abs(dx2) + 0.3

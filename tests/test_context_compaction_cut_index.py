@@ -15,7 +15,7 @@
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from src.context_compaction import _find_compaction_cut_index
-from src.context_trim import find_iteration_cut_index
+from src.message_history import find_iteration_cut_index
 
 
 def _round_trip(call_id: str) -> list:

@@ -1016,6 +1016,8 @@ class _SaveTarget:
     ai_log_total: int = 0
     # ビューアの AI の直前の呼び出しのトークン数（usage_metadata。圧縮するかを決める）。
     ai_last_usage: dict | None = None
+    # 会話の記録（viewer_ai_log）へ最後に残した指示（"位置:文"）。同じ指示の続きの手番では指示を残し直さない。
+    ai_logged_request: str = ""
     # 書き出しの最中に持つ（同じビューアの保存を 1 つずつにし、確定したときに書き出しの終わりを待つため）。
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
@@ -1493,7 +1495,9 @@ def _viewer_ai_tools(skills: list[Any] | None = None) -> list[Any]:
     """ビューアの AI に持たせるツール（メインの AI と同じもの）。
 
     Read・Glob・Grep、[cad_viewer] ai_write_enabled なら Write・Edit（計画の承認が要るのはメインの AI と同じ。
-    ツールの中で確かめる）、ナレッジが有効ならその検索、skills があれば read_skill（名前の選択肢をビューアの AI の
+    ツールの中で確かめる）、[cad_viewer] ai_memory_enabled なら永続メモリー（search_memory・read_memory・list_memories・
+    create_memory・update_memory）、ナレッジが有効ならその検索、ビューア専用の MCP ツール（settings.json で
+    "scope": "cad_viewer" のサーバー）、skills があれば read_skill（名前の選択肢をビューアの AI の
     スキルに絞った複製）・read_skill_file・run_script（と、コードの実行が有効なら execute_python_code）。
     スキルの置き場は呼ぶ側が _state._SKILL_SCOPE で手番の間だけ差し替える。
     """
@@ -1509,6 +1513,11 @@ def _viewer_ai_tools(skills: list[Any] | None = None) -> list[Any]:
         from .file_edit_tools import edit_tool, write_tool
 
         tools_ += [write_tool, edit_tool]
+    if _setting("cad_viewer_ai_memory_enabled", True) and _state._MEMORY_ROOT is not None:
+        # メインの AI と同じ永続メモリー（ルートは app.py の on_cad_viewer_ai が _bind_memory_root で決める）。
+        from .memory_tools import create_memory, list_memories, read_memory, search_memory, update_memory
+
+        tools_ += [search_memory, read_memory, list_memories, create_memory, update_memory]
     if _setting("vector_db_enabled", False):
         from .vector_db_tools import list_document_collections, search_document_paths, search_documents
 
@@ -1524,6 +1533,10 @@ def _viewer_ai_tools(skills: list[Any] | None = None) -> list[Any]:
             from .execute_python_code import execute_python_code
 
             tools_.append(execute_python_code)
+    # .locohane/settings.json で "scope": "cad_viewer" にした MCP サーバーのツール（CAD 連携等。src/mcp_client.py）。
+    from .registry import get_cad_viewer_mcp_tools
+
+    tools_ += get_cad_viewer_mcp_tools()
     return tools_
 
 
@@ -1694,7 +1707,59 @@ async def _viewer_ai_compacted(
     return viewer_ai.with_summary(entries, text, covered), new_base
 
 
+_VIEWER_AI_LOG_CHARS = 4000
+
+
+async def _record_viewer_ai(thread_id: str, data: dict[str, Any]) -> None:
+    """ビューアの AI とのやり取りを、設定ダッシュボードの会話の表示用に残す（src/thread_store.py の viewer_ai_log）。
+
+    会話の保存（[data_persistence]）が無効なとき・テスト等でデータレイヤーが無いときは何もしない。
+    残せなくてもビューアの操作は止めない。
+    """
+    try:
+        from chainlit.data import get_data_layer
+
+        layer = get_data_layer()
+        add = getattr(layer, "add_viewer_ai_log", None)
+        if add is None or not thread_id:
+            return
+        await add(thread_id, data)
+    except Exception:  # noqa: BLE001 - 記録の失敗でビューアの AI を止めない
+        logger.debug("show_cad_viewer: could not record the viewer AI log", exc_info=True)
+
+
+async def _record_viewer_ai_step(target: "_SaveTarget", request: str, result: dict[str, Any]) -> None:
+    """viewer_ai_step の 1 手番を記録する（新しい指示ならその指示も先に残す）。"""
+    if request and request != target.ai_logged_request:
+        target.ai_logged_request = request
+        await _record_viewer_ai(target.thread_id, {"kind": "user", "text": _clip_text(request.split(":", 1)[-1], _VIEWER_AI_LOG_CHARS)})
+    if not result.get("ok"):
+        await _record_viewer_ai(target.thread_id, {"kind": "error", "text": _clip_text(str(result.get("error") or ""), _VIEWER_AI_LOG_CHARS)})
+        return
+    actions = result.get("actions") or []
+    await _record_viewer_ai(
+        target.thread_id,
+        {
+            "kind": "round",
+            "reply": _clip_text(str(result.get("reply") or ""), _VIEWER_AI_LOG_CHARS),
+            "done": bool(result.get("done")),
+            "ops": [str(a.get("op")) for a in actions if isinstance(a, dict)],
+            "actions": _clip_text(json.dumps(actions, ensure_ascii=False), _VIEWER_AI_LOG_CHARS),
+            "tools": _clip_text(str(result.get("found") or ""), _VIEWER_AI_LOG_CHARS),
+            "dropped": len(result.get("dropped") or []),
+        },
+    )
+
+
 async def viewer_ai_step(payload: dict[str, Any]) -> dict[str, Any]:
+    """右のパネルの AI に 1 手考えさせ、そのやり取りを会話の記録に残す（_viewer_ai_step_core・_record_viewer_ai_step）。"""
+    result, target, request = await _viewer_ai_step_core(payload)
+    if target is not None:
+        await _record_viewer_ai_step(target, request, result)
+    return result
+
+
+async def _viewer_ai_step_core(payload: dict[str, Any]) -> tuple[dict[str, Any], "_SaveTarget | None", str]:
     """右のパネルの AI に 1 手考えさせる（app.py の action_callback "cad_viewer_ai"。src/cad/viewer_ai.py）。
 
     ビューアを出している間、メインの AI はこのツールの答えを待って止まっているので、ここで LLM を単発で呼ぶ
@@ -1708,7 +1773,7 @@ async def viewer_ai_step(payload: dict[str, Any]) -> dict[str, Any]:
             log_base（要約した先頭の件数）、context（ブラウザが作ったモデルの概要と今の状態）。
 
     Returns:
-        {"ok": True, "actions", "reply", "done", "dropped", "found", "log_base"} か {"ok": False, "error"}。
+        (結果, 記録する target, 今の指示 "位置:文")。結果は {"ok": True, "actions", "reply", "done", "dropped", "found", "log_base"} か {"ok": False, "error"}（記録しない失敗は target が None）。
         found は呼んだツールとその結果（無ければ空文字）。log_base は要約した先頭の件数（ブラウザは次からその後ろだけを送る）。
     """
     from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
@@ -1720,25 +1785,25 @@ async def viewer_ai_step(payload: dict[str, Any]) -> dict[str, Any]:
     from ..context_compaction import record_llm_usage
 
     if not _setting("cad_viewer_ai_enabled", True):
-        return {"ok": False, "error": "The viewer AI is disabled in config.ini ([cad_viewer] ai_enabled=false)."}
+        return {"ok": False, "error": "The viewer AI is disabled in config.ini ([cad_viewer] ai_enabled=false)."}, None, ""
     save_id = str(payload.get("save_id") or "")
     target = _SAVE_TARGETS.get(save_id)
     if target is None:
-        return {"ok": False, "error": "This viewer is no longer waiting for an answer."}
+        return {"ok": False, "error": "This viewer is no longer waiting for an answer."}, None, ""
     if (cl.user_session.get("thread_id") or "_no_session") != target.thread_id:
-        return {"ok": False, "error": "This viewer belongs to another conversation."}
+        return {"ok": False, "error": "This viewer belongs to another conversation."}, None, ""
     # サーバーを更新した後、開いていたタブは読み込み直さずに通信だけつなぎ直すので、古い画面が新しい操作を当てられない
     # （「unknown operation」になる）。画面が当てられる操作（client_ops）が足りなければ、AI を呼ばずに再読み込みを頼む。
     client_ops = payload.get("client_ops")
     if not isinstance(client_ops, list) or not viewer_ai.client_supports_all(client_ops):
-        return {"ok": False, "error": t("cad.ai_reload")}
+        return {"ok": False, "error": t("cad.ai_reload")}, None, ""
     entries = viewer_ai.validate_log(payload.get("log"))
     raw_base = payload.get("log_base")
     base = raw_base if isinstance(raw_base, int) and not isinstance(raw_base, bool) and raw_base > 0 else 0
     if not any(item["role"] == "user" for item in entries) and not (base and target.ai_summary):
-        return {"ok": False, "error": "There is no request for the AI."}
+        return {"ok": False, "error": "There is no request for the AI."}, None, ""
     if _state._LLM_CONFIG is None:
-        return {"ok": False, "error": "The LLM is not configured."}
+        return {"ok": False, "error": "The LLM is not configured."}, None, ""
     role = "sub" if str(_setting("cad_viewer_ai_model_role", "sub")) == "sub" else "main"
     sent_base = base
     log, base = await _viewer_ai_compacted(target, entries, base, role)
@@ -1811,11 +1876,11 @@ async def viewer_ai_step(payload: dict[str, Any]) -> dict[str, Any]:
                 pending.append((f"Image loaded by analyze_image ({artifact.get('ref') or call.get('args')}):", artifact["image_url"]))
     except ThinkingLoopDetected:
         logger.warning("show_cad_viewer: the viewer AI got stuck in a thinking loop")
-        return {"ok": False, "error": "The AI got stuck while thinking. Try a shorter or clearer request.", "log_base": base}
+        return {"ok": False, "error": "The AI got stuck while thinking. Try a shorter or clearer request.", "log_base": base}, target, request
     except Exception as e:  # noqa: BLE001 - LLM の接続・応答の失敗はビューアに出す（ビューアは閉じない）
         logger.warning("show_cad_viewer: the viewer AI call failed", exc_info=True)
         # 要約した後で失敗しても、要約した件数は返す（ブラウザが次に送るやり取りを要約に合わせる）。
-        return {"ok": False, "error": f"The AI could not be reached ({type(e).__name__}: {e}).", "log_base": base}
+        return {"ok": False, "error": f"The AI could not be reached ({type(e).__name__}: {e}).", "log_base": base}, target, request
     finally:
         # 1 手ごとに作る使い捨てのモデルなので、成功・失敗にかかわらずその接続だけを閉じる（指示のたびに最大
         # [cad_viewer] max_iterations 個の接続が残らないように。タイムアウト等で応答の途中なら、llama-server 側の生成も止まる）。
@@ -1840,7 +1905,7 @@ async def viewer_ai_step(payload: dict[str, Any]) -> dict[str, Any]:
         step["done"],
         len(step["dropped"]),
     )
-    return {"ok": True, **step, "found": "\n".join(found), "log_base": base}
+    return {"ok": True, **step, "found": "\n".join(found), "log_base": base}, target, request
 
 
 _STEP_SCHEMAS = ("auto", "AP203", "AP214", "AP242")

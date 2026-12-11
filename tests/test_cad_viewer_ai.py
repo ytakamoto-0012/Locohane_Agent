@@ -334,6 +334,11 @@ def test_tools_note_lists_the_tools_and_places() -> None:
     assert messages[0]["content"].endswith(note)
 
 
+def test_tools_note_explains_the_memory_only_with_the_memory_tools() -> None:
+    assert "search_memory first" in viewer_ai.tools_note(["Read", "search_memory", "create_memory"], "C:/work", "", "")
+    assert "search_memory" not in viewer_ai.tools_note(["Read"], "C:/work", "", "")
+
+
 def test_prompts_are_read_from_the_system_prompt_folder(tmp_path) -> None:
     # システムの指示は system_prompt/ の .md から読む。[paths] system_prompt_path のフォルダにあればそちらを使う。
     from types import SimpleNamespace

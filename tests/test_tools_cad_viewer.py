@@ -2110,7 +2110,6 @@ async def test_viewer_ai_conversation_is_compacted(env, tmp_path, monkeypatch) -
         context_compaction_single_request_token_threshold=1000,
         context_compaction_keep_recent_iterations=1,
         context_compaction_prompt_path=prompt,
-        context_trim_truncated_max_chars=2000,
         context_compaction_summary_source_max_chars=2000,
         context_compaction_skill_reattach_max_chars_per_skill=12000,
         context_compaction_skill_reattach_total_max_chars=36000,
@@ -2196,7 +2195,6 @@ async def test_viewer_ai_recompaction_keeps_the_current_request(env, tmp_path, m
         context_compaction_single_request_token_threshold=1000,
         context_compaction_keep_recent_iterations=1,
         context_compaction_prompt_path=prompt,
-        context_trim_truncated_max_chars=2000,
         context_compaction_summary_source_max_chars=2000,
         context_compaction_skill_reattach_max_chars_per_skill=12000,
         context_compaction_skill_reattach_total_max_chars=36000,
@@ -2451,3 +2449,17 @@ def test_viewer_ai_skills_dir_accepts_several_folders(tmp_path, monkeypatch) -> 
     assert roots == [second.resolve(), first.resolve(), bundled.resolve()]
     by_name = {s.name: Path(s.dir_path).resolve() for s in skills}
     assert by_name == {"common": (second / "common").resolve(), "only-first": (first / "only-first").resolve()}
+
+
+def test_viewer_ai_gets_the_memory_tools_when_enabled(env, tmp_path, monkeypatch) -> None:
+    """[cad_viewer] ai_memory_enabled なら、ビューアの AI もメインの AI と同じメモリーのツールを持つ。"""
+    from types import SimpleNamespace
+
+    from src.tools import cad_viewer
+
+    monkeypatch.setattr(tools._state, "_MEMORY_ROOT", tmp_path / "memory")
+    names = {tl.name for tl in cad_viewer._viewer_ai_tools()}
+    assert {"search_memory", "read_memory", "list_memories", "create_memory", "update_memory"} <= names
+    assert "delete_memory" not in names
+    monkeypatch.setattr(tools._state, "_LLM_CONFIG", SimpleNamespace(cad_viewer_ai_memory_enabled=False))
+    assert "search_memory" not in {tl.name for tl in cad_viewer._viewer_ai_tools()}

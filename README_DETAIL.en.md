@@ -53,7 +53,7 @@ whether to reflect them in the official procedures is decided through external e
   heavy tools and skill scripts with large token consumption, such as `Read`/`Grep`/`analyze_image`,
   effectively forcing delegation.
 - **Designing an upper limit on the main agent's token usage** (`agents/worker.md`,
-  `src/main_token_guard.py`, `src/context_trim.py`, `[graph] token_guard_*` in
+  `src/main_token_guard.py`, `src/context_compaction.py`, `[graph] token_guard_*` in
   `config.ini`): the main agent is the control tower, and if it becomes unstable
   the whole task breaks down, so "keeping the number of tokens per request at about 128,000 or fewer"
   is a design principle (originally the guideline was under 64,000, but as the countermeasures below improved,
@@ -68,7 +68,7 @@ whether to reflect them in the official procedures is decided through external e
   ends normally, `write_scratch_note` exists as insurance for when it is cut off midway by the token limit:
   the sub-agent appends what it found to a scratch file at each milestone of its investigation,
   so even when cut off, the delegator can decide how to continue just by being handed the file path.
-  In addition, truncation by `context_trim` and automatic generation of handoff prompts by `main_token_guard`
+  In addition, summarizing the history by `context_compaction` and automatic generation of handoff prompts by `main_token_guard`
   reinforce it in multiple layers.
 - **A design that gives no bash/npm-equivalent tools** (the `run_script` family of tools in `src/tools/`,
   `create_plan`/`approve_plan`, `_GUARD_BLOCKED_CMDS`): letting low-parameter models
@@ -217,8 +217,7 @@ Supplements about `read_skill` in stage 2:
   the file list with `@N` (path memory) appended at the end (the contents are not read). `read_skill_file`
   accepts these `@N` as is (an `@N` pointing outside the skills root is refused). It also accepts a folder's `@N`
   followed by a child path, such as `@N/xxx.md`.
-- **Protection from context reduction**: the last `read_skill` result read per skill name is not truncated by `[context_trim]`
-  (`src/context_trim.py`). Even when it falls within the summarized part of `[context_compaction]`, it is not summarized but
+- **Protection from context reduction**: when a `read_skill` result (skill body) falls within the summarized part of `[context_compaction]`, it is not summarized but
   reattached verbatim after the summary (`_render_reattached_skills` in `src/context_compaction.py`;
   limits are `skill_reattach_max_chars_per_skill`/`skill_reattach_total_max_chars`).
 
@@ -470,7 +469,7 @@ Locohane/
 │   │   ├── thinking_control.py # switching the thinking level per step ([thinking_control])
 │   │   ├── routing.py        # endpoint routing (round_robin/random/priority_failover)
 │   │   └── diagnostics.py    # diagnostic logging
-│   ├── context_trim.py      # truncating old ToolMessages
+│   ├── message_history.py   # shared helpers for the conversation history (safe cut points, latest token count; used by context_compaction)
 │   ├── context_compaction.py # automatic summarization and compaction of the conversation history
 │   ├── main_token_guard.py  # token guard of the main agent, automatic generation of handoff prompts
 │   ├── tool_loop_guard.py   # detecting loops that repeat exactly the same response consecutively ([tool_loop_guard])
@@ -1104,6 +1103,11 @@ The implementation is `src/mcp_client.py` (uses the official Python SDK, PyPI: `
   If there are unresolved environment variables, only that server's connection is skipped (warning log).
 - **How it connects**: at app startup (`@cl.on_app_startup`) it connects automatically to all entries in `mcpServers`.
   There is no feature to add them from the Chainlit UI each time.
+- **Which AI uses it (`scope`)**: each server can choose the AI that gets its tools with `"scope"`. Omitted or `"main"` = tools of the
+  main AI (and sub-agents); `"cad_viewer"` = tools only of the AI in the right panel of the 3D viewer, hidden from the main AI (for
+  MCP servers that connect to a CAD system and are used together with the viewer; `get_cad_viewer_mcp_tools` in `src/tools/registry.py`).
+  The viewer AI calls them like Read and sees the result in the next round. A server with any other value is skipped as invalid.
+  The "Used by" column of "MCP server connections" on the Monitor screen shows it.
 - **Tool naming rule**: to avoid collisions, tools are exposed to the LLM as `mcp__<server name>__<tool name>`
   (normalized to 64 characters or fewer).
 - **Behavior on errors**: connection failures and timeouts to individual servers only log a warning
@@ -2036,6 +2040,19 @@ and does not stop at the top or bottom; in exchange, the up direction is not kep
     are checked both by the backend (`validate_actions`: unknown operations and ones without a required argument are dropped, and the reasons go back
     to the LLM in the results) and by the browser. No code is run. It cannot change the shape (holes etc.); for such a request the AI replies that the
     user should write it in the instruction box and press Confirm.
+  - **Memory**: with `[cad_viewer] ai_memory_enabled` (default true) the AI has the same persistent memory as the main AI (`search_memory`,
+    `read_memory`, `list_memories`, `create_memory`, `update_memory`; not `delete_memory`). For requests that depend on the user's preferences (usual
+    display, colors, views, light, tolerance rules) or say "as usual", it searches first, and it saves what it is asked to remember (`{{memory}}` in
+    `system_prompt/cad_viewer_ai_tools.md`). An action_callback runs outside the context of the message handling, so `on_cad_viewer_ai` in `app.py`
+    sets this conversation's memory root with `_bind_memory_root` (the thread's copy when the instance refers to another instance's memory).
+  - **MCP for the viewer AI only**: tools of MCP servers with `"scope": "cad_viewer"` in `.locohane/settings.json` (`mcp__<server>__<tool>`; see
+    "MCP server connections"), for future links to CAD systems. Explained by `{{mcp}}`.
+  - **Conversation record**: every round, the new request, the operations of the round (op list and arguments), tool results, the reply, `done` and
+    failures are kept in the `viewer_ai_log` table of the thread store (`chat_threads.sqlite`; `_record_viewer_ai_step` in `src/tools/cad_viewer.py`,
+    `add_viewer_ai_log` in `src/thread_store.py`). They are not shown in the chat (a separate table, because Steps are replayed when the
+    conversation is reopened). The conversation view of the settings dashboard (`thread_detail` in `admin/monitor.py`) merges them in time order:
+    requests as "Request in the 3D viewer", replies of finished rounds as "3D viewer AI" (intermediate rounds and the operation details with
+    "Also show tool runs, thinking and UI control messages"). They are deleted with the thread.
   - **Stale pages**: after the app is updated or restarted, an open tab reconnects without reloading, so an old page may not know newer
     operations. The browser sends the operations it can run (`CLIENT_OPS` in `aiOps.ts`); if any of `_OPS` is missing, the AI is not called and
     the user is asked to reload (F5).
@@ -2173,9 +2190,10 @@ and does not stop at the top or bottom; in exchange, the up direction is not kep
   edges between faces are compared by the direction the triangles on both sides run along them (consistent faces run along a shared edge in opposite
   directions; edges across gaps within the topology tolerance, and the sewing tolerance when sewn, are paired too), a vote weighted by edge length
   decides "same / opposite" per pair of faces, and the most certain pairs fix the direction inside each group of connected faces first
-  (`src/cad/normals.py`). With faces selected, their direction is kept (only the groups that include them change); with nothing selected, closed
-  shapes face outward (positive signed volume) and open ones follow the larger area. "Color back faces" draws the back side of faces (opposite to
-  the normal) in orange in the normal display (the viewer draws both sides, so this shows which way the normals face). A flip is applied to the
+  (`src/cad/normals.py`). The selection is not used: closed shapes face outward (positive signed volume) and open ones follow the larger area.
+  If they end up facing the wrong way, press "Flip" with nothing selected to reverse all faces of ① ("Flip" reverses the selected faces, or all
+  faces when nothing is selected). "Color back faces" draws the back side of faces (opposite to the normal) in gray (the viewer draws both sides,
+  so this shows which way the normals face). Back faces keep this gray even while an analysis display (zebra, curvature, deviation, etc.) is shown. A flip is applied to the
   triangle winding, vertex normals, principal curvatures (sign and order), the face normals and `concave` of cylinders, and recorded in
   `edits.normal_flips` of the viewer data (faces reversed against the original file). "Save" writes STL with the triangle winding and STEP / IGES
   with the B-rep face orientation (`TopAbs_Orientation`) reversed (for a STEP source the XCAF part definition shape is replaced; a part used several
@@ -2316,6 +2334,11 @@ switch the face display (press again for the normal display). Drawing is done by
   "Freeze" remembers the camera orientation at that moment and keeps computing the stripe reflection (and lights fixed to the view) from it, so the
   stripes stay stuck to the surface when you rotate the view (shading and the gloss highlight still follow the current view; `frozenQ` of
   `updateSurfaceUniforms`, `uReflEye` in the shader). Turning it off goes back to the current view.
+  The gloss key light (fixed to the view, upper left toward you by default) can be turned about the view axis through the screen center with
+  "Gloss light °" (degrees counterclockwise from the default position, -180 to 180; its distance from the model center and tilt toward you stay
+  the same). With gloss on and "Show lights" or "Drag to adjust", the light (a yellow ball) and the circle it can move along (at 1.25 × the model
+  radius) are drawn in 3D; while "Drag to adjust" is on, dragging the ball turns it along the circle (`GlossLightGizmo`; the angle is the direction
+  from the model center to the mouse on screen). The viewer AI sets the same angle with `gloss_light_deg` of the `zebra` op.
   When a split pane shows ② ③ ④, "Overlay ① borders" appears. It draws that pane, clears the depth, draws only the depth of ①'s surface and then draws
   the borders between ①'s white and black stripes at the same depth ("Line color", red by default; "Line width (px)" in CSS pixels, 0.5–10, default 0.5,
   shared with the borders overlaid on color maps; `ZebraBaseLines`, with `ZEBRA_EDGES` defined in the
@@ -2498,6 +2521,11 @@ each other. Unlike `compare_with` (B-rep booleans with the previous version), it
     direction of that stage alone (leftovers of rows that nearly repeat directions already fixed, such as B after two holes and A, or a pin touching
     the end of a slot) are not fixed (`PRIORITY_MIN_SHARE`; before, they were divided by nearly zero eigenvalues, the part turned far, and the holes
     left the search range with a "no hole was found" error). One iteration moves at most 0.05 rad and 2% of the diagonal.
+    While a round pin touches the hole edge, it is held not only in the push-back direction but also along the edge (`_pin_lock_rows`).
+    Fixing only the push-back direction let later stages (hole 2, pads) use the direction along the edge, and in a round hole with a small
+    clearance a small move along the curved edge digs the pin in a lot; this repeated without settling, and hole 1 could turn red while pads
+    A and B matched. For hole 2, the push-back becomes a least-squares fit of what the rotation can move (no over-rotation when the distance
+    between the holes does not match).
   - A datum hole without a matching hole on the compared model is not an error: the alignment goes on with the other datums (as far as the priority
     allows) and the result says the hole was not found within N of the pin (`unused_datums`, `found` and `search` of each hole). Only when no datum can
     be used is it an error (which hole was not found within which distance of the pin).
@@ -2830,20 +2858,13 @@ The comments in config.ini are written in Japanese (authoritative). The settings
 | `[thinking_control]` | `after_tools` | List of tools covered by rule 4 (list form `["Read", "Grep"]`). Nonexistent tool names are warned about at startup | `THINKING_CONTROL_AFTER_TOOLS` |
 | `[thinking_control]` | `error_prefixes` | Leading strings of tool results considered errors by rule 2 (list form, default `["Error"]`; `ToolMessage.status="error"` is also covered) | `THINKING_CONTROL_ERROR_PREFIXES` |
 | `[thinking_control]` | `max_consecutive_reduced` | Number of consecutive steps before rule 3 works (0 or less disables it) | `THINKING_CONTROL_MAX_CONSECUTIVE_REDUCED` |
-| `[context_trim]` | `enabled` | Enables/disables truncating old `ToolMessage`s to reduce prefill delay | `CONTEXT_TRIM_ENABLED` |
-| `[context_trim]` | `trigger_total_tokens` | Threshold that triggers trimming (equivalent to trigger.value of `clear_tool_uses_20250919` in the Claude API's context editing). It does not kick in while the total_tokens of LLM calls is below this value. Once reached, trimming continues for the rest of that conversation (to prevent missing the prefix cache every time by repeatedly lifting and re-applying it). It is lifted when context compaction runs. 0 or less always kicks in | `CONTEXT_TRIM_TRIGGER_TOTAL_TOKENS` |
-| `[context_trim]` | `keep_recent_tool_iterations` | Number of most recent iterations kept in full (1 iteration = one round of the ReAct loop = one LLM call, counted by `AIMessage`s. Not counted by user messages — image follow-ups and various nudges are stacked as `HumanMessage`s, which would shift it. The `ToolMessage`s corresponding to parallel tool_calls are not split within the same iteration) | `CONTEXT_TRIM_KEEP_RECENT_TOOL_ITERATIONS` |
-| `[context_trim]` | `trim_ai_messages` | Whether to truncate not only `ToolMessage`s but also `AIMessage`s (the model's own reasoning text and tool_call arguments). With usages like copying file contents into the code argument of `execute_python_code`, truncating only the `ToolMessage` side does not stop the input per request from growing, so it is enabled by default | `CONTEXT_TRIM_AI_MESSAGES` |
-| `[context_trim]` | `keep_recent_ai_iterations` | Number of most recent iterations kept in full (the same method as `keep_recent_tool_iterations`, an independent value; meaningful only with `trim_ai_messages=true`) | `CONTEXT_TRIM_KEEP_RECENT_AI_ITERATIONS` |
-| `[context_trim]` | `truncated_max_chars` | Maximum characters kept of truncated `ToolMessage`s | `CONTEXT_TRIM_TRUNCATED_MAX_CHARS` |
-| `[context_trim]` | `duplicate_guard_tool_max_chars` | Truncation length applied only to `ToolMessage`s of Read/Glob/Grep/json_query/analyze_image (the tools covered by `[file_tools_duplicate_guard]`) (used instead of `truncated_max_chars`) | `CONTEXT_TRIM_DUPLICATE_GUARD_TOOL_MAX_CHARS` |
 | `[context_compaction]` | `enabled` | Enables/disables automatic summarization and compaction of the conversation history (equivalent to Claude Code's compact) | `CONTEXT_COMPACTION_ENABLED` |
 | `[context_compaction]` | `token_threshold` | Condition to compact when the main agent's cumulative token count (reset to 0 each time compaction fires) exceeds this value (not a per-request limit) | `CONTEXT_COMPACTION_TOKEN_THRESHOLD` |
 | `[context_compaction]` | `single_request_token_threshold` | Condition to compact when the total_tokens of the most recent LLM call exceeds this value (OR with the cumulative condition) | `CONTEXT_COMPACTION_SINGLE_REQUEST_TOKEN_THRESHOLD` |
-| `[context_compaction]` | `keep_recent_iterations` | Number of most recent iterations kept whole when compacting (the same unit as `keep_recent_tool_iterations` of `[context_trim]`). Separately, an internal limit "always keep everything from the last `HumanMessage` onward verbatim" is applied on top (not applied when it would leave nothing to compact, since the chance to compact would be lost altogether) | `CONTEXT_COMPACTION_KEEP_RECENT_ITERATIONS` |
+| `[context_compaction]` | `keep_recent_iterations` | Number of most recent iterations kept whole when compacting (1 iteration = one round of the ReAct loop = one LLM call). Separately, an internal limit "always keep everything from the last `HumanMessage` onward verbatim" is applied on top (not applied when it would leave nothing to compact, since the chance to compact would be lost altogether) | `CONTEXT_COMPACTION_KEEP_RECENT_ITERATIONS` |
 | `[context_compaction]` | `min_messages_to_compact` | Safety valve: do not compact if the whole conversation has fewer messages than this | `CONTEXT_COMPACTION_MIN_MESSAGES_TO_COMPACT` |
 | `[context_compaction]` | `compaction_prompt_path` | Path of the prompt text (Markdown) instructing the summary | `CONTEXT_COMPACTION_PROMPT_PATH` |
-| `[context_compaction]` | `summary_source_max_chars` | Number of characters to which old `ToolMessage`s being summarized are truncated before being passed to the summarizing LLM (separate from `[context_trim]`) | `CONTEXT_COMPACTION_SUMMARY_SOURCE_MAX_CHARS` |
+| `[context_compaction]` | `summary_source_max_chars` | Number of characters to which old `ToolMessage`s being summarized are truncated before being passed to the summarizing LLM | `CONTEXT_COMPACTION_SUMMARY_SOURCE_MAX_CHARS` |
 | `[context_compaction]` | `skill_reattach_max_chars_per_skill` | Maximum characters per skill when reattaching `read_skill` results (skill bodies) that fell within the summarized part after the summary (shared by sub-agents) | `CONTEXT_COMPACTION_SKILL_REATTACH_MAX_CHARS_PER_SKILL` |
 | `[context_compaction]` | `skill_reattach_total_max_chars` | Maximum characters of the whole reattachment above. Older skills that do not fit are only listed by name | `CONTEXT_COMPACTION_SKILL_REATTACH_TOTAL_MAX_CHARS` |
 | `[context_compaction]` | `pre_note_threshold` | Threshold of the total_tokens of the most recent LLM call at which, before compaction fires, a warning message urging writing to `write_thread_note` is injected (0 or less disables it) | `CONTEXT_COMPACTION_PRE_NOTE_THRESHOLD` |
@@ -3181,7 +3202,7 @@ an "Add instruction" button appears next to the stop button instead of the send 
   looked frozen. After waiting, the "generating" state is sent again.
 - **Relation to context compaction**: compaction protects "everything from the last user message on" from being summarized, but
   a mid-turn additional instruction is not used as that starting point (otherwise the request itself would be summarized away;
-  `find_last_user_message_cut_index` in `src/context_trim.py`). The instruction comes after the request, so it stays verbatim.
+  `find_last_user_message_cut_index` in `src/message_history.py`). The instruction comes after the request, so it stays verbatim.
 - **How it works**: the frontend (`frontend/src/components/Composer.tsx`) posts to `POST /locohane/threads/{id}/inject`
   (unlike the other `/locohane/threads*` routes, it is registered even with `[thread_store] enabled = false`), and
   `src/user_injection.py` puts it in a per-thread queue (accepting only while a turn runs; 409 when closed). Right before the
@@ -3255,7 +3276,12 @@ The left sidebar of the `config.ini` tab has preset buttons that narrow the disp
 `admin/static/admin.js`.
 
 - **Parallelism**: `[llm] max_concurrent_requests`, `[graph] max_parallel`, `[subagent] max_parallel`
-- **Token control**: `[graph] token_guard_soft_threshold`, `[subagent] token_guard_soft_threshold`, `token_guard_hard_threshold`, `[context_trim] enabled`, `trigger_total_tokens`, `[context_compaction] enabled`, `token_threshold`, `single_request_token_threshold`, `pre_note_threshold`
+- **Token control**: `[graph] token_guard_soft_threshold`, `[subagent] token_guard_soft_threshold`, `token_guard_hard_threshold`, `[context_compaction] enabled`, `token_threshold`, `single_request_token_threshold`, `pre_note_threshold`
+- **Chat starters**: `prompts` (Japanese), `prompts_en` (English) and `max_buttons` of `[chat_starters]`. At the top, a table shows the
+  Japanese and English starter prompts side by side by position; a row that exists in only one language can be translated into the other
+  with "AI translate" (per row) or "AI translate all missing ones" (`POST /api/instances/{name}/config/translate-starters` in
+  `admin/memories.py`; the LLM is the same as for memory translation, "LLM for answers" in the admin settings; it only fills the fields and
+  does not save)
 - **Skills**: `[paths] project_locohane_dir`, `[subagent] agent_type_run_script_allowlist`, `[main_agent_tool_guard] allow_entries`, `[plan] plan_approval_exempt_scripts`, each key of `[skill_creator]`, `[skill_lab] instance_locohane_dir`
 - **Vector DB**: `enabled`, `backend`, `distance`, `qdrant_url`, `qdrant_preset`, `embedding_url`, `local_embedding_model`, `local_embedding_device`, `local_embedding_device_id`, `local_embedding_ram_limit_mb`, `local_embedding_vram_limit_mb`, `local_embedding_threads`, `local_embedding_max_tokens`, `embedding_routing_strategy`, `embedding_max_retries`, `search_embedding_max_retries`, `embedding_retry_interval_seconds`, `embedding_encoding_format`, `query_prefix`, `document_prefix`, `image_input`, `image_input_extensions`, `embedded_images`, `embedded_image_min_px`, `image_dpi`, `office_timeout_seconds`, `ingest_temp_dir`, `ingest_workers`, `ingest_processes`, `ingest_embed_requests`, `scan_workers`, `max_files_per_collection`, `chunk_size`, `chunk_overlap`, `max_file_mb`, `top_k`, `max_result_chars`, `min_score`, `image_min_score`, `path_min_score`, `rrf_weight_text`, `rrf_weight_keyword`, `rrf_weight_image`, `rrf_weight_path_keyword` of `[vector_db]`
 

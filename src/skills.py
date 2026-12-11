@@ -138,7 +138,7 @@ def _parse_frontmatter(text: str) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
-# read_skill の戻り値を囲むタグ。context_trim（切り詰め保護）・context_compaction
+# read_skill の戻り値を囲むタグ。context_compaction
 # （圧縮後の再添付）が「どのスキルの本文か」をこの開始タグから判定するため、
 # 書式は wrap_skill_content()/skill_content_name() の組でのみ扱う。
 _SKILL_CONTENT_OPEN_RE = re.compile(r'^<skill_content name="([^"]+)">')

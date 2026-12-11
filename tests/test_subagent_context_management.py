@@ -1,8 +1,8 @@
-"""サブエージェントにも [context_trim]/[context_compaction] を適用する変更の回帰テスト。
+"""サブエージェントにも [context_compaction] を適用する変更の回帰テスト。
 
 Claude Codeがメイン会話・サブエージェントでコンテキスト管理機能の有無を
 区別しない方式に倣い、src/subagent.py の run_subagent にも同じロジックを
-適用した（要望: 「context_trimとcontext_compactionをサブエージェントにも」）。
+適用した。
 """
 
 import pytest
@@ -12,14 +12,12 @@ from langchain_core.tools import tool
 
 from src import subagent
 from src.context_compaction import _PRE_NOTE_MARKER
-from src.subagent import _build_llm_input
 
 
 @dataclass
 class _FakeConfig:
-    """_build_llm_input/run_subagent が実際に参照するのは context_trim_subagent_*/
-    context_compaction_subagent_* 側（[context_trim.subagent]/
-    [context_compaction.subagent] 導入後の src/subagent.py の実装。config.py
+    """run_subagent が実際に参照するのは context_compaction_subagent_* 側
+    （[context_compaction.subagent] 導入後の src/subagent.py の実装。config.py
     docstring参照）。run_subagent 内の _subagent_compaction_config が
     dataclasses.replace() を使うため、このフェイクも dataclass にする必要があり
     （通常クラスだと "replace() should be called on dataclass instances" で
@@ -38,13 +36,6 @@ class _FakeConfig:
     subagent_empty_response_max_retries: int = 0
     subagent_token_guard_enabled: bool = False
     track_token_usage: bool = False
-    context_trim_subagent_enabled: bool = True
-    context_trim_subagent_keep_recent_tool_iterations: int = 0
-    context_trim_subagent_truncated_max_chars: int = 20
-    context_trim_subagent_duplicate_guard_tool_max_chars: int = 20
-    context_trim_subagent_ai_messages: bool = False
-    context_trim_subagent_keep_recent_ai_iterations: int = 0
-    context_trim_subagent_trigger_total_tokens: int = 0
     context_compaction_enabled: bool = False
     context_compaction_token_threshold: int = 0
     context_compaction_single_request_token_threshold: int = 0
@@ -70,51 +61,6 @@ class _FakeConfig:
     subagent_token_guard_soft_threshold: int = 999999999
     subagent_token_guard_hard_threshold: int = 999999999
     subagent_token_guard_soft_warning_text: str = ""
-
-
-def test_build_llm_input_trims_old_tool_messages_without_mutating_original() -> None:
-    """context_trim_enabled=True なら、古い ToolMessage を切り詰めたコピーを返し、
-    呼び出し元の messages 本体（run_subagent の永続履歴）は書き換えない。
-
-    サブエージェントの会話は通常ユーザーターン（HumanMessage）が1件しか
-    無い（1回のタスク指示の中で何度もツール呼び出しを繰り返す構造）ため、
-    find_iteration_cut_index()のフォールバック（ツール往復単位のカウント）が
-    効くよう、3回分のラウンドトリップ（各ToolMessageに対応するAIMessage.
-    tool_callsを含む現実的な構造）を用意し、keep_recent_tool_iterations=2で
-    直近2往復（c0, c1）は全文保持、最古の往復（c_old）だけ切り詰められる
-    ことを確認する。
-    """
-    long_content = "x" * 1000
-    messages = [
-        SystemMessage(content="sp"),
-        HumanMessage(content="task"),
-        AIMessage(content="", tool_calls=[{"name": "Read", "args": {}, "id": "c_old"}]),
-        ToolMessage(content=long_content, name="Read", tool_call_id="c_old"),
-        AIMessage(content="解釈", tool_calls=[{"name": "Read", "args": {}, "id": "c0"}]),
-        ToolMessage(content=long_content, name="Read", tool_call_id="c0"),
-        AIMessage(content="", tool_calls=[{"name": "Read", "args": {}, "id": "c1"}]),
-        ToolMessage(content=long_content, name="Read", tool_call_id="c1"),
-    ]
-    config = _FakeConfig()
-    config.context_trim_subagent_keep_recent_tool_iterations = 2
-
-    llm_input = _build_llm_input(messages, config)
-
-    # 最古の往復（c_old）は切り詰められ、直近2往復（c0, c1）は全文保持される。
-    assert llm_input[3].content != long_content
-    assert len(llm_input[3].content) < 1000
-    assert llm_input[5].content == long_content
-    assert llm_input[7].content == long_content
-    # 元の messages は書き換えられていない（永続履歴を守る context_trim の方針）。
-    assert messages[3].content == long_content
-
-
-def test_build_llm_input_noop_when_disabled() -> None:
-    config = _FakeConfig()
-    config.context_trim_subagent_enabled = False
-    messages = [SystemMessage(content="sp"), HumanMessage(content="task")]
-
-    assert _build_llm_input(messages, config) is messages
 
 
 class _ToolCallThenFinalModel:
@@ -159,7 +105,6 @@ async def test_compaction_excludes_leading_system_message(monkeypatch) -> None:
     システムプロンプトを失う（本テストが検知したい退行）。
     """
     config = _FakeConfig()
-    config.context_trim_subagent_enabled = False
     config.context_compaction_subagent_enabled = True
     config.context_compaction_subagent_keep_recent_iterations = 3
     config.track_token_usage = True
@@ -240,7 +185,6 @@ async def test_pre_note_nudge_injected_when_soft_threshold_not_reached(monkeypat
     テストはその回帰防止）。
     """
     config = _FakeConfig()
-    config.context_trim_subagent_enabled = False
     config.track_token_usage = True
     config.subagent_token_guard_enabled = True
     config.subagent_token_guard_soft_threshold = 100000  # 到達しない水準
@@ -302,7 +246,6 @@ async def test_compaction_skipped_when_note_never_called(monkeypatch) -> None:
     Noneを返す（＝従来の見送りへフォールバックする）。
     """
     config = _FakeConfig()
-    config.context_trim_subagent_enabled = False
     config.context_compaction_subagent_enabled = True
     config.context_compaction_subagent_keep_recent_iterations = 3
     config.track_token_usage = True
@@ -348,7 +291,6 @@ async def test_force_write_thread_note_runs_before_skipping_compaction(monkeypat
     圧縮まで到達することで、強制実行が効いていることを確認する。
     """
     config = _FakeConfig()
-    config.context_trim_subagent_enabled = False
     config.context_compaction_subagent_enabled = True
     config.context_compaction_subagent_keep_recent_iterations = 3
     config.track_token_usage = True
@@ -411,7 +353,6 @@ async def test_compaction_forced_after_max_skips(monkeypatch) -> None:
     コンテキスト上限に張り付くのを防ぐ）。
     """
     config = _FakeConfig()
-    config.context_trim_subagent_enabled = False
     config.context_compaction_subagent_enabled = True
     config.context_compaction_subagent_keep_recent_iterations = 3
     config.track_token_usage = True
@@ -453,7 +394,6 @@ async def test_pre_note_nudge_not_injected_when_soft_threshold_reached(monkeypat
     矛盾するのを避けるsrc/graph.pyと同じ排他方針の回帰）。
     """
     config = _FakeConfig()
-    config.context_trim_subagent_enabled = False
     config.track_token_usage = True
     config.subagent_token_guard_enabled = True
     config.subagent_token_guard_soft_threshold = 1000  # 到達する水準
@@ -498,7 +438,6 @@ async def test_hard_threshold_triggers_without_prior_soft_warning(monkeypatch) -
     事象があった。この回帰テスト）。
     """
     config = _FakeConfig()
-    config.context_trim_subagent_enabled = False
     config.track_token_usage = True
     config.subagent_token_guard_enabled = True
     config.subagent_token_guard_soft_threshold = 100000
@@ -540,7 +479,6 @@ async def test_hard_threshold_triggers_without_prior_soft_warning(monkeypatch) -
 async def test_hard_threshold_without_on_cancelled_still_truncates(monkeypatch) -> None:
     """on_cancelled未指定でも例外なく打ち切りメッセージが返る。"""
     config = _FakeConfig()
-    config.context_trim_subagent_enabled = False
     config.track_token_usage = True
     config.subagent_token_guard_enabled = True
     config.subagent_token_guard_soft_threshold = 100000
