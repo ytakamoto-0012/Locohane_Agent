@@ -66,6 +66,8 @@ function NumberField({
   max,
   wide,
   narrow,
+  inline,
+  unit,
   onChange
 }: {
   label: string;
@@ -78,10 +80,14 @@ function NumberField({
   wide?: boolean;
   /** 2 つを右のパネルの 1 行に並べられるよう、欄を狭くする（光源の幅・高さ）。 */
   narrow?: boolean;
+  /** 右のパネルでも 1 行を占めず、続く欄と横に並べる（光源の位置の X・Y・Z）。 */
+  inline?: boolean;
+  /** 欄の右に添える単位。 */
+  unit?: string;
   onChange: (v: number) => void;
 }) {
   return (
-    <label className="cad-viewer-chip cad-viewer-num" title={title ?? label}>
+    <label className={`cad-viewer-chip cad-viewer-num${narrow ? ' cad-viewer-num-half' : ''}${inline ? ' cad-viewer-num-inline' : ''}`} title={title ?? label}>
       {label}
       <NumberInput
         value={value}
@@ -92,6 +98,7 @@ function NumberField({
         style={wide ? { width: '8em' } : narrow ? { width: '4.5em' } : undefined}
         onChange={onChange}
       />
+      {unit && <span className="cad-viewer-unit">{unit}</span>}
     </label>
   );
 }
@@ -336,6 +343,7 @@ export function AnalysisSettingsRow(p: SettingsProps) {
               <NumberField
                 key={axis}
                 label={axis}
+                inline
                 title={t('cad.zebra.offsetTitle', { axis })}
                 value={z.planeOffset[i]}
                 step={offsetStep(z.planeOffset)}
@@ -419,6 +427,7 @@ export function AnalysisSettingsRow(p: SettingsProps) {
       </div>
     );
   }
+  const rangeUnit = p.units !== 'unknown' && p.units ? (p.mode === 'curvature' ? `1/${p.units}` : p.units) : undefined;
   return (
     <div className="cad-viewer-measure-bar cad-viewer-analysis-bar" role="group" aria-label={t(`cad.analysis.${p.mode}` as MessageKey)}>
       {p.mode === 'curvature' ? (
@@ -454,9 +463,9 @@ export function AnalysisSettingsRow(p: SettingsProps) {
             value={p.curvSmooth}
             step={1}
             min={0}
+            unit={p.units !== 'unknown' && p.units ? p.units : undefined}
             onChange={(v) => p.onCurvSmooth(Math.max(0, v))}
           />
-          {p.units !== 'unknown' && p.units && <span className="cad-viewer-unit">{p.units}</span>}
           {p.curvSmoothState.kind === 'busy' && (
             <span className="cad-viewer-unit" role="status">
               <span className="cad-viewer-spinner" aria-hidden="true" />
@@ -500,8 +509,8 @@ export function AnalysisSettingsRow(p: SettingsProps) {
         />
       )}
       <span className="cad-viewer-sep" />
-      <NumberField label={t('cad.range.min')} value={p.range.min} step={rangeStep(p.range)} wide onChange={(v) => p.onRange(changeRange(p, 'min', v))} />
-      <NumberField label={t('cad.range.max')} value={p.range.max} step={rangeStep(p.range)} wide onChange={(v) => p.onRange(changeRange(p, 'max', v))} />
+      <NumberField label={t('cad.range.min')} value={p.range.min} step={rangeStep(p.range)} wide unit={rangeUnit} onChange={(v) => p.onRange(changeRange(p, 'min', v))} />
+      <NumberField label={t('cad.range.max')} value={p.range.max} step={rangeStep(p.range)} wide unit={rangeUnit} onChange={(v) => p.onRange(changeRange(p, 'max', v))} />
       {p.linkable && (
         <button
           type="button"
@@ -524,7 +533,6 @@ export function AnalysisSettingsRow(p: SettingsProps) {
       <button type="button" className={`cad-viewer-chip${p.range.auto ? ' active' : ''}`} title={t('cad.range.autoTitle')} onClick={p.onAutoRange}>
         {t('cad.range.auto')}
       </button>
-      {p.units !== 'unknown' && <span className="cad-viewer-unit">{p.mode === 'curvature' ? `1/${p.units}` : p.units}</span>}
       <span className="cad-viewer-sep" />
       <label className="cad-viewer-chip" title={t('cad.range.outTitle')}>
         <input type="checkbox" checked={p.outOfRange.on} onChange={(e) => p.onOutOfRange({ ...p.outOfRange, on: e.target.checked })} />
@@ -658,10 +666,19 @@ export function PanelCheckRow(p: {
         value={s.length}
         step={10}
         min={0.001}
+        unit={unit || undefined}
         onChange={(v) => v > 0 && p.onSettings({ ...s, length: v })}
       />
       {!gauge && (
-        <NumberField label={t('cad.panel.width')} title={t('cad.panel.widthTitle')} value={s.width} step={5} min={0} onChange={(v) => p.onSettings({ ...s, width: Math.max(0, v) })} />
+        <NumberField
+          label={t('cad.panel.width')}
+          title={t('cad.panel.widthTitle')}
+          value={s.width}
+          step={5}
+          min={0}
+          unit={unit || undefined}
+          onChange={(v) => p.onSettings({ ...s, width: Math.max(0, v) })}
+        />
       )}
       <NumberField
         label={t('cad.panel.smoothRadius')}
@@ -669,9 +686,9 @@ export function PanelCheckRow(p: {
         value={s.smoothRadius ?? 0}
         step={1}
         min={0}
+        unit={unit || undefined}
         onChange={(v) => p.onSettings({ ...s, smoothRadius: Math.max(0, v) })}
       />
-      {unit && <span className="cad-viewer-unit">{unit}</span>}
       <span className="cad-viewer-sep" />
       <label className="cad-viewer-chip" title={t('cad.panel.directionTitle')}>
         {t('cad.panel.direction')}

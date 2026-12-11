@@ -1988,6 +1988,12 @@ and does not stop at the top or bottom; in exchange, the up direction is not kep
   Nothing is captured when the instruction is empty or the setting is 0 or less.
   When the field is left empty, the return value has `next_step` instead, telling the LLM that unless the earlier request said what to do with the
   selection, it should not read the selection file or call any tool or sub-agent, and should just report the selection briefly and wait.
+- **Top menu layout**: the first row is for selection (kind of element / box selection mode / select all, same color, connected faces and other
+  operations / value labels / hide and show / face orientation (normals)), with undo and redo at its right end. The second row holds the view
+  (view buttons, fit all, rotation center, origin axes) / measure, section and align / surface analysis (PMI, difference, zebra, curvature,
+  deviation, 3-point gauge, stoning) / split, with AI, Panel and expand at its right end. Each group of buttons is framed. The "Hole" and
+  "Outline" conditions (Normal ±, Size ±, Sew ±) appear tinted right next to the kind buttons in the same frame. In the right panel, input
+  fields and check boxes are laid out one per line (name on the left, field on the right), and setting groups are separated by thin lines.
 - **Undo / Redo**: undoes or redoes changes to the selection, colors, hidden parts, per-kind display and attribute edits one at a time (buttons and
   Ctrl+Z / Ctrl+Y, Ctrl+Shift+Z; the keys work only while the pointer is over the viewer or the focus is inside it, and inside text fields the browser's
   own undo is used). Typing in an attribute field within 1 second counts as one change. The view (rotation, zoom) is not undone. Up to 200 steps are kept

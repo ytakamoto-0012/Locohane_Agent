@@ -868,29 +868,108 @@
   box-shadow: 0 10px 40px rgba(0, 0, 0, 0.25);
 }
 
+/* 上のメニュー（CadViewerBar.tsx）。1 段目は選択（右端に元に戻す・やり直す）、2 段目は視点・ツール・表面の解析
+   （右端に AI・パネル・拡大）。段の中のボタンは役割ごとに枠で囲んだまとまり（.cad-viewer-group）に分ける。 */
 .cad-viewer-toolbar {
   display: flex;
   flex-wrap: wrap;
+  align-items: flex-start;
   gap: 6px;
 }
 
-.cad-viewer-history,
 .cad-viewer-modes,
 .cad-viewer-views,
 .cad-viewer-panels {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  align-items: center;
+  gap: 6px;
+}
+
+/* 選択・表示の段は残りの幅いっぱいに広げ（中で折り返す）、元に戻す・パネルをその段の右端に置く。 */
+.cad-viewer-modes,
+.cad-viewer-views {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.cad-viewer-history,
+.cad-viewer-panels {
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+
+/* 1 段目と 2 段目の切れ目。 */
+.cad-viewer-break {
+  flex-basis: 100%;
+  height: 0;
+}
+
+/* ボタンのまとまり。枠の中のボタンは枠を消し、押されているものだけ色を付ける。 */
+.cad-viewer-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-muted);
+}
+
+.cad-viewer-group-items {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+
+.cad-viewer-group .cad-viewer-chip {
+  border-color: transparent;
+  background: transparent;
+  border-radius: var(--radius-sm);
+}
+
+.cad-viewer-group .cad-viewer-chip:hover:not(:disabled) {
+  border-color: var(--border);
+  background: var(--surface);
+}
+
+.cad-viewer-group .cad-viewer-chip.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+/* まとまりの先頭の小さな見出し（法線）。押せるものと見分けるため枠を付けない。 */
+.cad-viewer-group-label {
+  padding: 0 4px 0 6px;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+/* 入力欄の付いた項目（折れ角・穴の条件・縫合）はボタンではないので、なぞっても枠を出さない。 */
+.cad-viewer-group label.cad-viewer-chip:hover,
+.cad-viewer-group span.cad-viewer-chip:hover {
+  border-color: transparent;
+  background: transparent;
+}
+
+/* 穴・外周の条件。種類のボタンと同じ枠の中、選んでいる種類のすぐ右に色を付けて出す。 */
+.cad-viewer-group-context {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  margin-left: 2px;
+  padding: 0 2px 0 6px;
+  border-left: 2px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
 }
 
 /* まとまりを開くボタン（幅の狭い画面だけ。下の @media で出す）。 */
 .cad-viewer-menu {
   display: none;
-}
-
-/* 元に戻す・選択は左、視点の操作は右に寄せる。 */
-.cad-viewer-views {
-  margin-left: auto;
 }
 
 .cad-viewer-chip {
@@ -1186,13 +1265,94 @@
   width: 250px;
 }
 
-/* 縦長のパネルでは、行の中の区切り線を改行として使う（設定のまとまりごとに行を分ける）。 */
+/* 縦長のパネルでは、行の中の区切り線を細い横線にして、設定のまとまりごとに行を分ける。 */
 .cad-tools-panel .cad-viewer-sep {
   flex-basis: 100%;
   width: auto;
   height: 0;
-  margin: 2px 0;
+  margin: 4px 0;
+  border-top: 1px dashed var(--border);
   background: none;
+}
+
+/* 区切り線が続いたとき（間の項目が出ていないとき）は 1 本にする。 */
+.cad-tools-panel .cad-viewer-sep + .cad-viewer-sep {
+  display: none;
+}
+
+/* パネルの見出しは帯にして、どこからどこまでが 1 つの設定かを分かりやすくする。 */
+.cad-tools-panel > section > h4 {
+  margin: 0 -8px 6px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-muted);
+  font-size: 12px;
+}
+
+.cad-tools-panel > section + section {
+  margin-top: 10px;
+  padding-top: 0;
+  border-top: none;
+}
+
+/* パネルの中のボタンは角を小さくして、行の中で押せるものだけが目立つようにする。 */
+.cad-tools-panel .cad-viewer-chip {
+  border-radius: var(--radius-sm);
+}
+
+/* 入力欄・チェックボックス・選択肢の付いた項目はボタン風の枠をやめ、1 行 1 項目のフォームにする
+   （名前は左、欄は右にそろえる）。光源の幅・高さのような対の欄は 2 つで 1 行、X・Y・Z は横に並べる。 */
+.cad-tools-panel label.cad-viewer-chip {
+  display: flex;
+  flex: 1 1 100%;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 2px 0;
+  border: none;
+  border-radius: 0;
+  background: none;
+  cursor: default;
+}
+
+.cad-tools-panel label.cad-viewer-chip.cad-viewer-num-half {
+  flex-basis: calc(50% - 4px);
+}
+
+.cad-tools-panel label.cad-viewer-chip.cad-viewer-num-inline {
+  flex: 0 1 auto;
+}
+
+.cad-tools-panel label.cad-viewer-chip > input:not([type='checkbox']):not([type='radio']),
+.cad-tools-panel label.cad-viewer-chip > select {
+  margin-left: auto;
+}
+
+.cad-tools-panel label.cad-viewer-chip.cad-viewer-num-inline > input {
+  margin-left: 0;
+}
+
+.cad-tools-panel label.cad-viewer-chip:has(> input[type='checkbox']) {
+  cursor: pointer;
+}
+
+.cad-tools-panel label.cad-viewer-chip > select {
+  max-width: 60%;
+  padding: 1px 4px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: inherit;
+  font-size: 12px;
+}
+
+/* 基準穴のボタンとピンの直径の欄は 1 行に並べる。 */
+.cad-tools-panel .cad-viewer-datum-hole:has(.cad-viewer-num) {
+  flex: 1 1 100%;
+}
+
+.cad-tools-panel label.cad-viewer-chip > .cad-viewer-unit {
+  min-width: 2.5em;
 }
 
 .cad-tools-panel .cad-viewer-measures {
@@ -3629,8 +3789,13 @@
     gap: 3px;
   }
 
+  /* 1 段目は まとまりを開くボタン・元に戻す・パネルの 1 行にする。 */
+  .cad-viewer-break {
+    display: none;
+  }
+
   .cad-viewer-panels {
-    margin-left: auto;
+    margin-left: 0;
   }
 
   /* 開いていないまとまりは隠す。開いたまとまりは 1 段目の下に幅いっぱいで出す。 */

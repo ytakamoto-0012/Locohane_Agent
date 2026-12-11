@@ -4203,14 +4203,6 @@ function CadViewerPanel({
     >
       {question && <div className="ask-form-question">{question}</div>}
       <div className="cad-viewer-toolbar">
-        <div className="cad-viewer-history">
-          <button type="button" className="cad-viewer-chip" title={t('cad.undoTitle')} aria-label={t('cad.undo')} disabled={!history.canUndo} onClick={history.undo}>
-            ↶<span className="cad-viewer-chip-text"> {t('cad.undo')}</span>
-          </button>
-          <button type="button" className="cad-viewer-chip" title={t('cad.redoTitle')} aria-label={t('cad.redo')} disabled={!history.canRedo} onClick={history.redo}>
-            ↷<span className="cad-viewer-chip-text"> {t('cad.redo')}</span>
-          </button>
-        </div>
         {/* 幅の狭い画面だけ出す（styles.css）。ボタンのまとまりを 1 つずつ開いて、上のメニューを 1 段に収める。 */}
         <div className="cad-viewer-menu">
           {(['select', 'view'] as const).map((g) => (
@@ -4226,113 +4218,132 @@ function CadViewerPanel({
             </button>
           ))}
         </div>
-        <div
-          className={`cad-viewer-modes${menuGroup === 'select' ? ' cad-viewer-group-open' : ''}`}
-          role="radiogroup"
-          aria-label={t('cad.selectKind')}
-        >
-          {kinds.map((k) => (
-            <button
-              key={k}
-              type="button"
-              role="radio"
-              aria-checked={mode === k}
-              className={`cad-viewer-chip${mode === k && !measureTool && !valueModeOn ? ' active' : ''}`}
-              onClick={() => {
-                setMode(k);
-                chooseMeasureTool(null);
-                leaveValueMode();
-              }}
-            >
-              {t(KIND_LABEL[k])}
+        {/* 1 段目: 選択。ボタンは役割ごとに枠で囲んだまとまり（.cad-viewer-group）に分ける。 */}
+        <div className={`cad-viewer-modes${menuGroup === 'select' ? ' cad-viewer-group-open' : ''}`}>
+          {/* 選ぶ要素の種類。穴・外周の条件（法線の角度差・大きさ・縫合）は、そのボタンのすぐ右に同じ枠の中で出す。 */}
+          <div className="cad-viewer-group">
+            <span className="cad-viewer-group-items" role="radiogroup" aria-label={t('cad.selectKind')}>
+              {kinds.map((k) => (
+                <button
+                  key={k}
+                  type="button"
+                  role="radio"
+                  aria-checked={mode === k}
+                  className={`cad-viewer-chip${mode === k && !measureTool && !valueModeOn ? ' active' : ''}`}
+                  onClick={() => {
+                    setMode(k);
+                    chooseMeasureTool(null);
+                    leaveValueMode();
+                  }}
+                >
+                  {t(KIND_LABEL[k])}
+                </button>
+              ))}
+            </span>
+            {(mode === 'hole' || (canSew && mode === 'outer')) && (
+              <span className="cad-viewer-group-context" role="group" aria-label={t(mode === 'hole' ? 'cad.group.holeOptions' : 'cad.group.outerOptions')}>
+                {mode === 'hole' && (
+                  <label className="cad-viewer-chip cad-viewer-hole-angle" title={t('cad.holeAngleTitle')}>
+                    {t('cad.holeAngle')}
+                    <NumberInput min={0} max={90} step={0.5} value={holeAngle} aria-label={t('cad.holeAngleTitle')} onChange={setHoleAngle} />°
+                  </label>
+                )}
+                {mode === 'hole' && (
+                  <label className="cad-viewer-chip cad-viewer-hole-size" title={t('cad.holeSizeTitle')}>
+                    <input type="checkbox" checked={holeSizeOn} aria-label={t('cad.holeSizeToggle')} onChange={(e) => setHoleSizeOn(e.target.checked)} />
+                    {t('cad.holeSize')}
+                    <NumberInput min={0} step={0.1} value={holeSize} disabled={!holeSizeOn} aria-label={t('cad.holeSizeTitle')} onChange={setHoleSize} />
+                  </label>
+                )}
+                {canSew && (
+                  <span className="cad-viewer-chip cad-viewer-sew" title={sewText || t('cad.sewTitle')}>
+                    {t('cad.sewTol')}
+                    <NumberInput
+                      min={0}
+                      step={0.1}
+                      value={sewTol}
+                      aria-label={t('cad.sewTitle')}
+                      disabled={sewState.kind === 'sewing' || !!closing}
+                      onChange={setSewTol}
+                      onEnter={(v) => void sew(v)}
+                    />
+                    <button type="button" className="cad-viewer-chip" disabled={sewState.kind === 'sewing' || !!closing} onClick={() => void sew(sewTol)}>
+                      {sewState.kind === 'sewing' ? t('cad.sewing') : t('cad.sew')}
+                    </button>
+                    {appliedSew > 0 && (
+                      <button
+                        type="button"
+                        className="cad-viewer-chip"
+                        title={t('cad.unsewTitle')}
+                        disabled={sewState.kind === 'sewing' || !!closing}
+                        onClick={() => void sew(0)}
+                      >
+                        {t('cad.unsew')}
+                      </button>
+                    )}
+                  </span>
+                )}
+              </span>
+            )}
+          </div>
+          <div className="cad-viewer-group" role="radiogroup" aria-label={t('cad.group.boxMode')}>
+            {BOX_MODES.map((b) => (
+              <button
+                key={b.id}
+                type="button"
+                role="radio"
+                aria-checked={boxMode === b.id}
+                title={t(b.title)}
+                className={`cad-viewer-chip${boxMode === b.id && !measureTool && !valueModeOn ? ' active' : ''}`}
+                onClick={() => {
+                  setBoxMode(b.id);
+                  chooseMeasureTool(null);
+                  leaveValueMode();
+                }}
+              >
+                {t(b.label)}
+              </button>
+            ))}
+          </div>
+          <div className="cad-viewer-group" role="group" aria-label={t('cad.group.selectOps')}>
+            <button type="button" className="cad-viewer-chip" title={t('cad.selectAllTitle')} onClick={selectAll}>
+              {t('cad.selectAll')}
             </button>
-          ))}
-          <span className="cad-viewer-sep" />
-          {BOX_MODES.map((b) => (
-            <button
-              key={b.id}
-              type="button"
-              role="radio"
-              aria-checked={boxMode === b.id}
-              title={t(b.title)}
-              className={`cad-viewer-chip${boxMode === b.id && !measureTool && !valueModeOn ? ' active' : ''}`}
-              onClick={() => {
-                setBoxMode(b.id);
-                chooseMeasureTool(null);
-                leaveValueMode();
-              }}
-            >
-              {t(b.label)}
+            <button type="button" className="cad-viewer-chip" title={t('cad.deselectAllTitle')} disabled={selection.length === 0} onClick={() => setSelection([])}>
+              {t('cad.deselectAll')}
             </button>
-          ))}
-          <button type="button" className="cad-viewer-chip" title={t('cad.selectAllTitle')} onClick={selectAll}>
-            {t('cad.selectAll')}
-          </button>
-          <button
-            type="button"
-            className="cad-viewer-chip"
-            title={t('cad.deselectAllTitle')}
-            disabled={selection.length === 0}
-            onClick={() => setSelection([])}
-          >
-            {t('cad.deselectAll')}
-          </button>
-          <button
-            type="button"
-            className="cad-viewer-chip"
-            title={t('cad.sameColorTitle')}
-            disabled={!canSameColor}
-            onClick={() => selectSame('color')}
-          >
-            {t('cad.sameColor')}
-          </button>
-          {hasParts && (
-            <button
-              type="button"
-              className="cad-viewer-chip"
-              title={t('cad.samePartTitle')}
-              disabled={!canSamePart}
-              onClick={() => selectSame('part')}
-            >
-              {t('cad.samePart')}
+            <button type="button" className="cad-viewer-chip" title={t('cad.sameColorTitle')} disabled={!canSameColor} onClick={() => selectSame('color')}>
+              {t('cad.sameColor')}
             </button>
-          )}
-          {kinds.includes('face') && (
-            <button
-              type="button"
-              className="cad-viewer-chip"
-              title={t('cad.connectedFacesTitle')}
-              disabled={!canConnected}
-              onClick={selectConnected}
-            >
-              {t('cad.connectedFaces')}
-            </button>
-          )}
-          {kinds.includes('face') && faceAngles && (
-            <label className="cad-viewer-chip cad-viewer-hole-size" title={t('cad.connectedAngleTitle')}>
-              <input
-                type="checkbox"
-                checked={connectedAngleOn}
-                aria-label={t('cad.connectedAngleToggle')}
-                onChange={(e) => setConnectedAngleOn(e.target.checked)}
-              />
-              {t('cad.connectedAngle')}
-              <NumberInput
-                min={0}
-                max={180}
-                step={1}
-                value={connectedAngle}
-                disabled={!connectedAngleOn}
-                aria-label={t('cad.connectedAngleTitle')}
-                onChange={setConnectedAngle}
-              />
-              °
-            </label>
-          )}
+            {hasParts && (
+              <button type="button" className="cad-viewer-chip" title={t('cad.samePartTitle')} disabled={!canSamePart} onClick={() => selectSame('part')}>
+                {t('cad.samePart')}
+              </button>
+            )}
+            {kinds.includes('face') && (
+              <button type="button" className="cad-viewer-chip" title={t('cad.connectedFacesTitle')} disabled={!canConnected} onClick={selectConnected}>
+                {t('cad.connectedFaces')}
+              </button>
+            )}
+            {kinds.includes('face') && faceAngles && (
+              <label className="cad-viewer-chip cad-viewer-hole-size" title={t('cad.connectedAngleTitle')}>
+                <input type="checkbox" checked={connectedAngleOn} aria-label={t('cad.connectedAngleToggle')} onChange={(e) => setConnectedAngleOn(e.target.checked)} />
+                {t('cad.connectedAngle')}
+                <NumberInput
+                  min={0}
+                  max={180}
+                  step={1}
+                  value={connectedAngle}
+                  disabled={!connectedAngleOn}
+                  aria-label={t('cad.connectedAngleTitle')}
+                  onChange={setConnectedAngle}
+                />
+                °
+              </label>
+            )}
+          </div>
           {colormapOn && (
-            <>
-              <span className="cad-viewer-sep" />
-              {/* 値の吹き出し（カラーマップの間だけ）。オンの間は上の選択モードが効かないため、選択モードのボタンと切り替えで光らせる。 */}
+            <div className="cad-viewer-group" role="group" aria-label={t('cad.group.valueLabel')}>
               <button
                 type="button"
                 role="radio"
@@ -4368,238 +4379,208 @@ function CadViewerPanel({
               >
                 {t('cad.valueLabel.clear', { count: valueLabelCount })}
               </button>
-            </>
+            </div>
           )}
-          <span className="cad-viewer-sep" />
-          {hiddenSpace ? (
-            <>
+          <div className="cad-viewer-group" role="group" aria-label={t('cad.group.visibility')}>
+            {hiddenSpace ? (
+              <>
+                <button type="button" className="cad-viewer-chip active" title={t('cad.showSelectedTitle')} disabled={selection.length === 0} onClick={showSelected}>
+                  {t('cad.show')}
+                </button>
+                <button type="button" className="cad-viewer-chip" title={t('cad.showAllTitle')} disabled={hiddenCount === 0} onClick={showAll}>
+                  {t('cad.showAll')}
+                </button>
+                <button type="button" className="cad-viewer-chip" title={t('cad.showBackTitle')} onClick={() => leaveHiddenSpace()}>
+                  {t('cad.showBack')}
+                </button>
+              </>
+            ) : (
+              <>
+                <button type="button" className="cad-viewer-chip" title={t('cad.hideTitle')} disabled={selection.length === 0} onClick={hideSelected}>
+                  {t('cad.hide')}
+                </button>
+                <button type="button" className="cad-viewer-chip" title={t('cad.showTitle')} disabled={hiddenCount === 0} onClick={enterHiddenSpace}>
+                  {t('cad.show')}
+                </button>
+              </>
+            )}
+          </div>
+          {!hiddenSpace && saveId && kinds.includes('face') && (
+            <div className="cad-viewer-group cad-viewer-normals" role="group" aria-label={t('cad.group.normals')} title={normalsText || t('cad.normalsTitle')}>
+              <span className="cad-viewer-group-label">{t('cad.normals')}</span>
               <button
                 type="button"
-                className="cad-viewer-chip active"
-                title={t('cad.showSelectedTitle')}
-                disabled={selection.length === 0}
-                onClick={showSelected}
+                className="cad-viewer-chip"
+                title={t('cad.normalsFlipTitle')}
+                disabled={normalsState.kind === 'busy' || !!closing}
+                onClick={() => void changeNormals('flip')}
               >
-                {t('cad.show')}
+                {t('cad.normalsFlip')}
               </button>
-              <button type="button" className="cad-viewer-chip" title={t('cad.showAllTitle')} disabled={hiddenCount === 0} onClick={showAll}>
-                {t('cad.showAll')}
+              <button
+                type="button"
+                className="cad-viewer-chip"
+                title={t('cad.normalsUnifyTitle')}
+                disabled={normalsState.kind === 'busy' || !!closing}
+                onClick={() => void changeNormals('unify')}
+              >
+                {normalsState.kind === 'busy' ? t('cad.normalsBusy') : t('cad.normalsUnify')}
               </button>
-              <button type="button" className="cad-viewer-chip" title={t('cad.showBackTitle')} onClick={() => leaveHiddenSpace()}>
-                {t('cad.showBack')}
-              </button>
-            </>
-          ) : (
-            <>
-              <button type="button" className="cad-viewer-chip" title={t('cad.hideTitle')} disabled={selection.length === 0} onClick={hideSelected}>
-                {t('cad.hide')}
-              </button>
-              <button type="button" className="cad-viewer-chip" title={t('cad.showTitle')} disabled={hiddenCount === 0} onClick={enterHiddenSpace}>
-                {t('cad.show')}
-              </button>
-              {saveId && kinds.includes('face') && (
-                <span className="cad-viewer-chip cad-viewer-normals" title={normalsText || t('cad.normalsTitle')}>
-                  {t('cad.normals')}
-                  <button
-                    type="button"
-                    className="cad-viewer-chip"
-                    title={t('cad.normalsFlipTitle')}
-                    disabled={normalsState.kind === 'busy' || !!closing}
-                    onClick={() => void changeNormals('flip')}
-                  >
-                    {t('cad.normalsFlip')}
-                  </button>
-                  <button
-                    type="button"
-                    className="cad-viewer-chip"
-                    title={t('cad.normalsUnifyTitle')}
-                    disabled={normalsState.kind === 'busy' || !!closing}
-                    onClick={() => void changeNormals('unify')}
-                  >
-                    {normalsState.kind === 'busy' ? t('cad.normalsBusy') : t('cad.normalsUnify')}
-                  </button>
-                  <label title={t('cad.backFacesTitle')}>
-                    <input type="checkbox" checked={backFaces} onChange={(e) => setBackFaces(e.target.checked)} />
-                    {t('cad.backFaces')}
-                  </label>
-                </span>
-              )}
-            </>
-          )}
-          {mode === 'hole' && (
-            <label className="cad-viewer-chip cad-viewer-hole-angle" title={t('cad.holeAngleTitle')}>
-              {t('cad.holeAngle')}
-              <NumberInput min={0} max={90} step={0.5} value={holeAngle} aria-label={t('cad.holeAngleTitle')} onChange={setHoleAngle} />
-              °
-            </label>
-          )}
-          {mode === 'hole' && (
-            <label className="cad-viewer-chip cad-viewer-hole-size" title={t('cad.holeSizeTitle')}>
-              <input
-                type="checkbox"
-                checked={holeSizeOn}
-                aria-label={t('cad.holeSizeToggle')}
-                onChange={(e) => setHoleSizeOn(e.target.checked)}
-              />
-              {t('cad.holeSize')}
-              <NumberInput min={0} step={0.1} value={holeSize} disabled={!holeSizeOn} aria-label={t('cad.holeSizeTitle')} onChange={setHoleSize} />
-            </label>
-          )}
-          {canSew && (mode === 'hole' || mode === 'outer') && (
-            <span className="cad-viewer-chip cad-viewer-sew" title={sewText || t('cad.sewTitle')}>
-              {t('cad.sewTol')}
-              <NumberInput
-                min={0}
-                step={0.1}
-                value={sewTol}
-                aria-label={t('cad.sewTitle')}
-                disabled={sewState.kind === 'sewing' || !!closing}
-                onChange={setSewTol}
-                onEnter={(v) => void sew(v)}
-              />
-              <button type="button" className="cad-viewer-chip" disabled={sewState.kind === 'sewing' || !!closing} onClick={() => void sew(sewTol)}>
-                {sewState.kind === 'sewing' ? t('cad.sewing') : t('cad.sew')}
-              </button>
-              {appliedSew > 0 && (
-                <button type="button" className="cad-viewer-chip" title={t('cad.unsewTitle')} disabled={sewState.kind === 'sewing' || !!closing} onClick={() => void sew(0)}>
-                  {t('cad.unsew')}
-                </button>
-              )}
-            </span>
+              <label className="cad-viewer-chip" title={t('cad.backFacesTitle')}>
+                <input type="checkbox" checked={backFaces} onChange={(e) => setBackFaces(e.target.checked)} />
+                {t('cad.backFaces')}
+              </label>
+            </div>
           )}
         </div>
+        <div className="cad-viewer-history cad-viewer-group">
+          <button type="button" className="cad-viewer-chip" title={t('cad.undoTitle')} aria-label={t('cad.undo')} disabled={!history.canUndo} onClick={history.undo}>
+            ↶<span className="cad-viewer-chip-text"> {t('cad.undo')}</span>
+          </button>
+          <button type="button" className="cad-viewer-chip" title={t('cad.redoTitle')} aria-label={t('cad.redo')} disabled={!history.canRedo} onClick={history.redo}>
+            ↷<span className="cad-viewer-chip-text"> {t('cad.redo')}</span>
+          </button>
+        </div>
+        <span className="cad-viewer-break" aria-hidden="true" />
+        {/* 2 段目: 視点・ツール・表面の解析。 */}
         <div className={`cad-viewer-views${menuGroup === 'view' ? ' cad-viewer-group-open' : ''}`}>
-          {localAxes.length > 0 && (
-            <label className="cad-viewer-chip cad-viewer-coords" title={t('cad.coordsTitle')}>
-              {t('cad.coords')}
-              <select
-                value={localAxisId === null ? '' : String(localAxisId)}
-                aria-label={t('cad.coords')}
-                onChange={(e) => {
-                  const id = e.target.value === '' ? null : Number(e.target.value);
-                  setLocalAxisId(id);
-                  // 切り替えたら、その座標系の斜めの向きから見る（視点のボタンもその座標系になる）。
-                  const axis = id === null ? null : (localAxes[id] ?? null);
-                  sceneRef.current?.setLocalAxis(axis);
-                  sceneRef.current?.setView('iso');
-                }}
-              >
-                <option value="">{t('cad.coords.world')}</option>
-                {localAxes.map((a) => (
-                  <option key={a.id} value={String(a.id)}>
-                    {t('cad.coords.local', { id: a.id + 1 })}
-                    {a.rightHanded === false ? t('cad.coords.leftHanded') : ''}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          {VIEWS.map((v) => (
-            <button
-              key={v}
-              type="button"
-              className="cad-viewer-chip cad-viewer-view"
-              title={t(`cad.view.${v}` as MessageKey) + (localAxis ? " (X' Y' Z')" : '')}
-              onClick={() => sceneRef.current?.setView(v)}
-            >
-              {localAxis ? `${v.toUpperCase()}'` : v.toUpperCase()}
-            </button>
-          ))}
-          <button type="button" className="cad-viewer-chip" title={t('cad.fitTitle')} onClick={() => sceneRef.current?.fitAll()}>
-            {t('cad.fit')}
-          </button>
-          <button
-            type="button"
-            className={`cad-viewer-chip${pivotPicking ? ' active' : ''}`}
-            aria-pressed={pivotPicking}
-            title={t('cad.pivotTitle')}
-            onClick={() => {
-              setPivotPicking((x) => !x);
-              setZebraBasePicking(false);
-              setLinePicking(false);
-              setDatumPicking(null);
-            }}
-          >
-            {t('cad.pivot')}
-          </button>
-          <button
-            type="button"
-            className={`cad-viewer-chip${originAxes ? ' active' : ''}`}
-            aria-pressed={originAxes}
-            title={t('cad.originAxesTitle')}
-            onClick={() => setOriginAxes((x) => !x)}
-          >
-            {t('cad.originAxes')}
-          </button>
-          <button
-            type="button"
-            className={`cad-viewer-chip${measureOpen ? ' active' : ''}`}
-            aria-pressed={measureOpen}
-            title={t('cad.measureTitle')}
-            onClick={() => {
-              const open = !measureOpen;
-              setMeasureOpen(open);
-              chooseMeasureTool(open ? (measureTool ?? MEASURE_TOOLS[0]) : null);
-            }}
-          >
-            {t('cad.measure')}
-          </button>
-          {pmiItems.length > 0 && (
-            <button
-              type="button"
-              className={`cad-viewer-chip${pmiLabels ? ' active' : ''}`}
-              aria-pressed={pmiLabels}
-              title={t('cad.pmiLabelsTitle')}
-              onClick={() => setPmiLabels((x) => !x)}
-            >
-              {t('cad.pmiLabels')}
-            </button>
-          )}
-          {hasDiff && (
-            <button
-              type="button"
-              className={`cad-viewer-chip${diffVisible ? ' active' : ''}`}
-              aria-pressed={diffVisible}
-              title={t('cad.diffTitle')}
-              onClick={() => setDiffVisible((x) => !x)}
-            >
-              {t('cad.diff')}
-            </button>
-          )}
-          {(['zebra', 'curvature', 'deviation', 'gauge', 'stoning'] as const).map((m) =>
-            m === 'curvature' && !hasCurvature ? null : m === 'deviation' && !hasReference ? null : isPanelMode(m) && !data.mesh?.indices ? null : (
+          <div className="cad-viewer-group" role="group" aria-label={t('cad.group.camera')}>
+            {localAxes.length > 0 && (
+              <label className="cad-viewer-chip cad-viewer-coords" title={t('cad.coordsTitle')}>
+                {t('cad.coords')}
+                <select
+                  value={localAxisId === null ? '' : String(localAxisId)}
+                  aria-label={t('cad.coords')}
+                  onChange={(e) => {
+                    const id = e.target.value === '' ? null : Number(e.target.value);
+                    setLocalAxisId(id);
+                    // 切り替えたら、その座標系の斜めの向きから見る（視点のボタンもその座標系になる）。
+                    const axis = id === null ? null : (localAxes[id] ?? null);
+                    sceneRef.current?.setLocalAxis(axis);
+                    sceneRef.current?.setView('iso');
+                  }}
+                >
+                  <option value="">{t('cad.coords.world')}</option>
+                  {localAxes.map((a) => (
+                    <option key={a.id} value={String(a.id)}>
+                      {t('cad.coords.local', { id: a.id + 1 })}
+                      {a.rightHanded === false ? t('cad.coords.leftHanded') : ''}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {VIEWS.map((v) => (
               <button
-                key={m}
+                key={v}
                 type="button"
-                className={`cad-viewer-chip${analysisMode === m ? ' active' : ''}`}
-                aria-pressed={analysisMode === m}
-                title={t(`cad.analysis.${m}Title` as MessageKey)}
-                onClick={() => setAnalysisMode((cur) => (cur === m ? 'normal' : m))}
+                className="cad-viewer-chip cad-viewer-view"
+                title={t(`cad.view.${v}` as MessageKey) + (localAxis ? " (X' Y' Z')" : '')}
+                onClick={() => sceneRef.current?.setView(v)}
               >
-                {t(`cad.analysis.${m}` as MessageKey)}
+                {localAxis ? `${v.toUpperCase()}'` : v.toUpperCase()}
               </button>
-            )
-          )}
-          {hasReference && (
+            ))}
+            <button type="button" className="cad-viewer-chip" title={t('cad.fitTitle')} onClick={() => sceneRef.current?.fitAll()}>
+              {t('cad.fit')}
+            </button>
             <button
               type="button"
-              className={`cad-viewer-chip${alignOpen ? ' active' : ''}`}
-              aria-pressed={alignOpen}
-              title={t('cad.alignTitle')}
-              onClick={() => setAlignOpen((x) => !x)}
+              className={`cad-viewer-chip${pivotPicking ? ' active' : ''}`}
+              aria-pressed={pivotPicking}
+              title={t('cad.pivotTitle')}
+              onClick={() => {
+                setPivotPicking((x) => !x);
+                setZebraBasePicking(false);
+                setLinePicking(false);
+                setDatumPicking(null);
+              }}
             >
-              {t('cad.align')}
+              {t('cad.pivot')}
             </button>
-          )}
-          <button
-            type="button"
-            className={`cad-viewer-chip${sectionOpen ? ' active' : ''}`}
-            aria-pressed={sectionOpen}
-            title={t('cad.sectionTitle')}
-            onClick={() => setSectionOpen((x) => !x)}
-          >
-            {t('cad.section')}
-          </button>
+            <button
+              type="button"
+              className={`cad-viewer-chip${originAxes ? ' active' : ''}`}
+              aria-pressed={originAxes}
+              title={t('cad.originAxesTitle')}
+              onClick={() => setOriginAxes((x) => !x)}
+            >
+              {t('cad.originAxes')}
+            </button>
+          </div>
+          <div className="cad-viewer-group" role="group" aria-label={t('cad.group.tools')}>
+            <button
+              type="button"
+              className={`cad-viewer-chip${measureOpen ? ' active' : ''}`}
+              aria-pressed={measureOpen}
+              title={t('cad.measureTitle')}
+              onClick={() => {
+                const open = !measureOpen;
+                setMeasureOpen(open);
+                chooseMeasureTool(open ? (measureTool ?? MEASURE_TOOLS[0]) : null);
+              }}
+            >
+              {t('cad.measure')}
+            </button>
+            <button
+              type="button"
+              className={`cad-viewer-chip${sectionOpen ? ' active' : ''}`}
+              aria-pressed={sectionOpen}
+              title={t('cad.sectionTitle')}
+              onClick={() => setSectionOpen((x) => !x)}
+            >
+              {t('cad.section')}
+            </button>
+            {hasReference && (
+              <button
+                type="button"
+                className={`cad-viewer-chip${alignOpen ? ' active' : ''}`}
+                aria-pressed={alignOpen}
+                title={t('cad.alignTitle')}
+                onClick={() => setAlignOpen((x) => !x)}
+              >
+                {t('cad.align')}
+              </button>
+            )}
+          </div>
+          <div className="cad-viewer-group" role="group" aria-label={t('cad.group.analysis')}>
+            {pmiItems.length > 0 && (
+              <button
+                type="button"
+                className={`cad-viewer-chip${pmiLabels ? ' active' : ''}`}
+                aria-pressed={pmiLabels}
+                title={t('cad.pmiLabelsTitle')}
+                onClick={() => setPmiLabels((x) => !x)}
+              >
+                {t('cad.pmiLabels')}
+              </button>
+            )}
+            {hasDiff && (
+              <button
+                type="button"
+                className={`cad-viewer-chip${diffVisible ? ' active' : ''}`}
+                aria-pressed={diffVisible}
+                title={t('cad.diffTitle')}
+                onClick={() => setDiffVisible((x) => !x)}
+              >
+                {t('cad.diff')}
+              </button>
+            )}
+            {(['zebra', 'curvature', 'deviation', 'gauge', 'stoning'] as const).map((m) =>
+              m === 'curvature' && !hasCurvature ? null : m === 'deviation' && !hasReference ? null : isPanelMode(m) && !data.mesh?.indices ? null : (
+                <button
+                  key={m}
+                  type="button"
+                  className={`cad-viewer-chip${analysisMode === m ? ' active' : ''}`}
+                  aria-pressed={analysisMode === m}
+                  title={t(`cad.analysis.${m}Title` as MessageKey)}
+                  onClick={() => setAnalysisMode((cur) => (cur === m ? 'normal' : m))}
+                >
+                  {t(`cad.analysis.${m}` as MessageKey)}
+                </button>
+              )
+            )}
+          </div>
           {splitLayouts.length > 1 && (
             <select
               className="cad-viewer-chip cad-viewer-split-select"
