@@ -94,7 +94,7 @@ _OPS: dict[str, dict[str, str]] = {
     },
     "save": {},
     "screenshot": {"label": "str"},
-    "normals": {"mode": "normals_mode"},
+    "normals": {"mode": "normals_mode", "models": "ints"},
     "back_faces": {"on": "bool"},
     # 右のパネル・ツールバーの設定（数値・オン/オフ・選択肢）。どれも省いた項目は今の値のまま。
     "zebra": {

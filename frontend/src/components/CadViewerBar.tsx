@@ -1073,7 +1073,9 @@ function CadViewerPanel({
   // 比較モデル ②③④ の曲率（① と同じ読み込みで求めた主曲率から。曲率の表示中だけ）。
   const loadedCompareCurvature = useMemo(
     () => comparisons.map((c, i) => (usable[i] && c.analysis?.k1 && c.analysis.k2 ? { k1: decodeFloat32(c.analysis.k1), k2: decodeFloat32(c.analysis.k2) } : null)),
-    [comparisons, usable]
+    // normalsVersion: ②③④ の面の表裏を反転すると c.analysis の曲率を置き換える。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [comparisons, usable, normalsVersion]
   );
   // 曲率の平滑化半径（0 = 読み込み時の値のまま）。0 より大きければ、頂点ごとに周りの面に 2 次曲面を当てはめて主曲率を
   // 求め直す（スキャンのノイズ・FEM の節点の凹凸をならす。panelInspection.ts の curvatureAt を Worker で並列に回す）。
@@ -2183,29 +2185,23 @@ function CadViewerPanel({
           ? t('cad.sewn', { tol: fmt(appliedSew), holes: data.holeList?.length ?? 0, outers: data.outerList?.length ?? 0 })
           : '';
 
-  // 法線（面の表裏）: 反転・そろえ（app.py の cad_viewer_normals、src/cad/normals.py）。backend が反転した面を返すので、
-  // 同じ書き換えを data にも当て（flipFacesInData）、三角形・法線を作り直す。対象は ① だけ（部品を選んでいればその面すべて）。
-  const selectedNormalFaces = useMemo(() => {
-    const out = new Set<number>();
-    for (const s of selection) {
-      if (s.model) continue;
-      if (s.kind === 'face') out.add(s.id);
-      else if (s.kind === 'part') data.faces.forEach((f, i) => f?.part === s.id && out.add(i));
-    }
-    return [...out];
-  }, [selection, data]);
-  const changeNormals = async (op: 'flip' | 'unify'): Promise<{ ok: boolean; count: number; message?: string }> => {
+  // 法線（面の表裏）: 反転・そろえ（app.py の cad_viewer_normals、src/cad/normals.py）。データ（① ②③④）単位で変える。
+  // backend が反転した面をモデルごとに返すので、同じ書き換えをそのモデルのデータにも当て（flipFacesInData）、三角形・法線を
+  // 作り直す。反転の対象は、クリックで選んだ要素（面・エッジ・部品など）が属するデータ。
+  const selectedNormalModels = useMemo(() => [...new Set(selection.map((s) => s.model ?? 0))].sort((a, b) => a - b), [selection]);
+  const changeNormals = async (
+    op: 'flip' | 'unify',
+    models?: number[]
+  ): Promise<{ ok: boolean; count: number; message?: string }> => {
     if (!saveId || normalsState.kind === 'busy') return { ok: false, count: 0, message: 'busy' };
-    // そろえるは選択を使わない（閉じた形は外向き・開いた形は面積の多い側。逆なら続けて「反転」する）。
-    // 反転は選んだ面、何も選んでいなければ ① の面すべて。
-    const faces =
-      op === 'unify' ? [] : selectedNormalFaces.length ? selectedNormalFaces : data.faces.flatMap((f, i) => (f ? [i] : []));
-    if (op === 'flip' && !faces.length) return { ok: false, count: 0, message: t('cad.normalsNoFaces') };
+    // そろえるは選択を使わず、すべてのデータに当てる（閉じた形は外向き・開いた形は面積の多い側。逆なら続けてそのデータを「反転」する）。
+    const targets = op === 'flip' ? (models ?? selectedNormalModels) : [];
+    if (op === 'flip' && !targets.length) return { ok: false, count: 0, message: t('cad.normalsNoModels') };
     setNormalsState({ kind: 'busy' });
     const action: IAction = {
       id: '',
       name: 'cad_viewer_normals',
-      payload: { save_id: saveId, op, faces },
+      payload: { save_id: saveId, op, models: targets },
       label: '',
       tooltip: '',
       forId: '',
@@ -2218,15 +2214,22 @@ function CadViewerPanel({
         setNormalsState({ kind: 'error', message });
         return { ok: false, count: 0, message };
       }
-      const flipped = (Array.isArray(r.flipped) ? r.flipped : []).filter((x: unknown): x is number => typeof x === 'number');
-      if (flipped.length) {
-        flipFacesInData(data, flipped);
-        sceneRef.current?.reloadNormals();
+      let count = 0;
+      for (const res of Array.isArray(r.results) ? r.results : []) {
+        const k = typeof res?.model === 'number' ? res.model : -1;
+        const flipped = (Array.isArray(res?.flipped) ? res.flipped : []).filter((x: unknown): x is number => typeof x === 'number');
+        const target = k === 0 ? data : k > 0 ? data.comparisons?.[k - 1] : undefined;
+        if (!target?.mesh || !flipped.length) continue;
+        flipFacesInData(target as CadData, flipped);
+        sceneRef.current?.reloadNormals(k);
+        count += flipped.length;
+      }
+      if (count) {
         normalsChangedRef.current = true;
         setNormalsVersion((v) => v + 1);
       }
-      setNormalsState({ kind: 'done', count: flipped.length });
-      return { ok: true, count: flipped.length };
+      setNormalsState({ kind: 'done', count });
+      return { ok: true, count };
     } catch (err) {
       const message = err instanceof Error ? err.message : t('cad.normalsFailed');
       setNormalsState({ kind: 'error', message });
@@ -3695,7 +3698,10 @@ function CadViewerPanel({
             }
             await commit();
             await waitRender();
-            const r = await aiLiveRef.current.changeNormals(a.mode === 'flip' ? 'flip' : 'unify');
+            const aiModels = Array.isArray(a.models)
+              ? a.models.filter((m: unknown): m is number => typeof m === 'number' && Number.isInteger(m) && m >= 0 && m <= 3)
+              : undefined;
+            const r = await aiLiveRef.current.changeNormals(a.mode === 'flip' ? 'flip' : 'unify', aiModels);
             lines.push(r.ok ? `${n}: ${a.mode === 'flip' ? 'reversed' : 'unified, reversed'} ${r.count} face(s)` : `${n}: error: ${r.message}`);
             break;
           }

@@ -2191,14 +2191,14 @@ and does not stop at the top or bottom; in exchange, the up direction is not kep
   - STL → **colored binary STL** (VisCAM / SolidView style, one color per face = planar region; faces without a color stay uncolored).
   The `@N` of the exported file reaches the LLM in the `notes` of the tool's return value. The exported file can be passed as `file_path` to open it again.
   The button calls the app's action_callback `cad_viewer_save` (`save_viewer_edits` in `src/tools/cad_viewer.py`), which is accepted only while that viewer waits for an answer.
-- **Normals (front / back of faces)**: "Normals" in the toolbar changes the front / back of faces of ① (per face: B-rep faces, STL planar regions;
-  selecting a part means all its faces). "Flip" reverses the selected faces. "Unify" reverses faces so that neighboring faces face the same way: the
+- **Normals (front / back of faces)**: "Normals" in the toolbar changes the front / back of faces of the models (① the base model and the compared
+  models ②③④; B-rep faces and STL planar regions are the units). "Flip" reverses all faces of the models you clicked (a model counts when any of its
+  faces, edges, parts, etc. is selected). "Unify" works on every readable model (①②③④ each) and reverses faces so that neighboring faces face the same way: the
   edges between faces are compared by the direction the triangles on both sides run along them (consistent faces run along a shared edge in opposite
   directions; edges across gaps within the topology tolerance, and the sewing tolerance when sewn, are paired too), a vote weighted by edge length
   decides "same / opposite" per pair of faces, and the most certain pairs fix the direction inside each group of connected faces first
   (`src/cad/normals.py`). The selection is not used: closed shapes face outward (positive signed volume) and open ones follow the larger area.
-  If they end up facing the wrong way, press "Flip" with nothing selected to reverse all faces of ① ("Flip" reverses the selected faces, or all
-  faces when nothing is selected). "Color back faces" draws the back side of faces (opposite to the normal) in gray (the viewer draws both sides,
+  If a model ends up facing the wrong way, click it and press "Flip". "Color back faces" draws the back side of faces (opposite to the normal) in gray (the viewer draws both sides,
   so this shows which way the normals face). Back faces keep this gray even while an analysis display (zebra, curvature, deviation, etc.) is shown. A flip is applied to the
   triangle winding, vertex normals, principal curvatures (sign and order), the face normals and `concave` of cylinders, and recorded in
   `edits.normal_flips` of the viewer data (faces reversed against the original file). "Save" writes STL with the triangle winding and STEP / IGES
@@ -2206,7 +2206,7 @@ and does not stop at the top or bottom; in exchange, the up direction is not kep
   times changes in every copy). A file where only some faces of a closed solid or sewn shell are reversed may be oriented consistently again by the
   reader's healing (Open CASCADE and many CAD systems); reversing or unifying a whole shell is kept. Deviations and the curvature "difference to ①"
   use the new direction the next time they are computed. The buttons call the app's action_callback `cad_viewer_normals` (`normals_viewer_data` in
-  `src/tools/cad_viewer.py`). The AI in the right panel can do the same with `normals {mode: flip|unify}` and `back_faces {on}`.
+  `src/tools/cad_viewer.py`). The AI in the right panel can do the same with `normals {mode: flip|unify, models: [0-3]}` (models = the models to flip, 0 = ①, 1-3 = ②③④; omitted = the models of the selected elements) and `back_faces {on}`.
 - **Screenshot**: "Screenshot" at the bottom saves the current view (with the PMI, measurement and value callout labels) as a PNG at screen size
   (long side up to 4096 pixels) to `<original file name>_screenshot_<date time>.png` in the working folder (the thread's `_tmp_` folder if it cannot be
   written), registers it as `@N` and puts a download button in the chat (the viewer stays open). When the viewer is confirmed or closed, the list

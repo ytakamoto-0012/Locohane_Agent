@@ -11,7 +11,7 @@ B-rep（STEP・IGES・BREP・DXF・CadQuery コード）も STL も、ビュー�
   トレランス・縫合トレランス以内の隙間の辺どうしも組にする）を、両側の三角形がどちら向きに回るかで比べる。
   表裏がそろっていれば共有する辺を逆向きに回る。辺の長さで重みを付けた投票で面の組ごとに「同じ／逆」を決め、
   確かな組から順に（重みの差の大きい順の最大全域木）面のまとまりの中の向きを決める。まとまりごとの向きは、
-  基準の面（ビューアで選んだ面）があればその面に合わせ、無ければ閉じた形は外向き（符号付き体積が正）、
+  基準の面（reference）を渡せばその面に合わせ、無ければ閉じた形は外向き（符号付き体積が正）、
   開いた形は面積の多い側に合わせる。基準の面を渡したときは、基準の面を含むまとまりだけを変える。
 """
 
@@ -36,20 +36,6 @@ def normal_flips(data: dict[str, Any]) -> set[int]:
     for v in raw if isinstance(raw, list) else []:
         if isinstance(v, int) and not isinstance(v, bool) and v >= 0:
             out.add(v)
-    return out
-
-
-def valid_face_ids(data: dict[str, Any], raw: Any, limit: int = 1_000_000) -> list[int]:
-    """ブラウザから来た面の ID の並びのうち、このデータにあるもの（重複は除く。並びが壊れていれば空）。"""
-    n = len((data.get("mesh") or {}).get("faceRanges") or [])
-    if not isinstance(raw, list):
-        return []
-    out: list[int] = []
-    seen: set[int] = set()
-    for v in raw[:limit]:
-        if isinstance(v, int) and not isinstance(v, bool) and 0 <= v < n and v not in seen:
-            seen.add(v)
-            out.append(v)
     return out
 
 

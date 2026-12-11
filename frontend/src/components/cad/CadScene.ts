@@ -2842,11 +2842,12 @@ export class CadScene {
   }
 
   /**
-   * ① の面の表裏を反転した（cadData の flipFacesInData で data の三角形・法線を書き換えた後に呼ぶ）ときに、
-   * 三角形の並び・法線を作り直す。
+   * モデル k（0 = ①、1〜3 = ②③④）の面の表裏を反転した（cadData の flipFacesInData でそのモデルのデータの三角形・法線を
+   * 書き換えた後に呼ぶ）ときに、三角形の並び・法線を作り直す。
    */
-  reloadNormals(): void {
-    this.withModel(0, () => {
+  reloadNormals(k = 0): void {
+    if (k > 0 && !this.comparisons[k - 1]) return;
+    this.withModel(k, () => {
       if (!this.mesh) return;
       const indices = decodeUint32(this.data.mesh.indices);
       this.baseIndices = indices;

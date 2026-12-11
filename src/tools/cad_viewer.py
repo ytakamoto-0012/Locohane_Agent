@@ -880,9 +880,10 @@ def _finish_answer_body(
     if res.get("normals_changed") is True:
         from ..cad.normals import normal_flips
 
+        counts = [f"{('①', *_MARKS)[k]} {len(normal_flips(d))}" for k, d in _normals_models(data)]
         extra.append(
-            f"The user reversed or unified face normals in the viewer: {len(normal_flips(data))} face(s) are now reversed against the "
-            "original file (edits.normal_flips in viewer_data; the viewer's Save writes them reversed)."
+            f"The user reversed or unified face normals in the viewer: faces now reversed against the original file: {', '.join(counts)} "
+            "(edits.normal_flips in viewer_data and in each entry of comparisons; the viewer's Save writes them reversed)."
         )
     screenshot_token = ""
     if message:
@@ -1208,23 +1209,27 @@ async def sew_viewer_data(payload: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True, **{k: topo[k] for k in TOPOLOGY_KEYS if k in topo}, "stats": topo.get("stats") or {}}
 
 
-# 「法線をそろえる」「法線を反転」で一度に受け取る面の ID の数の上限。
-_NORMALS_MAX_FACES = 1_000_000
+def _normals_models(data: dict) -> list[tuple[int, dict]]:
+    """法線を変えられるモデル（(番号, ビューア用データ)。0 = ①、1〜3 = ② ③ ④。読めなかった・面の無いモデルは除く）。"""
+    out = [(0, data)] + [(i + 1, c) for i, c in enumerate(_comparison_entries(data))]
+    return [(k, d) for k, d in out if (d.get("mesh") or {}).get("indices") and (d.get("mesh") or {}).get("faceRanges") and not d.get("error")]
 
 
 async def normals_viewer_data(payload: dict[str, Any]) -> dict[str, Any]:
     """ビューアの「法線を反転」「法線をそろえる」（app.py の action_callback "cad_viewer_normals"。src/cad/normals.py）。
 
-    ① の面の表裏を、ビューアを出している間のデータ（target.data）で反転する（三角形の回り方・頂点の法線・主曲率・
-    面の法線。edits.normal_flips に残し、「保存」で書き出すファイルにも反映する）。payload の op が "flip" なら faces を
-    反転し、"unify" なら隣り合う面と表裏がそろうように反転する面を求めて反転する（faces は向きを変えない基準の面。
-    空なら閉じた形は外向き、開いた形は面積の多い側に合わせる）。tolerance は境目の隙間をつなぐ縫合トレランス
-    （省くとビューアの縫合の値、無ければトポロジートレランスだけ）。
+    ビューアを出している間のデータ（target.data。比較モデルは data["comparisons"] の要素）の面の表裏を、データ（モデル）
+    単位で変える（三角形の回り方・頂点の法線・主曲率・面の法線。edits.normal_flips に残し、「保存」で書き出すファイルにも
+    反映する）。payload の op が "flip" なら models（0 = ①、1〜3 = ② ③ ④。ビューアでクリックして選んだデータ）の面を
+    すべて反転し、"unify" なら読めたモデルすべてで、隣り合う面と表裏がそろうように反転する面を求めて反転する（閉じた形は
+    外向き、開いた形は面積の多い側に合わせる）。tolerance は境目の隙間をつなぐ縫合トレランス（省くとビューアの縫合の値、
+    無ければトポロジートレランスだけ。① の値を ②③④ にも使う）。
 
     Returns:
-        {"ok": True, "flipped": [反転した面の ID], "normal_flips": [元のファイルに対して反転している面]} か {"ok": False, "error"}。
+        {"ok": True, "results": [{"model": 番号, "flipped": [反転した面の ID], "normal_flips": [元のファイルに対して
+        反転している面]}], "count": 反転した面の数} か {"ok": False, "error"}。
     """
-    from ..cad.normals import flip_viewer_faces, normal_flips, unify_flips, valid_face_ids
+    from ..cad.normals import flip_viewer_faces, normal_flips, unify_flips
 
     save_id = str(payload.get("save_id") or "")
     target = _SAVE_TARGETS.get(save_id)
@@ -1236,11 +1241,17 @@ async def normals_viewer_data(payload: dict[str, Any]) -> dict[str, Any]:
     if op not in ("flip", "unify"):
         return {"ok": False, "error": "op must be flip or unify."}
     data = target.data
-    if not (data.get("mesh") or {}).get("indices"):
+    available = _normals_models(data)
+    if not available:
         return {"ok": False, "error": "The model has no faces."}
-    faces = valid_face_ids(data, payload.get("faces"), _NORMALS_MAX_FACES)
-    if op == "flip" and not faces:
-        return {"ok": False, "error": "Select the faces to reverse."}
+    if op == "flip":
+        raw_models = payload.get("models")
+        wanted = {int(m) for m in raw_models if isinstance(m, int) and not isinstance(m, bool)} if isinstance(raw_models, list) else set()
+        models = [(k, d) for k, d in available if k in wanted]
+        if not models:
+            return {"ok": False, "error": "Click the model (①〜④) to reverse."}
+    else:
+        models = available
     raw = payload.get("tolerance")
     sew = float(raw) if isinstance(raw, (int, float)) and not isinstance(raw, bool) and math.isfinite(raw) and raw > 0 else 0.0
     sew = sew or float((data.get("holes") or {}).get("sewTolerance") or 0.0)
@@ -1252,26 +1263,43 @@ async def normals_viewer_data(payload: dict[str, Any]) -> dict[str, Any]:
         if align_state is not None and align_state.lock.locked():
             return {"ok": False, "error": "The models are being aligned. Wait until it finishes."}
 
-        def run() -> list[int]:
-            ids = faces if op == "flip" else unify_flips(data, faces, hole_tol, sew)
-            flipped = flip_viewer_faces(data, ids)
-            if flipped and align_state is not None:
-                # ① の表面の索引は法線を持つので作り直させる（偏差・曲率の「① との差」は次に求めるときに新しい向きで）。
-                with align_state.build_lock:
-                    align_state.base_index = None
-                    align_state.base_target = None
-                    align_state.base_faces_index = None
-                for model in align_state.models:
-                    _drop_curvature_reference(model)
-            return flipped
+        def run() -> list[tuple[int, list[int]]]:
+            out: list[tuple[int, list[int]]] = []
+            for k, model_data in models:
+                n_faces = len((model_data.get("mesh") or {}).get("faceRanges") or [])
+                ids = list(range(n_faces)) if op == "flip" else unify_flips(model_data, (), hole_tol, sew)
+                flipped = flip_viewer_faces(model_data, ids)
+                out.append((k, flipped))
+                if not flipped or align_state is None:
+                    continue
+                if k == 0:
+                    # ① の表面の索引は法線を持つので作り直させる（偏差・曲率の「① との差」は次に求めるときに新しい向きで）。
+                    with align_state.build_lock:
+                        align_state.base_index = None
+                        align_state.base_target = None
+                        align_state.base_faces_index = None
+                    for cmp in align_state.models:
+                        _drop_curvature_reference(cmp)
+                else:
+                    # 比較モデルの三角形・表面の索引（向きで ① の面を選ぶ位置合わせに使う）を作り直させる。
+                    cmp = align_state.model(k - 1)
+                    if cmp is not None:
+                        with align_state.build_lock:
+                            cmp.target = None
+                            cmp.surface = None
+                        _drop_curvature_reference(cmp)
+            return out
 
         try:
-            flipped = await asyncio.to_thread(run)
+            done = await asyncio.to_thread(run)
         except Exception as e:  # noqa: BLE001 - 失敗はビューアに出す
             logger.warning("show_cad_viewer: could not change the normals", exc_info=True)
             return {"ok": False, "error": f"{type(e).__name__}: {e}"}
-    logger.info("show_cad_viewer: %s normals of %d face(s)", op, len(flipped))
-    return {"ok": True, "flipped": flipped, "normal_flips": sorted(normal_flips(data))}
+    by_model = dict(models)
+    results = [{"model": k, "flipped": flipped, "normal_flips": sorted(normal_flips(by_model[k]))} for k, flipped in done]
+    count = sum(len(r["flipped"]) for r in results)
+    logger.info("show_cad_viewer: %s normals of %d face(s) in model(s) %s", op, count, [k for k, _ in done])
+    return {"ok": True, "results": results, "count": count}
 
 
 # ビューアの「スクリーンショット」で受け取る画面の画像の大きさの上限（画面の大きさのまま撮るので大きめ）。

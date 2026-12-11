@@ -1837,32 +1837,66 @@ def test_triangle_runs_clamps_and_merges_runs() -> None:
 
 @pytest.mark.asyncio
 async def test_normals_flip_and_unify_in_the_viewer_are_saved(env, tmp_path) -> None:
-    """ビューアの「法線を反転」「法線をそろえる」は ① の面の表裏を変え、「保存」の STL と自動保存のビューア用データに残る。"""
+    """ビューアの「法線を反転」はクリックで選んだデータ（モデル）の面すべての表裏を変え、「法線をそろえる」は全データに当てる。
+    「保存」の STL と自動保存のビューア用データに残る。"""
     from src.cad.normals import unify_flips
     from src.cad.stl_reader import read_stl
 
     async def press(props):
-        flipped = await cad_viewer.normals_viewer_data({"save_id": props["save_id"], "op": "flip", "faces": [1, 99, "x"]})
-        no_faces = await cad_viewer.normals_viewer_data({"save_id": props["save_id"], "op": "flip", "faces": []})
+        flipped = await cad_viewer.normals_viewer_data({"save_id": props["save_id"], "op": "flip", "models": [0, 7, "x"]})
+        no_models = await cad_viewer.normals_viewer_data({"save_id": props["save_id"], "op": "flip", "models": []})
         bad_op = await cad_viewer.normals_viewer_data({"save_id": props["save_id"], "op": "spin"})
         saved = await cad_viewer.save_viewer_edits({"save_id": props["save_id"], "format": "stl"})
-        unified = await cad_viewer.normals_viewer_data({"save_id": props["save_id"], "op": "unify", "faces": []})
-        return flipped, no_faces, bad_op, saved, unified
+        unified = await cad_viewer.normals_viewer_data({"save_id": props["save_id"], "op": "unify"})
+        return flipped, no_models, bad_op, saved, unified
 
     _viewer.on_show = press
     _viewer.response = {"submitted": True, "selected": [], "normals_changed": True}
     out = json.loads(await _call(file_path=str(_cube_stl(tmp_path))))
-    flipped, no_faces, bad_op, saved, unified = _viewer.on_show_result
-    assert flipped == {"ok": True, "flipped": [1], "normal_flips": [1]}
-    assert not no_faces["ok"] and not bad_op["ok"]
-    # 書き出した STL は面 1 の三角形が逆向き（ほかの面とそろわない）。
+    flipped, no_models, bad_op, saved, unified = _viewer.on_show_result
+    n_faces = len(flipped["results"][0]["flipped"])
+    assert flipped["ok"] and [r["model"] for r in flipped["results"]] == [0] and n_faces >= 6
+    assert flipped["results"][0]["normal_flips"] == list(range(n_faces)) and flipped["count"] == n_faces
+    assert not no_models["ok"] and not bad_op["ok"]
+    # 書き出した STL は全体が裏返っている（符号付き体積が負）。
     stl = read_stl(saved["path"])
     assert len(stl.triangles) == 12
-    # そろえると面 1 が元に戻り、反転している面は無くなる。
-    assert unified["ok"] and unified["flipped"] == [1] and unified["normal_flips"] == []
+    tri = np.asarray(stl.triangles, dtype=np.float64)
+    assert np.einsum("ij,ij->i", tri[:, 0], np.cross(tri[:, 1], tri[:, 2])).sum() < 0
+    # そろえると閉じた形は外向きに戻り、反転している面は無くなる。
+    assert unified["ok"] and unified["count"] == n_faces and unified["results"][0]["normal_flips"] == []
     assert any("reversed or unified face normals" in n for n in out["notes"])
     data = json.loads(open(out["viewer_data"], encoding="utf-8").read())
     assert unify_flips(data) == [] and "normal_flips" not in (data.get("edits") or {})
+
+
+@pytest.mark.asyncio
+async def test_normals_of_compare_models_flip_by_model_and_unify_all(env, tmp_path) -> None:
+    """比較モデル ② も、選んだデータとして丸ごと反転でき、「そろえる」は ① と ② の両方に当たる。② の反転は ② の書き出しに残る。"""
+    from src.cad.stl_reader import read_stl
+
+    pos, tris = _box_mesh(10, 10, 10)
+    nominal = _write_stl(tmp_path / "nominal.stl", pos[tris])
+    scan = _write_stl(tmp_path / "scan.stl", pos[tris])
+
+    async def press(props):
+        flipped = await cad_viewer.normals_viewer_data({"save_id": props["save_id"], "op": "flip", "models": [1]})
+        exported = await cad_viewer.save_viewer_edits({"save_id": props["save_id"], "format": "stl", "model": 1})
+        unified = await cad_viewer.normals_viewer_data({"save_id": props["save_id"], "op": "unify"})
+        return flipped, exported, unified
+
+    _viewer.on_show = press
+    _viewer.response = {"submitted": True, "selected": [], "normals_changed": True}
+    out = json.loads(await _call(file_path=nominal, compare_models=[scan], align="none"))
+    flipped, exported, unified = _viewer.on_show_result
+    assert flipped["ok"] and [r["model"] for r in flipped["results"]] == [1] and flipped["results"][0]["flipped"]
+    assert exported["ok"]
+    tri = np.asarray(read_stl(exported["path"]).triangles, dtype=np.float64)
+    assert np.einsum("ij,ij->i", tri[:, 0], np.cross(tri[:, 1], tri[:, 2])).sum() < 0
+    # そろえるは ① ② の両方を見る（① は元から外向きなので変わらず、② は外向きに戻る）。
+    assert unified["ok"] and [r["model"] for r in unified["results"]] == [0, 1]
+    assert unified["results"][0]["flipped"] == [] and unified["results"][1]["normal_flips"] == []
+    assert any("reversed or unified face normals" in n and "②" in n for n in out["notes"])
 
 
 @pytest.mark.asyncio

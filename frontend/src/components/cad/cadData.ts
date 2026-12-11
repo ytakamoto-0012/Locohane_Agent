@@ -639,7 +639,7 @@ export function replaceTopology(data: CadData, topology: CadTopology): void {
 }
 
 /**
- * ① の面 ids の表裏を反転する（src/cad/normals.py の flip_viewer_faces と同じ書き換え）。data そのものを書き換える。
+ * モデル（① か比較モデル ②③④ のデータ）の面 ids の表裏を反転する（src/cad/normals.py の flip_viewer_faces と同じ書き換え）。data そのものを書き換える。
  * 三角形の回り方・頂点の法線・主曲率（k1 ≥ k2 を保って符号を逆に）・面の情報の法線・円柱面の concave を裏返す。
  * 配列は新しいバイト列に置き換える（同じものを見ている表示・解析の memo が作り直されるように）。
  */

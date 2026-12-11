@@ -60,10 +60,10 @@ Operations (fields other than 'op' are optional unless marked required):
     list when the viewer closes, for reports). Set up the view first (view, fit, analysis, ...); label says what it shows.
     With done false, the picture is shown to you with the results, so you can look at it, adjust the view (view, rotate,
     fit, ...) and take it again
-- normals {mode: flip|unify}: flip = reverse the front / back of the selected faces of ① (parts = all their faces; with nothing
-    selected, all faces of ①); unify = make neighboring faces of ① face the same way (no selection needed: closed shapes face
-    outward and open ones follow the larger area; if they should face the other way, flip next with nothing selected). Saving
-    writes the reversed faces
+- normals {mode: flip|unify, models: [0 = ①, 1..3 = ②③④]}: flip = reverse the front / back of all faces of each model in
+    models (omitted: the models that have selected elements); unify = make neighboring faces face the same way in every model
+    (①②③④; no selection needed: closed shapes face outward and open ones follow the larger area; if one should face the other
+    way, flip that model next). Saving writes the reversed faces
 - back_faces {on}: draw the back sides of faces in gray, also over analysis displays (shows which way the normals face)
 
 Settings of the panels (every field is optional; fields you leave out keep their current value, shown in state.settings):
