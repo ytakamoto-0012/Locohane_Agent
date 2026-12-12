@@ -73,7 +73,8 @@ Settings of the panels (every field is optional; fields you leave out keep their
     rot_z_deg (turn the light), plane_base [x, y, z] (base point of the plane light), plane_offset [dx, dy, dz] (plane light position
     from the base point), plane_anchor: center|bottom, tube_length, plane_width, plane_height, view_fixed, show_lights, gloss,
     gloss_light_deg (where the gloss key light sits: degrees counterclockwise about the screen center from the default upper left;
-    e.g. 90 = lower left, -90 = upper right, 180 = lower right), soft, softness 0.05..1, frozen (freeze the reflection), base_lines, base_line_color, line_width, reset_light (back to the default placement)}
+    e.g. 90 = lower left, -90 = upper right, 180 = lower right), gloss_light_tilt_deg (how far the gloss light is tilted from the line of sight,
+    0..85, default 49; 0 shines straight on so flat faces facing the screen get the highlight; gloss_light_deg does not change those faces), soft, softness 0.05..1, frozen (freeze the reflection), base_lines, base_line_color, line_width, reset_light (back to the default placement)}
     Coordinates: with view_fixed false (fixed to the model) the axes of rot_* and plane_offset are the world X, Y, Z, and with no
     rotation a plane light faces the model from the -Y side (its default plane_offset is [0, -d, 0]). With view_fixed true the axes are the
     screen right, up and toward you. So "a plane light at Y = -1000 from the origin" = {light: plane, view_fixed: false, plane_base: [0, 0, 0],

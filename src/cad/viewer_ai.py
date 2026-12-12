@@ -117,6 +117,7 @@ _OPS: dict[str, dict[str, str]] = {
         "show_lights": "bool",
         "gloss": "bool",
         "gloss_light_deg": "num",
+        "gloss_light_tilt_deg": "num",
         "soft": "bool",
         "softness": "num",
         "frozen": "bool",

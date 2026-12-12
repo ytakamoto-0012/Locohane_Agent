@@ -23,7 +23,7 @@ import { fmtNum, fmtScalar } from './measure';
 import { NumberInput } from './NumberInput';
 import { SavedViewsRow, type SavedViewsProps } from './SavedViewsRow';
 import { PANEL_DIRECTIONS, STONING_SIDES, type PanelCheckSettings } from './panelInspection';
-import { CURVATURE_KINDS, MAX_DOME_PITCH_DEG, MAX_LINE_WIDTH, MIN_DOME_PITCH_DEG, MIN_LINE_WIDTH, ZEBRA_OVERLAY_KINDS, clampLineWidth, legendGradient, normalizeGlossLightDeg, type ZebraOverlayKind, type CurvatureKind, type OutOfRangeColors, type ScalarScheme, type ZebraLight, type ZebraOrientation, type ZebraPlaneAnchor, type ZebraSettings } from './surfaceShading';
+import { CURVATURE_KINDS, MAX_DOME_PITCH_DEG, MAX_LINE_WIDTH, MIN_DOME_PITCH_DEG, MIN_LINE_WIDTH, ZEBRA_OVERLAY_KINDS, clampLineWidth, legendGradient, MAX_GLOSS_LIGHT_TILT_DEG, normalizeGlossLightDeg, normalizeGlossLightTiltDeg, type ZebraOverlayKind, type CurvatureKind, type OutOfRangeColors, type ScalarScheme, type ZebraLight, type ZebraOrientation, type ZebraPlaneAnchor, type ZebraSettings } from './surfaceShading';
 
 export type AnalysisMode = 'normal' | 'zebra' | 'curvature' | 'deviation' | 'gauge' | 'stoning';
 /** 外板の面ひずみの解析（3 点ゲージ・砥石。panelInspection.ts）か。 */
@@ -289,6 +289,28 @@ export function AnalysisSettingsRow(p: SettingsProps) {
         <button type="button" className="cad-viewer-chip" disabled={p.lightAtDefault} title={t('cad.zebra.resetLightTitle')} onClick={p.onResetLight}>
           {t('cad.zebra.resetLight')}
         </button>
+        {/* 平面の光源の位置（X・Y・Z）は「ドラッグで調整」のすぐ下、回転の上に置く。 */}
+        {z.light === 'plane' && (
+          <>
+            <span className="cad-viewer-row-break" />
+            {ZEBRA_OFFSET_AXES.map((axis, i) => (
+              <NumberField
+                key={axis}
+                label={axis}
+                inline
+                title={t('cad.zebra.offsetTitle', { axis })}
+                value={z.planeOffset[i]}
+                step={offsetStep(z.planeOffset)}
+                onChange={(v) => {
+                  const off: [number, number, number] = [...z.planeOffset];
+                  off[i] = v;
+                  p.onZebra({ ...z, planeOffset: off });
+                }}
+              />
+            ))}
+            {p.units !== 'unknown' && <span className="cad-viewer-unit">{p.units}</span>}
+          </>
+        )}
         {ZEBRA_ROT_AXES.map(([axis, key]) => (
           <NumberField
             key={key}
@@ -303,7 +325,6 @@ export function AnalysisSettingsRow(p: SettingsProps) {
         ))}
         {z.light === 'plane' && (
           <>
-            <span className="cad-viewer-sep" />
             <button
               type="button"
               className={`cad-viewer-chip${p.basePicking ? ' active' : ''}`}
@@ -339,22 +360,6 @@ export function AnalysisSettingsRow(p: SettingsProps) {
                 </button>
               ))}
             </span>
-            {ZEBRA_OFFSET_AXES.map((axis, i) => (
-              <NumberField
-                key={axis}
-                label={axis}
-                inline
-                title={t('cad.zebra.offsetTitle', { axis })}
-                value={z.planeOffset[i]}
-                step={offsetStep(z.planeOffset)}
-                onChange={(v) => {
-                  const off: [number, number, number] = [...z.planeOffset];
-                  off[i] = v;
-                  p.onZebra({ ...z, planeOffset: off });
-                }}
-              />
-            ))}
-            {p.units !== 'unknown' && <span className="cad-viewer-unit">{p.units}</span>}
           </>
         )}
         <span className="cad-viewer-sep" />
@@ -393,6 +398,17 @@ export function AnalysisSettingsRow(p: SettingsProps) {
             min={-180}
             max={180}
             onChange={(v) => p.onZebra({ ...z, glossLightDeg: normalizeGlossLightDeg(v) })}
+          />
+        )}
+        {z.gloss && (
+          <NumberField
+            label={t('cad.zebra.glossTilt')}
+            title={t('cad.zebra.glossTiltTitle')}
+            value={normalizeGlossLightTiltDeg(z.glossLightTiltDeg)}
+            step={5}
+            min={0}
+            max={MAX_GLOSS_LIGHT_TILT_DEG}
+            onChange={(v) => p.onZebra({ ...z, glossLightTiltDeg: normalizeGlossLightTiltDeg(v) })}
           />
         )}
         <FreezeButton zebra={z} onZebra={p.onZebra} />
@@ -951,13 +967,15 @@ export function AlignRow(p: AlignProps) {
             >
               {t('cad.align.faces', { count: p.selectedFaces })}
             </button>
-            <span className="cad-viewer-sep" />
+            {/* 合わせ方の続き（位置を戻す）。データムの設定とはここで区切る。 */}
+            <span className="cad-viewer-row-break" />
             <button type="button" className="cad-viewer-chip" disabled={busy} title={t('cad.align.initialTitle')} onClick={() => p.onAlign('initial')}>
               {t('cad.align.initial')}
             </button>
             <button type="button" className="cad-viewer-chip" disabled={busy} title={t('cad.align.resetTitle')} onClick={() => p.onAlign('reset')}>
               {t('cad.align.reset')}
             </button>
+            <span className="cad-viewer-sep" />
           </>
         )}
       </div>
@@ -1019,6 +1037,7 @@ export function AlignRow(p: AlignProps) {
               </span>
             );
           })}
+          <span className="cad-viewer-row-break" />
           <NumberField label={t('cad.align.holeEdgeFit')} title={t('cad.align.holeEdgeFitTitle')} value={p.holeEdgeFit} step={0.1} min={0} max={1} narrow onChange={p.onHoleEdgeFit} />
           <NumberField label={t('cad.align.holeEdgeSigma')} title={t('cad.align.holeEdgeSigmaTitle')} value={p.holeEdgeSigma} step={1} min={0} narrow onChange={p.onHoleEdgeSigma} />
           <span className="cad-viewer-sep" />
@@ -1037,14 +1056,7 @@ export function AlignRow(p: AlignProps) {
               {t(`cad.align.mode.${m}` as MessageKey)}
             </button>
           ))}
-          <span className="cad-viewer-sep" />
-          <button type="button" className="cad-viewer-chip" disabled={busy || !hasDatum} title={t('cad.align.datumTitle')} onClick={() => p.onAlign('datum')}>
-            {t('cad.align.datum')}
-          </button>
-          <button type="button" className="cad-viewer-chip" disabled={busy || !hasDatum} title={t('cad.align.clearDatumsTitle')} onClick={p.onClearDatums}>
-            {t('cad.align.clearDatums')}
-          </button>
-          <span className="cad-viewer-sep" />
+          <span className="cad-viewer-vsep" aria-hidden="true" />
           <button
             type="button"
             className={`cad-viewer-chip${p.fixturesOn ? ' active' : ''}`}
@@ -1053,6 +1065,14 @@ export function AlignRow(p: AlignProps) {
             onClick={() => p.onFixtures(!p.fixturesOn)}
           >
             {t('cad.align.fixtures')}
+          </button>
+          {/* データムで合わせる「適用」と「解除」は、データムの設定の一番下に置く。 */}
+          <span className="cad-viewer-sep" />
+          <button type="button" className="cad-viewer-chip" disabled={busy || !hasDatum} title={t('cad.align.datumTitle')} onClick={() => p.onAlign('datum')}>
+            {t('cad.align.datum')}
+          </button>
+          <button type="button" className="cad-viewer-chip" disabled={busy || !hasDatum} title={t('cad.align.clearDatumsTitle')} onClick={p.onClearDatums}>
+            {t('cad.align.clearDatums')}
           </button>
         </div>
       )}

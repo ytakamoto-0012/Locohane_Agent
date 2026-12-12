@@ -1,7 +1,8 @@
 /**
- * 断面表示（CadScene から使う）。ワールドの X・Y・Z のどれかに垂直な平面でモデルを切り、片側だけを描く（three.js の
- * クリップ面）。切り口の線は、表示用の三角形と平面の交わり（線分）を求めて描く。平面は半透明の板で出し、板をドラッグすると
- * 平面の法線の向きに動く（ゼブラの光源のギズモと同じく、つかんだ所だけを動かす）。
+ * 断面表示（CadScene から使う）。ワールドの X・Y・Z のどれかに垂直な平面（2 つの傾きで傾けられる）でモデルを切り、片側だけを
+ * 描く（three.js のクリップ面）。切り口の線は、表示用の三角形と平面の交わり（線分）を求めて描く。平面は半透明の板で出し、板を
+ * ドラッグすると平面の法線の向きに動き、板の中心の 2 本の輪をドラッグするとその輪の軸の周りに傾く（ゼブラの光源のギズモと
+ * 同じく、つかんだ所だけを動かす）。
  */
 import * as THREE from 'three';
 
@@ -9,8 +10,14 @@ import * as THREE from 'three';
 export interface SectionSettings {
   /** 平面の法線の向き（0 = X・1 = Y・2 = Z。ワールドの軸）。 */
   axis: 0 | 1 | 2;
-  /** 平面の位置（その軸の座標）。 */
+  /** 平面の位置（外接箱の中心を通る、その軸に平行な直線と平面が交わる所の、その軸の座標）。 */
   offset: number;
+  /**
+   * 平面の傾き（度）。tiltU は板の面内の 1 つ目の軸（axis の次の軸。Z なら X）の周り、tiltV は 2 つ目の軸（Z なら Y）の周り
+   * （tiltU を回してから tiltV を回す）。省くと 0（軸に垂直）。±MAX_SECTION_TILT までにする。
+   */
+  tiltU?: number;
+  tiltV?: number;
   /** false なら座標が offset 以下の側を残し、true なら以上の側を残す。 */
   flip: boolean;
   /** 切り口の線を描く。 */
@@ -21,13 +28,79 @@ export interface SectionSettings {
 
 export const AXIS_VECTORS: THREE.Vector3[] = [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1)];
 
+/** 傾きの上限（度）。軸の向きとの角度が 90 度に近づくと「その軸の座標」で位置を表せなくなるため。 */
+export const MAX_SECTION_TILT = 80;
+
+/** 板の面内の 2 つの軸（axis の次・その次。右手系の順）。 */
+export function sectionInPlaneAxes(axis: 0 | 1 | 2): [number, number] {
+  return [(axis + 1) % 3, (axis + 2) % 3];
+}
+
+const DEG = Math.PI / 180;
+
+/** 平面の向きの回転（軸に垂直な板を tiltU・tiltV だけ傾ける）。 */
+export function sectionRotation(s: Pick<SectionSettings, 'axis' | 'tiltU' | 'tiltV'>): THREE.Quaternion {
+  const [u, v] = sectionInPlaneAxes(s.axis);
+  const qu = new THREE.Quaternion().setFromAxisAngle(AXIS_VECTORS[u], (s.tiltU ?? 0) * DEG);
+  const qv = new THREE.Quaternion().setFromAxisAngle(AXIS_VECTORS[v], (s.tiltV ?? 0) * DEG);
+  return qv.multiply(qu);
+}
+
+/** 平面の法線（ワールド。傾きが 0 なら軸の向き）。 */
+export function sectionNormal(s: Pick<SectionSettings, 'axis' | 'tiltU' | 'tiltV'>): THREE.Vector3 {
+  return AXIS_VECTORS[s.axis].clone().applyQuaternion(sectionRotation(s));
+}
+
+/**
+ * 法線 n（ワールド・長さ 1）を表す傾き（度。sectionNormal の逆）。±MAX_SECTION_TILT に収める。
+ * 軸 a・面内の軸 u・v で n = (cos U sin V, −sin U, cos U cos V)（u・v・a の成分）。
+ */
+export function sectionTiltsOf(axis: 0 | 1 | 2, n: THREE.Vector3): { tiltU: number; tiltV: number } {
+  const [u, v] = sectionInPlaneAxes(axis);
+  const nu = n.getComponent(u);
+  const nv = n.getComponent(v);
+  const na = n.getComponent(axis);
+  const clamp = (x: number) => Math.max(-MAX_SECTION_TILT, Math.min(MAX_SECTION_TILT, Math.round(x * 100) / 100));
+  const tiltU = clamp(Math.asin(Math.max(-1, Math.min(1, -nv))) / DEG);
+  const tiltV = clamp(Math.atan2(nu, na) / DEG);
+  return { tiltU: tiltU || 0, tiltV: tiltV || 0 };
+}
+
+/** 平面が通る点: 外接箱の中心 center の、軸の座標を offset にした点。 */
+export function sectionPivot(s: SectionSettings, center: THREE.Vector3): THREE.Vector3 {
+  return center.clone().setComponent(s.axis, s.offset);
+}
+
 /**
  * 残す側を正とする平面（three.js のクリップ面は、平面からの距離が負の側を描かない）。
- * flip でなければ「軸の座標 ≤ offset」を残す（法線は軸の逆向き）。
+ * flip でなければ法線の向きの手前（傾きが 0 なら「軸の座標 ≤ offset」）を残す。center は外接箱の中心（傾けたときの回る中心）。
  */
-export function sectionClipPlane(s: SectionSettings): THREE.Plane {
-  const n = AXIS_VECTORS[s.axis].clone();
-  return s.flip ? new THREE.Plane(n, -s.offset) : new THREE.Plane(n.negate(), s.offset);
+export function sectionClipPlane(s: SectionSettings, center: THREE.Vector3 = new THREE.Vector3()): THREE.Plane {
+  const n = sectionNormal(s);
+  const p = sectionPivot(s, center);
+  return s.flip ? new THREE.Plane().setFromNormalAndCoplanarPoint(n, p) : new THREE.Plane().setFromNormalAndCoplanarPoint(n.negate(), p);
+}
+
+/** 法線の向きに t だけ動かしたときの offset（軸に平行な直線との交わりで表すので、法線の軸の成分で割る）。 */
+export function sectionOffsetAfterMove(s: SectionSettings, t: number): number {
+  const na = sectionNormal(s).getComponent(s.axis);
+  return s.offset + t / (Math.abs(na) < 1e-6 ? 1e-6 : na);
+}
+
+/**
+ * 輪をドラッグしたときの回転の角度（ラジアン。軸 w の周り、右ねじの向きが正）。中心 c を通り w に垂直な平面と、つかんだときの光線
+ * ray0・今の光線 ray1 の交わりの向きの差で求める。輪を真横から見ていて交わりが取れないときは null（呼び出し側で画面の動きを使う）。
+ */
+export function sectionRingAngle(ray0: THREE.Ray, ray1: THREE.Ray, c: THREE.Vector3, w: THREE.Vector3): number | null {
+  const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(w, c);
+  const hit = (r: THREE.Ray) => (Math.abs(r.direction.dot(w)) < 0.05 ? null : r.intersectPlane(plane, new THREE.Vector3()));
+  const a = hit(ray0);
+  const b = hit(ray1);
+  if (!a || !b) return null;
+  const r0 = a.sub(c);
+  const r1 = b.sub(c);
+  if (r0.lengthSq() < 1e-18 || r1.lengthSq() < 1e-18) return null;
+  return Math.atan2(w.dot(r0.clone().cross(r1)), r0.dot(r1));
 }
 
 /**
@@ -82,13 +155,28 @@ export function sectionSegments(positions: Float32Array, indices: Uint32Array, p
   return new Float32Array(out);
 }
 
-/** 平面を表す半透明の板と縁の線。大きさはモデルの外接箱に合わせる（update）。 */
+/** 輪の色（板の面内の軸 X・Y・Z の色。ゼブラの光源のギズモと同じ）と、マウスを乗せた・つかんだときの色。 */
+const AXIS_COLORS = [0xe5484d, 0x30a46c, 0x3e7bfa];
+const ACTIVE_COLOR = 0xffc53d;
+
+/** 断面の平面でつかめる所: 板（動かす）か、傾ける輪（0 = 板の面内の 1 つ目の軸の周り・1 = 2 つ目の軸の周り）。 */
+export type SectionHandle = { kind: 'move' } | { kind: 'rotate'; ring: 0 | 1 };
+
+/**
+ * 平面を表す半透明の板と縁の線、傾ける 2 本の輪。大きさはモデルの外接箱に合わせる（update）。
+ * 輪は板の中心にあり、板の面内の 2 つの軸（傾けた後の向き）の周りを回る。
+ */
 export class SectionPlaneVisual {
   readonly group = new THREE.Group();
+  private readonly boardGroup = new THREE.Group();
   private readonly board: THREE.Mesh;
   private readonly border: THREE.LineLoop;
   private readonly boardMaterial: THREE.MeshBasicMaterial;
   private readonly borderMaterial: THREE.LineBasicMaterial;
+  private readonly rings: { visual: THREE.Mesh; pick: THREE.Mesh; material: THREE.MeshBasicMaterial; color: number }[] = [];
+  private readonly ringGroup = new THREE.Group();
+  /** 輪の軸（ワールド。update で求める）。 */
+  private readonly ringAxes: [THREE.Vector3, THREE.Vector3] = [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0)];
 
   constructor() {
     this.boardMaterial = new THREE.MeshBasicMaterial({
@@ -109,12 +197,25 @@ export class SectionPlaneVisual {
     g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
     this.borderMaterial = new THREE.LineBasicMaterial({ color: 0x3e7bfa, transparent: true, opacity: 0.8, depthTest: false });
     this.border = new THREE.LineLoop(g, this.borderMaterial);
-    this.group.add(this.board, this.border);
+    this.boardGroup.add(this.board, this.border);
+    // 輪（TorusGeometry は Z 軸の周り）。板の面内の X（ring 0）・Y（ring 1）の周りに向ける。当たり判定は見えない太めの輪で行う。
+    const pickMaterial = new THREE.MeshBasicMaterial({ visible: false });
+    for (const k of [0, 1] as const) {
+      const material = new THREE.MeshBasicMaterial({ color: 0x3e7bfa, depthTest: false, depthWrite: false, transparent: true, opacity: 0.95 });
+      const visual = new THREE.Mesh(new THREE.TorusGeometry(1, 0.012, 8, 128), material);
+      const pick = new THREE.Mesh(new THREE.TorusGeometry(1, 0.07, 6, 64), pickMaterial);
+      const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), k === 0 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0));
+      for (const m of [visual, pick]) m.quaternion.copy(q);
+      this.ringGroup.add(visual, pick);
+      this.rings.push({ visual, pick, material, color: 0x3e7bfa });
+    }
+    this.group.add(this.boardGroup, this.ringGroup);
     this.group.traverse((o) => {
       o.renderOrder = 5;
       // 画面分割のどの画面にも出す。
       o.layers.enableAll();
     });
+    for (const r of this.rings) r.visual.renderOrder = 6;
     this.group.visible = false;
   }
 
@@ -122,35 +223,65 @@ export class SectionPlaneVisual {
   update(s: SectionSettings, min: THREE.Vector3, max: THREE.Vector3): void {
     const center = min.clone().add(max).multiplyScalar(0.5);
     const size = max.clone().sub(min);
-    center.setComponent(s.axis, s.offset);
-    // 板の面内の 2 つの向き（軸の順に回す）と、その向きの大きさ（外接箱より 1 割大きく）。
-    const u = (s.axis + 1) % 3;
-    const v = (s.axis + 2) % 3;
-    const su = Math.max(size.getComponent(u), 1e-6) * 1.1;
-    const sv = Math.max(size.getComponent(v), 1e-6) * 1.1;
+    // 板の面内の 2 つの向き（軸の順に回す）と、その向きの大きさ（外接箱より 1 割大きく。傾けた分だけ伸ばす）。
+    const [u, v] = sectionInPlaneAxes(s.axis);
+    const cosU = Math.max(Math.cos((s.tiltU ?? 0) * DEG), 0.3);
+    const cosV = Math.max(Math.cos((s.tiltV ?? 0) * DEG), 0.3);
+    const su = (Math.max(size.getComponent(u), 1e-6) * 1.1) / cosV;
+    const sv = (Math.max(size.getComponent(v), 1e-6) * 1.1) / cosU;
     const basis = new THREE.Matrix4().makeBasis(AXIS_VECTORS[u], AXIS_VECTORS[v], AXIS_VECTORS[s.axis]);
-    this.group.quaternion.setFromRotationMatrix(basis);
-    this.group.position.copy(center);
-    this.group.scale.set(su, sv, 1);
+    const q = sectionRotation(s).multiply(new THREE.Quaternion().setFromRotationMatrix(basis));
+    this.group.quaternion.copy(q);
+    this.group.position.copy(sectionPivot(s, center));
+    this.boardGroup.scale.set(su, sv, 1);
+    // 輪の半径は板の小さい方の辺の 3 割（輪が板の外にはみ出さない）。
+    const r = Math.min(su, sv) * 0.3;
+    this.ringGroup.scale.setScalar(r);
+    this.ringAxes[0].set(1, 0, 0).applyQuaternion(q);
+    this.ringAxes[1].set(0, 1, 0).applyQuaternion(q);
+    // 輪の色は、その輪が回す軸（傾けていなければワールドの軸）の色。
+    this.rings[0].color = AXIS_COLORS[u];
+    this.rings[1].color = AXIS_COLORS[v];
+    this.setActive(null);
     this.group.updateMatrixWorld(true);
   }
 
-  /** つかめる板に光線が当たった点（ワールド）。当たらなければ null。 */
-  pick(raycaster: THREE.Raycaster): THREE.Vector3 | null {
+  /** 輪 ring の軸（ワールド・長さ 1）。 */
+  ringAxis(ring: 0 | 1): THREE.Vector3 {
+    return this.ringAxes[ring].clone();
+  }
+
+  /** 板の中心（ワールド。輪の中心）。 */
+  center(): THREE.Vector3 {
+    return this.group.position.clone();
+  }
+
+  /** つかめる所に光線が当たった点（ワールド）とその所。輪を板より先に調べる。当たらなければ null。 */
+  pick(raycaster: THREE.Raycaster): { point: THREE.Vector3; handle: SectionHandle } | null {
     if (!this.group.visible) return null;
     const saved = raycaster.layers.mask;
     raycaster.layers.enableAll();
     try {
-      return raycaster.intersectObject(this.board, false)[0]?.point.clone() ?? null;
+      for (const k of [0, 1] as const) {
+        const hit = raycaster.intersectObject(this.rings[k].pick, false)[0];
+        if (hit) return { point: hit.point.clone(), handle: { kind: 'rotate', ring: k } };
+      }
+      const hit = raycaster.intersectObject(this.board, false)[0];
+      return hit ? { point: hit.point.clone(), handle: { kind: 'move' } } : null;
     } finally {
       raycaster.layers.mask = saved;
     }
   }
 
-  /** マウスを乗せている・つかんでいるときに目立たせる。 */
-  setActive(on: boolean): void {
-    this.boardMaterial.opacity = on ? 0.22 : 0.12;
-    this.borderMaterial.color.setHex(on ? 0xffc53d : 0x3e7bfa);
+  /** マウスを乗せている・つかんでいる所を目立たせる（null で戻す）。 */
+  setActive(handle: SectionHandle | null): void {
+    const board = handle?.kind === 'move';
+    this.boardMaterial.opacity = board ? 0.22 : 0.12;
+    this.borderMaterial.color.setHex(board ? ACTIVE_COLOR : 0x3e7bfa);
+    for (const k of [0, 1] as const) {
+      const on = handle?.kind === 'rotate' && handle.ring === k;
+      this.rings[k].material.color.setHex(on ? ACTIVE_COLOR : this.rings[k].color);
+    }
   }
 
   dispose(): void {
@@ -158,6 +289,11 @@ export class SectionPlaneVisual {
     this.border.geometry.dispose();
     this.boardMaterial.dispose();
     this.borderMaterial.dispose();
+    for (const r of this.rings) {
+      r.visual.geometry.dispose();
+      r.pick.geometry.dispose();
+      r.material.dispose();
+    }
   }
 }
 

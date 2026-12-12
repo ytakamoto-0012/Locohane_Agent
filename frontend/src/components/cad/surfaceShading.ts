@@ -71,6 +71,12 @@ export interface ZebraSettings {
    * 手前への傾き（モデルの中心からの距離）は変えない。
    */
   glossLightDeg: number;
+  /**
+   * 艶のキーライトの、視線からの傾き（度。0 = 見ている人の後ろから正面に当てる、大きいほど横から当てる）。省くと
+   * DEFAULT_GLOSS_LIGHT_TILT_DEG。艶のハイライトは光の向きと視線の中間を向いた面に出るので、画面の正面を向いた面に
+   * ハイライトを出すには小さくする（glossLightDeg で回しても、正面を向いた面と光の角度は変わらない）。
+   */
+  glossLightTiltDeg?: number;
   /** true なら白と黒の境界をぼかす（蛍光灯をすりガラス越しに見たような、なだらかな明暗）。 */
   soft: boolean;
   /**
@@ -647,12 +653,22 @@ export function createSurfaceMaterial(): THREE.ShaderMaterial {
 const GLOSS_KEY_LIGHT = new THREE.Vector3(-0.45, 0.6, 0.66).normalize();
 /** 既定の向きの、画面の上での角度（右 = 0、反時計回り。ラジアン）。 */
 export const GLOSS_KEY_LIGHT_BASE_RAD = Math.atan2(GLOSS_KEY_LIGHT.y, GLOSS_KEY_LIGHT.x);
+/** 艶のキーライトの、視線からの既定の傾き（度。既定の向き GLOSS_KEY_LIGHT の傾き）。 */
+export const DEFAULT_GLOSS_LIGHT_TILT_DEG = Math.round((Math.acos(GLOSS_KEY_LIGHT.z) * 180) / Math.PI);
+/** 傾きの上限（度。90 で真横から当てる）。 */
+export const MAX_GLOSS_LIGHT_TILT_DEG = 85;
 
-/** 艶のキーライトの向き（カメラの座標）。視線の軸の周りに deg 度、反時計回りに回す。 */
-export function glossKeyLightView(deg: number, out = new THREE.Vector3()): THREE.Vector3 {
-  const r = Math.hypot(GLOSS_KEY_LIGHT.x, GLOSS_KEY_LIGHT.y);
+/** 傾きを 0〜MAX_GLOSS_LIGHT_TILT_DEG にそろえる（小数第 1 位まで。数でなければ既定）。 */
+export function normalizeGlossLightTiltDeg(deg: number | undefined): number {
+  if (typeof deg !== 'number' || !Number.isFinite(deg)) return DEFAULT_GLOSS_LIGHT_TILT_DEG;
+  return Math.round(Math.max(0, Math.min(MAX_GLOSS_LIGHT_TILT_DEG, deg)) * 10) / 10;
+}
+
+/** 艶のキーライトの向き（カメラの座標）。視線から tilt 度傾け、視線の軸の周りに deg 度、反時計回りに回す。 */
+export function glossKeyLightView(deg: number, out = new THREE.Vector3(), tilt: number = DEFAULT_GLOSS_LIGHT_TILT_DEG): THREE.Vector3 {
+  const t = normalizeGlossLightTiltDeg(tilt) * (Math.PI / 180);
   const a = GLOSS_KEY_LIGHT_BASE_RAD + (Number.isFinite(deg) ? deg : 0) * (Math.PI / 180);
-  return out.set(r * Math.cos(a), r * Math.sin(a), GLOSS_KEY_LIGHT.z);
+  return out.set(Math.sin(t) * Math.cos(a), Math.sin(t) * Math.sin(a), Math.cos(t));
 }
 
 /** 角度を -180〜180 度にそろえる（小数第 1 位まで）。 */
@@ -685,7 +701,7 @@ export function updateSurfaceUniforms(
   const camQ = camera.quaternion;
   const q = zebra && frozenQ ? frozenQ : camQ;
   (u.uToEye.value as THREE.Vector3).set(0, 0, 1).applyQuaternion(camQ);
-  glossKeyLightView(zebra?.glossLightDeg ?? 0, u.uKeyLight.value as THREE.Vector3).applyQuaternion(camQ);
+  glossKeyLightView(zebra?.glossLightDeg ?? 0, u.uKeyLight.value as THREE.Vector3, zebra?.glossLightTiltDeg).applyQuaternion(camQ);
   (u.uReflEye.value as THREE.Vector3).set(0, 0, 1).applyQuaternion(q);
   (u.uReflUp.value as THREE.Vector3).set(0, 1, 0).applyQuaternion(q);
   if (!zebra) return;

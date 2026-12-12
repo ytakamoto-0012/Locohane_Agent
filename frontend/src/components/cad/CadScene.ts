@@ -48,7 +48,9 @@ import {
   dragZebraLight,
   GLOSS_KEY_LIGHT_BASE_RAD,
   glossKeyLightView,
+  MAX_GLOSS_LIGHT_TILT_DEG,
   normalizeGlossLightDeg,
+  normalizeGlossLightTiltDeg,
   updateSurfaceUniforms,
   ZebraBaseLines,
   type ZebraOverlay,
@@ -60,8 +62,19 @@ import {
   type ZebraSettings
 } from './surfaceShading';
 import { patchEntry, patchValueAt, type PanelPatch } from './panelInspection';
-import { GIZMO_PIXELS, GLOSS_ORBIT_RATIO, GlossLightGizmo, ZebraGizmo } from './zebraGizmo';
-import { AXIS_VECTORS, SectionPlaneVisual, type SectionSettings, sectionClipPlane, sectionDragDistance, sectionSegments } from './sectionPlane';
+import { GIZMO_PIXELS, GLOSS_ORBIT_SCREEN_RATIO, GlossLightGizmo, ZebraGizmo } from './zebraGizmo';
+import {
+  SectionPlaneVisual,
+  type SectionHandle,
+  type SectionSettings,
+  sectionClipPlane,
+  sectionDragDistance,
+  sectionNormal,
+  sectionOffsetAfterMove,
+  sectionRingAngle,
+  sectionSegments,
+  sectionTiltsOf
+} from './sectionPlane';
 
 // 「裏面を色分け」の裏面の色（表は面の色のまま）。
 const BACK_FACE_COLOR = '#8c8c8c';
@@ -159,6 +172,8 @@ export interface CadSceneCallbacks {
   onZebraLightDrag?: (z: ZebraSettings) => void;
   /** 断面の平面をドラッグで動かしたとき（setSection の平面を出している間。動かした後の位置を、動かすたびに返す）。 */
   onSectionDrag?: (offset: number) => void;
+  /** 断面の平面の輪をドラッグして傾けたとき（傾けた後の傾き。度）。 */
+  onSectionRotate?: (tilts: { tiltU: number; tiltV: number }) => void;
   /** 曲率・偏差の表示中、マウスの下の面の上の値（面に当たらなければ null）。 */
   onScalarHover?: (value: number | null) => void;
   /** 計測のモード（setMeasureTool）でクリックした点・要素。選択はしない。 */
@@ -431,7 +446,21 @@ export class CadScene {
   // モデルごとの切り口の線（① はシーン、②③④ はそのモデルの group に置く）。
   private sectionLines: (THREE.LineSegments | null)[] = [];
   private sectionLineMaterial: THREE.LineBasicMaterial | null = null;
-  private sectionDrag: { pointerId: number; y: number; start: SectionSettings; grab: THREE.Vector3; worldPerPixel: number } | null = null;
+  private sectionDrag: {
+    pointerId: number;
+    x: number;
+    y: number;
+    start: SectionSettings;
+    grab: THREE.Vector3;
+    worldPerPixel: number;
+    handle: SectionHandle;
+    /** つかんだときの光線と、輪の軸・中心（輪を回す角度を求める。回している間も、つかんだときの向きで求める）。 */
+    ray: THREE.Ray;
+    ringAxis: THREE.Vector3 | null;
+    ringCenter: THREE.Vector3 | null;
+  } | null = null;
+  /** マウスを乗せている断面の平面のつかめる所（板・輪）。 */
+  private sectionHover: SectionHandle | null = null;
   private lightDrag: {
     pointerId: number;
     x: number;
@@ -3125,11 +3154,16 @@ export class CadScene {
   setSection(s: SectionSettings | null): void {
     const prev = this.section;
     this.section = s;
-    this.sectionPlane = s ? sectionClipPlane(s) : null;
+    this.sectionPlane = s ? sectionClipPlane(s, this.sectionCenter()) : null;
     this.sectionPlanes = this.sectionPlane ? [this.sectionPlane] : null;
     this.renderer.localClippingEnabled = !!s;
     this.sectionClipDirty = true;
-    const geometryChanged = !prev || !s || prev.axis !== s.axis || prev.offset !== s.offset || prev.flip !== s.flip || prev.lines !== s.lines;
+    const geometryChanged = !prev || !s || prev.axis !== s.axis ||
+      prev.offset !== s.offset ||
+      prev.tiltU !== s.tiltU ||
+      prev.tiltV !== s.tiltV ||
+      prev.flip !== s.flip ||
+      prev.lines !== s.lines;
     if (geometryChanged) this.rebuildSectionLines();
     if (s?.plane && !this.sectionVisual) {
       this.sectionVisual = new SectionPlaneVisual();
@@ -3140,13 +3174,21 @@ export class CadScene {
       if (s?.plane) {
         const base = (this.stateOfModel(0)?.data as CadData | undefined) ?? this.data;
         this.sectionVisual.update(s, new THREE.Vector3(...base.bbox.min), new THREE.Vector3(...base.bbox.max));
+        // update で色を戻すので、つかんでいる・乗せている所をもう一度目立たせる。
+        this.sectionVisual.setActive(this.sectionDrag?.handle ?? this.sectionHover);
       }
     }
     if (!s?.plane) {
       this.sectionDrag = null;
-      this.setSectionActive(false);
+      this.setSectionActive(null);
     }
     this.requestRender();
+  }
+
+  /** 断面の平面を傾けるときの中心（① の外接箱の中心）。 */
+  private sectionCenter(): THREE.Vector3 {
+    const base = (this.stateOfModel(0)?.data as CadData | undefined) ?? this.data;
+    return new THREE.Vector3(...base.bbox.min).add(new THREE.Vector3(...base.bbox.max)).multiplyScalar(0.5);
   }
 
   /** 今のモデル（withModel・withPick）の座標での断面の平面（残す側が正）。断面を出していなければ null。 */
@@ -3235,36 +3277,50 @@ export class CadScene {
     }
   }
 
-  private setSectionActive(on: boolean): void {
-    this.sectionVisual?.setActive(on);
-    this.renderer.domElement.classList.toggle('cad-viewer-light-dragging', on);
+  private setSectionActive(handle: SectionHandle | null): void {
+    this.sectionHover = handle;
+    this.sectionVisual?.setActive(handle);
+    this.renderer.domElement.classList.toggle('cad-viewer-light-dragging', !!handle);
     this.requestRender();
   }
 
-  /** マウスの下の断面の平面（つかんだ点。ワールド）。平面を出していなければ null。 */
-  private sectionPickAt(clientX: number, clientY: number): THREE.Vector3 | null {
+  /** マウスの下の断面の平面のつかめる所（つかんだ点はワールド）。平面を出していなければ null。 */
+  private sectionPickAt(clientX: number, clientY: number): { point: THREE.Vector3; handle: SectionHandle } | null {
     if (!this.section?.plane || !this.sectionVisual) return null;
     const ndc = this.ndcAt(clientX, clientY, true);
     if (!ndc) return null;
     this.raycaster.setFromCamera(ndc, this.camera);
-    const grab = this.sectionVisual.pick(this.raycaster);
-    if (!grab) return null;
-    // ① の面が平面より手前に見えている所では、平面をつかまずにふつうの選択・視点の操作にする。
-    const face = this.mesh && this.visibility.face && this.active === 0 ? this.raycaster.intersectObject(this.mesh, false)[0] : undefined;
-    if (face && face.distance < this.raycaster.ray.origin.distanceTo(grab)) return null;
-    return grab;
+    const hit = this.sectionVisual.pick(this.raycaster);
+    if (!hit) return null;
+    // 輪は手前に描くので、面に隠れていてもつかむ。① の面が板より手前に見えている所では、板をつかまずにふつうの選択・視点の操作にする。
+    if (hit.handle.kind === 'move') {
+      const face = this.mesh && this.visibility.face && this.active === 0 ? this.raycaster.intersectObject(this.mesh, false)[0] : undefined;
+      if (face && face.distance < this.raycaster.ray.origin.distanceTo(hit.point)) return null;
+    }
+    return hit;
   }
 
   private readonly handleSectionDragDown = (e: PointerEvent) => {
     if (e.button !== 0 || e.target !== this.renderer.domElement || !this.section?.plane || this.lightDrag) return;
     // 範囲選択・計測などのモードの間は平面をつかまない（ふつうの操作を優先する）。
     if (this.boxMode !== 'off' || this.measureTool || this.pivotPicking || this.datumPicking || this.valuePicking) return;
-    const grab = this.sectionPickAt(e.clientX, e.clientY);
-    if (!grab) return;
+    const hit = this.sectionPickAt(e.clientX, e.clientY);
+    if (!hit) return;
     e.stopPropagation();
     e.preventDefault();
-    this.sectionDrag = { pointerId: e.pointerId, y: e.clientY, start: this.section, grab, worldPerPixel: this.worldPerPixel() };
-    this.setSectionActive(true);
+    this.sectionDrag = {
+      pointerId: e.pointerId,
+      x: e.clientX,
+      y: e.clientY,
+      start: this.section,
+      grab: hit.point,
+      worldPerPixel: this.worldPerPixel(),
+      handle: hit.handle,
+      ray: this.raycaster.ray.clone(),
+      ringAxis: hit.handle.kind === 'rotate' ? (this.sectionVisual?.ringAxis(hit.handle.ring) ?? null) : null,
+      ringCenter: hit.handle.kind === 'rotate' ? (this.sectionVisual?.center() ?? null) : null
+    };
+    this.setSectionActive(hit.handle);
     this.container.setPointerCapture(e.pointerId);
   };
 
@@ -3272,10 +3328,11 @@ export class CadScene {
     const d = this.sectionDrag;
     if (!d) {
       if (e.buttons === 0 && this.section?.plane && !this.lightDrag) {
-        const over = !!this.sectionPickAt(e.clientX, e.clientY) && this.boxMode === 'off' && !this.measureTool;
-        if (over !== this.renderer.domElement.classList.contains('cad-viewer-section-hover')) {
-          this.renderer.domElement.classList.toggle('cad-viewer-section-hover', over);
-          this.setSectionActive(over);
+        const hit = this.boxMode === 'off' && !this.measureTool ? this.sectionPickAt(e.clientX, e.clientY) : null;
+        const handle = hit?.handle ?? null;
+        if (JSON.stringify(handle) !== JSON.stringify(this.sectionHover)) {
+          this.renderer.domElement.classList.toggle('cad-viewer-section-hover', !!handle);
+          this.setSectionActive(handle);
         }
       }
       return;
@@ -3285,9 +3342,18 @@ export class CadScene {
     const ndc = this.ndcAt(e.clientX, e.clientY, true);
     if (!ndc) return;
     this.raycaster.setFromCamera(ndc, this.camera);
-    const n = AXIS_VECTORS[d.start.axis];
-    const t = sectionDragDistance(this.raycaster.ray, d.grab, n, e.clientY - d.y, d.worldPerPixel);
-    this.callbacks.onSectionDrag?.(d.start.offset + t);
+    const n = sectionNormal(d.start);
+    if (d.handle.kind === 'move') {
+      const t = sectionDragDistance(this.raycaster.ray, d.grab, n, e.clientY - d.y, d.worldPerPixel);
+      this.callbacks.onSectionDrag?.(sectionOffsetAfterMove(d.start, t));
+      return;
+    }
+    // 輪: つかんだ所からの回った角度だけ、輪の軸の周りに法線を回す（輪を真横から見ているときは、画面の左右の動き 1 ピクセルを 0.5 度）。
+    const w = d.ringAxis;
+    if (!w || !d.ringCenter) return;
+    const angle = sectionRingAngle(d.ray, this.raycaster.ray, d.ringCenter, w) ?? ((e.clientX - d.x) * 0.5 * Math.PI) / 180;
+    const rotated = n.applyAxisAngle(w, angle);
+    this.callbacks.onSectionRotate?.(sectionTiltsOf(d.start.axis, rotated));
   };
 
   private readonly handleSectionDragEnd = (e: PointerEvent) => {
@@ -3296,7 +3362,7 @@ export class CadScene {
     e.stopPropagation();
     this.sectionDrag = null;
     if (this.container.hasPointerCapture(e.pointerId)) this.container.releasePointerCapture(e.pointerId);
-    this.setSectionActive(!!this.sectionPickAt(e.clientX, e.clientY));
+    this.setSectionActive(this.sectionPickAt(e.clientX, e.clientY)?.handle ?? null);
   };
 
   /**
@@ -3339,16 +3405,34 @@ export class CadScene {
     return this.glossGizmo.pick(this.raycaster);
   }
 
-  /** マウスの位置に合う艶の光源の角度（度）。画面の上で、モデルの中心からマウスへの向きの角度にする。 */
-  private glossDegAt(clientX: number, clientY: number): number | null {
+  /**
+   * 艶の光源のギズモの中心（画面の中央。奥行きはモデルの中心と同じ）と球の半径（ワールドとピクセル）。
+   * 光は視点に固定なので、モデルを動かしてもギズモは画面の中央に置く。
+   */
+  private glossFrame(): { center: THREE.Vector3; radius: number; radiusPx: number } {
+    const p = this.center.clone().project(this.camera);
+    p.x = 0;
+    p.y = 0;
+    const { w, h } = this.viewSize();
+    const radiusPx = Math.max(Math.min(w, h) * GLOSS_ORBIT_SCREEN_RATIO, 20);
+    return { center: p.unproject(this.camera), radius: radiusPx * this.worldPerPixel(), radiusPx };
+  }
+
+  /**
+   * マウスの位置に合う艶の光源の回転と傾き（度）。画面の中央からマウスへの向きが回転、距離が傾き（外周の円の半径に対する割合が
+   * sin。円の外は上限の傾き）。中央のごく近くでは回転を決めないので null（傾き 0 のまま回転は変えない）。
+   */
+  private glossAt(clientX: number, clientY: number): { deg: number | null; tilt: number } | null {
     const ndc = this.ndcAt(clientX, clientY, true);
     if (!ndc) return null;
-    const c = this.center.clone().project(this.camera);
     const { w, h } = this.viewSize();
-    const dx = ((ndc.x - c.x) * w) / 2;
-    const dy = ((ndc.y - c.y) * h) / 2;
-    if (dx * dx + dy * dy < 1) return null;
-    return normalizeGlossLightDeg(((Math.atan2(dy, dx) - GLOSS_KEY_LIGHT_BASE_RAD) * 180) / Math.PI);
+    const dx = (ndc.x * w) / 2;
+    const dy = (ndc.y * h) / 2;
+    const r = Math.hypot(dx, dy);
+    const s = Math.min(r / this.glossFrame().radiusPx, Math.sin((MAX_GLOSS_LIGHT_TILT_DEG * Math.PI) / 180));
+    const tilt = normalizeGlossLightTiltDeg((Math.asin(s) * 180) / Math.PI);
+    const deg = r < 1 ? null : normalizeGlossLightDeg(((Math.atan2(dy, dx) - GLOSS_KEY_LIGHT_BASE_RAD) * 180) / Math.PI);
+    return { deg, tilt };
   }
 
   private setGlossActive(on: boolean): void {
@@ -3407,8 +3491,8 @@ export class CadScene {
     if (g) {
       if (e.pointerId !== g.pointerId) return;
       e.stopPropagation();
-      const deg = this.glossDegAt(e.clientX, e.clientY);
-      if (deg !== null) this.callbacks.onZebraLightDrag?.({ ...g.start, glossLightDeg: deg });
+      const at = this.glossAt(e.clientX, e.clientY);
+      if (at) this.callbacks.onZebraLightDrag?.({ ...g.start, glossLightDeg: at.deg ?? g.start.glossLightDeg, glossLightTiltDeg: at.tilt });
       return;
     }
     const d = this.lightDrag;
@@ -4871,11 +4955,12 @@ export class CadScene {
         this.glossGizmo.group.visible = shown;
         const display = this.stateOfModel(0)?.surfaceDisplay as SurfaceDisplay | undefined;
         if (shown && display?.mode === 'zebra') {
+          const frame = this.glossFrame();
           this.glossGizmo.update(
-            this.center,
+            frame.center,
             this.camera.quaternion,
-            glossKeyLightView(display.zebra.glossLightDeg ?? 0),
-            this.radius * GLOSS_ORBIT_RATIO,
+            glossKeyLightView(display.zebra.glossLightDeg ?? 0, undefined, display.zebra.glossLightTiltDeg),
+            frame.radius,
             this.worldPerPixel()
           );
         }

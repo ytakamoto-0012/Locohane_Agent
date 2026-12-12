@@ -130,13 +130,14 @@ export class ZebraGizmo {
 const GLOSS_BALL_PIXELS = 9;
 const GLOSS_PICK_PIXELS = 16;
 const GLOSS_COLOR = 0xffd166;
-/** 軌跡の円の半径（モデルの半径に対する割合）。光源は中心からこの距離に描く。 */
-export const GLOSS_ORBIT_RATIO = 1.25;
+/** 外周の円の半径（3D 表示の短い方の辺に対する割合）。画面の上で一定の大きさにする。 */
+export const GLOSS_ORBIT_SCREEN_RATIO = 0.35;
 
 /**
- * 艶のキーライト（視点に固定）を 3D ビュー上に描き、ドラッグで回すギズモ（CadScene から使う）。
- * モデルの中心から、キーライトの向きに軌跡の半径だけ離れた点に光源の玉を描き、画面の中心を通る視線の軸の周りの
- * 円（光源が動ける軌跡）を重ねる。玉をドラッグすると、軌跡に沿って回る（手前への傾き = 距離は変えない）。
+ * 艶のキーライト（視点に固定）を 3D ビュー上に描き、ドラッグで動かすギズモ（CadScene から使う）。
+ * 画面の中央に、光源が動ける球を正面から見た外周の円（大きさは一定）を描き、キーライトの向きに球の半径だけ離れた点に光源の玉を描く。
+ * 画面の上では、玉の中心からの向きが回転（glossLightDeg）、中心からの距離が視線からの傾き（glossLightTiltDeg。sin で円の半径に対応）になる
+ * （トラックボールと同じ。中央 = 正面から当てる、外周に近いほど横から当てる）。玉をドラッグすると両方が変わる。
  */
 export class GlossLightGizmo {
   readonly group = new THREE.Group();
@@ -169,15 +170,14 @@ export class GlossLightGizmo {
   }
 
   /**
-   * 位置を合わせる。center = モデルの中心、camQ = カメラの姿勢、lightView = キーライトの向き（カメラの座標。単位ベクトル）、
-   * radius = 中心から光源までの距離（ワールド）、worldPerPixel = 画面の 1 ピクセルのワールドの長さ。
+   * 位置を合わせる。center = 画面の中央の点（ワールド）、camQ = カメラの姿勢、lightView = キーライトの向き（カメラの座標。単位ベクトル）、
+   * radius = 球の半径（ワールド）、worldPerPixel = 画面の 1 ピクセルのワールドの長さ。
    */
   update(center: THREE.Vector3, camQ: THREE.Quaternion, lightView: THREE.Vector3, radius: number, worldPerPixel: number): void {
-    const rxy = Math.hypot(lightView.x, lightView.y);
-    // 軌跡の円: 視線の軸の上、中心から手前へ radius × z の点を中心に、半径 radius × rxy で画面に平行に描く。
-    this.orbit.position.set(0, 0, radius * lightView.z).applyQuaternion(camQ).add(center);
+    // 外周の円: 画面の中央に、半径 radius で画面に平行に描く（傾きによらず同じ大きさ）。
+    this.orbit.position.copy(center);
     this.orbit.quaternion.copy(camQ);
-    this.orbit.scale.setScalar(radius * rxy);
+    this.orbit.scale.setScalar(radius);
     const pos = lightView.clone().multiplyScalar(radius).applyQuaternion(camQ).add(center);
     this.ball.position.copy(pos);
     this.ball.scale.setScalar(GLOSS_BALL_PIXELS * worldPerPixel * (this.active ? 1.3 : 1));

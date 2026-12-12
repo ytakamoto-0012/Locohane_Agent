@@ -1988,10 +1988,12 @@ and does not stop at the top or bottom; in exchange, the up direction is not kep
   Nothing is captured when the instruction is empty or the setting is 0 or less.
   When the field is left empty, the return value has `next_step` instead, telling the LLM that unless the earlier request said what to do with the
   selection, it should not read the selection file or call any tool or sub-agent, and should just report the selection briefly and wait.
-- **Top menu layout**: the first row is for selection (kind of element / box selection mode / select all, same color, connected faces and other
-  operations / value labels / hide and show / face orientation (normals)), with undo and redo at its right end. The second row holds the view
-  (view buttons, fit all, rotation center, origin axes) / measure, section and align / surface analysis (PMI, difference, zebra, curvature,
-  deviation, 3-point gauge, stoning) / split, with AI, Panel and expand at its right end. Each group of buttons is framed. The "Hole" and
+- **Top menu layout**: the first row starts with undo and redo at its left end, followed by selection (kind of element / box selection mode /
+  value labels / select all, same color, connected faces and other operations). The second row holds hide and show / the view (view buttons,
+  fit all, rotation center, origin axes) / measure, section, normals and align / surface analysis (PMI, difference, zebra, curvature,
+  deviation, 3-point gauge, stoning) / split, with AI, Panel and expand at its right end. Each group of buttons is framed. Value labels (only
+  while a color map is shown) and the selection modes (kind, box selection) are exclusive, so the side not in use folds into one button
+  ("Value labels ▸", "Select (Hole / Normal) ▸") that switches to it and unfolds it. The "Hole" and
   "Outline" conditions (Normal ±, Size ±, Sew ±) appear tinted right next to the kind buttons in the same frame. In the right panel, input
   fields and check boxes are laid out one per line (name on the left, field on the right), and setting groups are separated by thin lines.
 - **Undo / Redo**: undoes or redoes changes to the selection, colors, hidden parts, per-kind display and attribute edits one at a time (buttons and
@@ -2102,11 +2104,15 @@ and does not stop at the top or bottom; in exchange, the up direction is not kep
   The top menu fits on one row (undo / redo, "Select" and "View / analysis", Panel); tapping "Select" or "View / analysis" shows only that group's buttons below it.
   The side panel starts closed ("Panel" opens it). In portrait the side panels are stacked below the 3D view (scroll inside the viewer); in landscape they sit
   to the left and right of the 3D view. Rotating the phone switches between the two. Rotate, pan and zoom with one- and two-finger touch.
-- **Section** (toolbar "Section", `frontend/src/components/cad/sectionPlane.ts`): cuts the model with a virtual plane perpendicular to X, Y or Z and
+- **Section** (toolbar "Section", `frontend/src/components/cad/sectionPlane.ts`): cuts the model with a virtual plane perpendicular to X, Y or Z (it can be tilted) and
   draws only one side (three.js clipping planes; ① and ② ③ ④, faces, edges and color maps are all cut by the same plane). The plane is shown as a
   translucent board; dragging it with the left button moves it along its normal (like the zebra light, only the grabbed part moves; when a face of ①
   is in front of the board, the drag works as usual). The right panel sets the direction (X/Y/Z; switching returns the plane to the middle of the
   model), the position (slider and number), "Flip" (keep the other side), "Section lines" (draws the cut outline in magenta) and "Show plane".
+  The plane can be tilted: left-drag one of the two rings at the center of the board (about the two in-plane axes, colored like those axes) to tilt
+  it about that ring's axis, or use the "About X (°)" fields in the right panel (applied in axis order, up to ±80 degrees) and "Reset tilt". A tilted
+  plane crosses the line through the center of ①'s bounding box parallel to the axis at "Position" (the tilt center), and dragging the board moves
+  it along the tilted normal. Switching the direction resets the tilt to 0.
   Faces on the cut-away side are not hit by selection, measurement or value pop-ups. It only changes the display, not the model data.
 - **Origin axes**: draws XYZ axes (X red, Y green, Z blue, labeled) at the origin (0, 0, 0) of the space (shown by default; the button shows / hides them).
   They are half the model size long and drawn on top so that the shape does not hide them. The small axes at the bottom left show only the direction; these show where the origin is.
@@ -2197,7 +2203,7 @@ and does not stop at the top or bottom; in exchange, the up direction is not kep
   - STL → **colored binary STL** (VisCAM / SolidView style, one color per face = planar region; faces without a color stay uncolored).
   The `@N` of the exported file reaches the LLM in the `notes` of the tool's return value. The exported file can be passed as `file_path` to open it again.
   The button calls the app's action_callback `cad_viewer_save` (`save_viewer_edits` in `src/tools/cad_viewer.py`), which is accepted only while that viewer waits for an answer.
-- **Normals (front / back of faces)**: "Normals" in the toolbar changes the front / back of faces of the models (① the base model and the compared
+- **Normals (front / back of faces)**: "Normals" in the toolbar opens "Flip", "Unify" and "Color back faces" in the right panel, which change the front / back of faces of the models (① the base model and the compared
   models ②③④; B-rep faces and STL planar regions are the units). "Flip" reverses all faces of the models you clicked (a model counts when any of its
   faces, edges, parts, etc. is selected). "Unify" works on every readable model (①②③④ each) and reverses faces so that neighboring faces face the same way: the
   edges between faces are compared by the direction the triangles on both sides run along them (consistent faces run along a shared edge in opposite
@@ -2348,9 +2354,13 @@ switch the face display (press again for the normal display). Drawing is done by
   `updateSurfaceUniforms`, `uReflEye` in the shader). Turning it off goes back to the current view.
   The gloss key light (fixed to the view, upper left toward you by default) can be turned about the view axis through the screen center with
   "Gloss light °" (degrees counterclockwise from the default position, -180 to 180; its distance from the model center and tilt toward you stay
-  the same). With gloss on and "Show lights" or "Drag to adjust", the light (a yellow ball) and the circle it can move along (at 1.25 × the model
-  radius) are drawn in 3D; while "Drag to adjust" is on, dragging the ball turns it along the circle (`GlossLightGizmo`; the angle is the direction
-  from the model center to the mouse on screen). The viewer AI sets the same angle with `gloss_light_deg` of the `zebra` op.
+  the same). "Gloss light tilt °" (0 to 85, default 49) sets how far it is tilted from the line of sight. The highlight appears on faces facing
+  halfway between the light and the line of sight, so turning never changes how faces facing the screen shine; lower the tilt to put the
+  highlight on flat faces facing the screen (0 shines straight on from behind you). The AI uses `gloss_light_tilt_deg`. With gloss on and "Show lights" or "Drag to adjust", an outer
+  circle (35% of the shorter side of the 3D view, the same size whatever the tilt) and the light (a yellow ball) are drawn at the center of the screen
+  (the light is fixed to the view, so they do not follow the model). The ball sits on the sphere the light can move on: on screen its direction
+  from the center is the turn and its distance from the center is the tilt (the ratio to the circle radius is the sine). While "Drag to adjust" is
+  on, dragging the ball changes both (like a trackball: center = straight on, near the circle = from the side; `GlossLightGizmo`). The viewer AI sets the same angle with `gloss_light_deg` of the `zebra` op.
   When a split pane shows ② ③ ④, "Overlay ① borders" appears. It draws that pane, clears the depth, draws only the depth of ①'s surface and then draws
   the borders between ①'s white and black stripes at the same depth ("Line color", red by default; "Line width (px)" in CSS pixels, 0.5–10, default 0.5,
   shared with the borders overlaid on color maps; `ZebraBaseLines`, with `ZEBRA_EDGES` defined in the
@@ -2449,7 +2459,7 @@ It does not change the return value to the AI (the screenshot taken when confirm
   points within 1.5 spacings weighted by distance (with "Selected faces only", a vertex whose nearest analysis point has no value gets none, so the
   border is sharp). The spacing is not entered but chosen automatically: 1/25 of the length, widened for large areas so a model has about 60,000
   analysis points (never finer than half the edge length). The indexes (merging coincident vertices, grids) use integer hash tables instead of
-  string keys. Default threshold 0.01, default length/pitch 100 (a quarter of the diagonal for models with a diagonal below 400). On a surface with
+  string keys. Default threshold 0.01, default 3-point gauge pitch 25, default stoning length 100 (a quarter of the diagonal for models with a diagonal below 400). On a surface with
   800k vertices (one thread) the gauge (X) takes about 1 s and auto stoning with width 20 about 24 s (divided by the number of workers).
 
 **Deviation from the base model, alignment and split view** (`compare_models`, `align`, `src/cad/reference.py`, `src/cad/align.py`): the shape of
@@ -2498,8 +2508,8 @@ each other. Unlike `compare_with` (B-rep booleans with the previous version), it
   opening also uses "By orientation". "Fit selected faces" (local best fit with only the selected
   faces of ①, from the current position; when ① is CAD such as STEP, IGES or BREP, it selects triangles of the mesh the viewer made for ① instead of
   surfaces: a normal click selects all triangles of that face, a box selection only the triangles inside the box, and the selected triangles are
-  overlaid in the selection color; only those triangles (`triangles`) are used for the fit), "Align by datums" with datums A, B, C and an optional D (best fit roughly first), "Position when opened" or
-  "Original coordinates". The coordinates of ① do not move; the compared model is moved by its transform (that model → ①), so selection, measurement and
+  overlaid in the selection color; only those triangles (`triangles`) are used for the fit), "Align by datums" with datums A, B, C and an optional D (best fit roughly first), "Position when opened" (the aligned position if aligned on opening) or
+  "File coordinates" (the coordinates as written in the file). The coordinates of ① do not move; the compared model is moved by its transform (that model → ①), so selection, measurement and
   box selection coordinates stay the same. The selected faces and the datums are given on ①, so those two compute the transform that puts ① onto the
   surface of the compared model and invert it.
   - The datums are the point datums A–D (D optional) and, in separate slots, the datum holes "Hole 1" and "Hole 2" (optional, up to 2). Press the button and
