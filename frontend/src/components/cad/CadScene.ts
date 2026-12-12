@@ -3310,7 +3310,9 @@ export class CadScene {
   }
 
   private readonly handleSectionDragDown = (e: PointerEvent) => {
-    if (e.button !== 0 || e.target !== this.renderer.domElement || !this.section?.plane || this.lightDrag) return;
+    // 艶の光源のつまみ（同じ container の捕捉段階で先に受ける。stopPropagation では同じ要素のこのリスナーは止まらない）を
+    // つかんだときは、重なっている断面のつまみはつかまない。
+    if (e.button !== 0 || e.target !== this.renderer.domElement || !this.section?.plane || this.lightDrag || this.glossDrag) return;
     // 範囲選択・計測などのモードの間は平面をつかまない（ふつうの操作を優先する）。
     if (this.boxMode !== 'off' || this.measureTool || this.pivotPicking || this.datumPicking || this.valuePicking) return;
     const hit = this.sectionPickAt(e.clientX, e.clientY);
@@ -3336,8 +3338,10 @@ export class CadScene {
   private readonly handleSectionDragMove = (e: PointerEvent) => {
     const d = this.sectionDrag;
     if (!d) {
-      if (e.buttons === 0 && this.section?.plane && !this.lightDrag) {
-        const hit = this.boxMode === 'off' && !this.measureTool ? this.sectionPickAt(e.clientX, e.clientY) : null;
+      if (e.buttons === 0 && this.section?.plane && !this.lightDrag && !this.glossDrag) {
+        // 艶の光源のつまみが重なっている所では、押すとそちらをつかむので断面のつまみは目立たせない。
+        const free = this.boxMode === 'off' && !this.measureTool && !this.glossPickAt(e.clientX, e.clientY);
+        const hit = free ? this.sectionPickAt(e.clientX, e.clientY) : null;
         const handle = hit?.handle ?? null;
         if (JSON.stringify(handle) !== JSON.stringify(this.sectionHover)) {
           this.renderer.domElement.classList.toggle('cad-viewer-section-hover', !!handle);
@@ -3390,7 +3394,11 @@ export class CadScene {
       this.zebraGizmo = new ZebraGizmo();
       this.scene.add(this.zebraGizmo.group);
     }
-    if (!on) this.setGizmoActive(null);
+    if (!on) {
+      this.setGizmoActive(null);
+      // 艶の玉は「光源を表示」だけでも出るので、つかめなくなったら目立たせた色も戻す。
+      this.setGlossActive(null);
+    }
     this.requestRender();
   }
 

@@ -434,4 +434,5 @@ EN: dict[str, str] = {
     '翻訳先の言語が不正です: {0!r}': 'Invalid target language: {0!r}',
     '翻訳する定型文がありません。': 'There are no starter prompts to translate.',
     'LLM の応答を読み取れませんでした。もう一度試してください。': 'Could not read the LLM response. Try again.',
+    'AI のアイコンはインスタンスごとに設定してください。': 'Set the AI icon for each instance.',
 }

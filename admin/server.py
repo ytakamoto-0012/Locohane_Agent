@@ -1209,6 +1209,10 @@ def put_setting_image(
     import base64
     import binascii
 
+    if kind == "avatar" and not instance:
+        # AI のアイコンはインスタンス専用（app.py はインスタンスの表示設定の avatar.* だけを読む）。共通の置き場に
+        # 置いても使われないので受け付けない。
+        raise HTTPException(status_code=400, detail=_t("AI のアイコンはインスタンスごとに設定してください。"))
     target_dir, backup_dir = _settings_target(instance)
     try:
         content = base64.b64decode(body.content_base64, validate=True)

@@ -3734,9 +3734,11 @@ function CadViewerPanel({
             }
             await commit();
             await waitRender();
-            const aiModels = Array.isArray(a.models)
+            // 省いた・空の models は、選んでいる要素が属するデータ（ボタンと同じ）。
+            const aiPicked = Array.isArray(a.models)
               ? a.models.filter((m: unknown): m is number => typeof m === 'number' && Number.isInteger(m) && m >= 0 && m <= 3)
-              : undefined;
+              : [];
+            const aiModels = Array.isArray(a.models) && a.models.length ? aiPicked : undefined;
             const r = await aiLiveRef.current.changeNormals(a.mode === 'flip' ? 'flip' : 'unify', aiModels);
             lines.push(r.ok ? `${n}: ${a.mode === 'flip' ? 'reversed' : 'unified, reversed'} ${r.count} face(s)` : `${n}: error: ${r.message}`);
             break;
