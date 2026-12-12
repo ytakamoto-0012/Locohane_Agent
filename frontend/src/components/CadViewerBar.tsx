@@ -4363,7 +4363,7 @@ function CadViewerPanel({
                   </span>
                 )}
               </div>
-              {/* 選び方（通常・範囲選択）と、全選択・全選択解除は同じ枠にまとめる。 */}
+              {/* 選び方（通常・範囲選択）と、選択の操作（全選択・全選択解除・同じ色・同じ部品・連続面）は同じ枠にまとめる。 */}
               <div className="cad-viewer-group">
                 <span className="cad-viewer-group-items" role="radiogroup" aria-label={t('cad.group.boxMode')}>
                 {BOX_MODES.map((b) => (
@@ -4390,6 +4390,35 @@ function CadViewerPanel({
                 <button type="button" className="cad-viewer-chip" title={t('cad.deselectAllTitle')} disabled={selection.length === 0} onClick={() => setSelection([])}>
                   {t('cad.deselectAll')}
                 </button>
+                <button type="button" className="cad-viewer-chip" title={t('cad.sameColorTitle')} disabled={!canSameColor} onClick={() => selectSame('color')}>
+                  {t('cad.sameColor')}
+                </button>
+                {hasParts && (
+                  <button type="button" className="cad-viewer-chip" title={t('cad.samePartTitle')} disabled={!canSamePart} onClick={() => selectSame('part')}>
+                    {t('cad.samePart')}
+                  </button>
+                )}
+                {kinds.includes('face') && (
+                  <button type="button" className="cad-viewer-chip" title={t('cad.connectedFacesTitle')} disabled={!canConnected} onClick={selectConnected}>
+                    {t('cad.connectedFaces')}
+                  </button>
+                )}
+                {kinds.includes('face') && faceAngles && (
+                  <label className="cad-viewer-chip cad-viewer-hole-size" title={t('cad.connectedAngleTitle')}>
+                    <input type="checkbox" checked={connectedAngleOn} aria-label={t('cad.connectedAngleToggle')} onChange={(e) => setConnectedAngleOn(e.target.checked)} />
+                    {t('cad.connectedAngle')}
+                    <NumberInput
+                      min={0}
+                      max={180}
+                      step={1}
+                      value={connectedAngle}
+                      disabled={!connectedAngleOn}
+                      aria-label={t('cad.connectedAngleTitle')}
+                      onChange={setConnectedAngle}
+                    />
+                    °
+                  </label>
+                )}
               </div>
             </>
           )}
@@ -4439,37 +4468,6 @@ function CadViewerPanel({
                 </button>
               </div>
             ))}
-          <div className="cad-viewer-group" role="group" aria-label={t('cad.group.selectOps')}>
-            <button type="button" className="cad-viewer-chip" title={t('cad.sameColorTitle')} disabled={!canSameColor} onClick={() => selectSame('color')}>
-              {t('cad.sameColor')}
-            </button>
-            {hasParts && (
-              <button type="button" className="cad-viewer-chip" title={t('cad.samePartTitle')} disabled={!canSamePart} onClick={() => selectSame('part')}>
-                {t('cad.samePart')}
-              </button>
-            )}
-            {kinds.includes('face') && (
-              <button type="button" className="cad-viewer-chip" title={t('cad.connectedFacesTitle')} disabled={!canConnected} onClick={selectConnected}>
-                {t('cad.connectedFaces')}
-              </button>
-            )}
-            {kinds.includes('face') && faceAngles && (
-              <label className="cad-viewer-chip cad-viewer-hole-size" title={t('cad.connectedAngleTitle')}>
-                <input type="checkbox" checked={connectedAngleOn} aria-label={t('cad.connectedAngleToggle')} onChange={(e) => setConnectedAngleOn(e.target.checked)} />
-                {t('cad.connectedAngle')}
-                <NumberInput
-                  min={0}
-                  max={180}
-                  step={1}
-                  value={connectedAngle}
-                  disabled={!connectedAngleOn}
-                  aria-label={t('cad.connectedAngleTitle')}
-                  onChange={setConnectedAngle}
-                />
-                °
-              </label>
-            )}
-          </div>
         </div>
         <span className="cad-viewer-break" aria-hidden="true" />
         {/* 2 段目: 表示・非表示・視点・ツール・表面の解析。 */}
