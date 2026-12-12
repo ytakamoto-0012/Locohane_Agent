@@ -27,6 +27,9 @@ export interface MeasurePick {
   point: Vec3;
   item: CadSelection | null;
   exact: boolean;
+  /** 断面の切り口の線の上の点（item は null）。sectionModel はそのモデル（1〜3 = ②③④。① なら省く）。 */
+  onSection?: boolean;
+  sectionModel?: number;
 }
 
 /** 3D 表示に重ねるもの（線分は 2 点ずつ、点は印、文字は labelAt に出す）。 */
@@ -121,6 +124,8 @@ export function onSphere(p: Vec3, c: Vec3, r: number): Vec3 | null {
 
 const vecOut = (v: Vec3): number[] => v.map((x) => Math.round(x * 1e6) / 1e6);
 const ref = (s: CadSelection | null) => (s ? { kind: s.kind, id: s.id, ...(s.model ? { model: s.model } : {}) } : null);
+/** 拾った点の参照。断面の切り口の線の上の点は {kind: 'section'}（要素ではないので id は無い）。 */
+const pickRef = (p: MeasurePick) => (p.onSection ? { kind: 'section', ...(p.sectionModel ? { model: p.sectionModel } : {}) } : ref(p.item));
 
 /**
  * 面・エッジの R と ⌀。円筒面・球面・円錐面（クリックした点の高さの半径）・トーラス面（管の半径 = 丸めの R）・
@@ -187,7 +192,7 @@ export function measureRadius(info: CadItemInfo | undefined, pick: MeasurePick):
         geomType: g,
         center: vecOut(center),
         ...(axis ? { axis: vecOut(axis) } : {}),
-        item: ref(pick.item),
+        item: pickRef(pick),
         ...extra,
         // 円錐の半径をクリックした点が表示用の三角形の上だったときだけ入れる（AI に概算と分かるように）。
         ...(approximate ? { approximate } : {})
@@ -223,7 +228,7 @@ export function measurePoint(pick: MeasurePick): MeasureOutcome {
       tool: 'point',
       approximate,
       draw: { segments: [], points: [pick.point], labelAt: pick.point, label: pointLabel(pick.point, null, approximate) },
-      result: { type: 'point', point: vecOut(pick.point), item: ref(pick.item), approximate }
+      result: { type: 'point', point: vecOut(pick.point), item: pickRef(pick), approximate }
     }
   };
 }
@@ -245,7 +250,7 @@ export function measureDistance(a: MeasurePick, b: MeasurePick): MeasureOutcome 
         distance: dist,
         delta: vecOut(d),
         points: [vecOut(a.point), vecOut(b.point)],
-        items: [ref(a.item), ref(b.item)],
+        items: [pickRef(a), pickRef(b)],
         approximate
       }
     }
@@ -335,7 +340,7 @@ export function measurePointEdge(info: CadItemInfo | undefined, a: MeasurePick, 
         foot: vecOut(foot),
         delta: vecOut(scale(d, -1)),
         points: [vecOut(p), vecOut(foot)],
-        items: [ref(a.item), ref(edge.item)],
+        items: [pickRef(a), ref(edge.item)],
         geomType: g,
         approximate,
         on_extension: onExtension
@@ -362,7 +367,7 @@ export function measurePlanes(f1: CadItemInfo | undefined, f2: CadItemInfo | und
   const c2 = asVec3(f2!.center)!;
   const cos = Math.min(1, Math.abs(dot(n1, n2)));
   const angle = (Math.acos(cos) * 180) / Math.PI;
-  const items = [ref(a.item), ref(b.item)];
+  const items = [pickRef(a), pickRef(b)];
   if (angle <= PARALLEL_DEG) {
     const along = dot(sub(c2, c1), n1);
     const dist = Math.abs(along);
@@ -436,7 +441,7 @@ export function measureArc3(a: MeasurePick, b: MeasurePick, c: MeasurePick): Mea
         center: vecOut(center),
         normal: vecOut(normal),
         points: [a.point, b.point, c.point].map(vecOut),
-        items: [ref(a.item), ref(b.item), ref(c.item)],
+        items: [pickRef(a), pickRef(b), pickRef(c)],
         approximate
       }
     }

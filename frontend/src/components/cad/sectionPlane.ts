@@ -1,8 +1,9 @@
 /**
  * 断面表示（CadScene から使う）。ワールドの X・Y・Z のどれかに垂直な平面（2 つの傾きで傾けられる）でモデルを切り、片側だけを
- * 描く（three.js のクリップ面）。切り口の線は、表示用の三角形と平面の交わり（線分）を求めて描く。平面は半透明の板で出し、板を
- * ドラッグすると平面の法線の向きに動き、板の中心の 2 本の輪をドラッグするとその輪の軸の周りに傾く（ゼブラの光源のギズモと
- * 同じく、つかんだ所だけを動かす）。
+ * 描く（three.js のクリップ面）。切り口の線は、表示用の三角形と平面の交わり（線分）を求めて描く。平面は半透明の板で出し、
+ * 板の中心にゼブラの光源（蛍光灯）のギズモと同じつまみを出す: 法線の向きの矢印をドラッグすると平面がその向きに動き、
+ * 2 本の輪をドラッグするとその輪の軸の周りに傾く。つまみは画面の上で一定の大きさに描き、板そのものはつかまない
+ * （板の上でのクリック・ドラッグは、ふつうの選択・視点の操作になる）。
  */
 import * as THREE from 'three';
 
@@ -24,6 +25,22 @@ export interface SectionSettings {
   lines: boolean;
   /** 平面（ドラッグで動かす板）を描く。 */
   plane: boolean;
+}
+
+/**
+ * 切り口の線の色（① ② ③ ④ の順）。モデルごとに変えて、どのモデルの切り口かを見分けられるようにする。比較モデルの既定の色
+ * （① 緑・② 赤・③ 青・④ 黄）の上でも見えるよう、それと離れた色にする。
+ */
+export const SECTION_LINE_COLORS = ['#ff2fd0', '#00d5ff', '#ff9500', '#8a2be2'];
+
+/**
+ * 断面に垂直に見る向き（注視点からカメラへの向き）と画面の上の向き。残す側の反対（切り取った側）から、切り口を正面に見る。
+ * 上は、傾けていない平面で XY+・YZ+・ZX+ の視点と同じ向き（Z 軸なら Y、X 軸なら Z、Y 軸なら X）を、平面と同じだけ傾けたもの。
+ */
+export function sectionViewDirection(s: SectionSettings): { dir: THREE.Vector3; up: THREE.Vector3 } {
+  const n = sectionNormal(s);
+  const up = AXIS_VECTORS[sectionInPlaneAxes(s.axis)[1]].clone().applyQuaternion(sectionRotation(s));
+  return { dir: s.flip ? n.negate() : n, up };
 }
 
 export const AXIS_VECTORS: THREE.Vector3[] = [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1)];
@@ -159,12 +176,13 @@ export function sectionSegments(positions: Float32Array, indices: Uint32Array, p
 const AXIS_COLORS = [0xe5484d, 0x30a46c, 0x3e7bfa];
 const ACTIVE_COLOR = 0xffc53d;
 
-/** 断面の平面でつかめる所: 板（動かす）か、傾ける輪（0 = 板の面内の 1 つ目の軸の周り・1 = 2 つ目の軸の周り）。 */
+/** 断面の平面でつかめる所: 法線の向きの矢印（動かす）か、傾ける輪（0 = 板の面内の 1 つ目の軸の周り・1 = 2 つ目の軸の周り）。 */
 export type SectionHandle = { kind: 'move' } | { kind: 'rotate'; ring: 0 | 1 };
 
 /**
- * 平面を表す半透明の板と縁の線、傾ける 2 本の輪。大きさはモデルの外接箱に合わせる（update）。
- * 輪は板の中心にあり、板の面内の 2 つの軸（傾けた後の向き）の周りを回る。
+ * 平面を表す半透明の板と縁の線、動かす矢印と傾ける 2 本の輪。板の大きさはモデルの外接箱に合わせ（update）、矢印と輪は
+ * 画面の上で一定の大きさにする（setHandleSize。ゼブラの光源のギズモと同じ）。輪は板の中心にあり、板の面内の 2 つの軸
+ * （傾けた後の向き）の周りを回る。矢印は板の中心から法線の向きに伸ばす。
  */
 export class SectionPlaneVisual {
   readonly group = new THREE.Group();
@@ -175,6 +193,10 @@ export class SectionPlaneVisual {
   private readonly borderMaterial: THREE.LineBasicMaterial;
   private readonly rings: { visual: THREE.Mesh; pick: THREE.Mesh; material: THREE.MeshBasicMaterial; color: number }[] = [];
   private readonly ringGroup = new THREE.Group();
+  private readonly arrowVisuals: THREE.Mesh[] = [];
+  private readonly arrowPick: THREE.Mesh;
+  private readonly arrowMaterial: THREE.MeshBasicMaterial;
+  private arrowColor = 0x3e7bfa;
   /** 輪の軸（ワールド。update で求める）。 */
   private readonly ringAxes: [THREE.Vector3, THREE.Vector3] = [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0)];
 
@@ -202,13 +224,26 @@ export class SectionPlaneVisual {
     const pickMaterial = new THREE.MeshBasicMaterial({ visible: false });
     for (const k of [0, 1] as const) {
       const material = new THREE.MeshBasicMaterial({ color: 0x3e7bfa, depthTest: false, depthWrite: false, transparent: true, opacity: 0.95 });
-      const visual = new THREE.Mesh(new THREE.TorusGeometry(1, 0.012, 8, 128), material);
-      const pick = new THREE.Mesh(new THREE.TorusGeometry(1, 0.07, 6, 64), pickMaterial);
+      const visual = new THREE.Mesh(new THREE.TorusGeometry(1, 0.02, 8, 128), material);
+      const pick = new THREE.Mesh(new THREE.TorusGeometry(1, 0.1, 6, 64), pickMaterial);
       const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), k === 0 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0));
       for (const m of [visual, pick]) m.quaternion.copy(q);
       this.ringGroup.add(visual, pick);
       this.rings.push({ visual, pick, material, color: 0x3e7bfa });
     }
+    // 矢印（CylinderGeometry・ConeGeometry は Y 軸に沿う）を板の法線（Z）に向ける。中心の近くは輪と重ならないよう空ける
+    // （ゼブラの光源のギズモの矢印と同じ形）。
+    this.arrowMaterial = new THREE.MeshBasicMaterial({ color: 0x3e7bfa, depthTest: false, depthWrite: false, transparent: true, opacity: 0.95 });
+    const arrowQ = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1));
+    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 1.2, 12), this.arrowMaterial);
+    shaft.position.set(0, 0, 0.85);
+    const head = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.25, 16), this.arrowMaterial);
+    head.position.set(0, 0, 1.575);
+    this.arrowPick = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 1.5, 8), pickMaterial);
+    this.arrowPick.position.set(0, 0, 1.0);
+    for (const m of [shaft, head, this.arrowPick]) m.quaternion.copy(arrowQ);
+    this.arrowVisuals.push(shaft, head);
+    this.ringGroup.add(shaft, head, this.arrowPick);
     this.group.add(this.boardGroup, this.ringGroup);
     this.group.traverse((o) => {
       o.renderOrder = 5;
@@ -216,6 +251,10 @@ export class SectionPlaneVisual {
       o.layers.enableAll();
     });
     for (const r of this.rings) r.visual.renderOrder = 6;
+    for (const m of this.arrowVisuals) m.renderOrder = 6;
+    this.ringGroup.traverse((o) => {
+      o.frustumCulled = false;
+    });
     this.group.visible = false;
   }
 
@@ -234,16 +273,19 @@ export class SectionPlaneVisual {
     this.group.quaternion.copy(q);
     this.group.position.copy(sectionPivot(s, center));
     this.boardGroup.scale.set(su, sv, 1);
-    // 輪の半径は板の小さい方の辺の 3 割（輪が板の外にはみ出さない）。
-    const r = Math.min(su, sv) * 0.3;
-    this.ringGroup.scale.setScalar(r);
     this.ringAxes[0].set(1, 0, 0).applyQuaternion(q);
     this.ringAxes[1].set(0, 1, 0).applyQuaternion(q);
     // 輪の色は、その輪が回す軸（傾けていなければワールドの軸）の色。
     this.rings[0].color = AXIS_COLORS[u];
     this.rings[1].color = AXIS_COLORS[v];
+    this.arrowColor = AXIS_COLORS[s.axis];
     this.setActive(null);
     this.group.updateMatrixWorld(true);
+  }
+
+  /** 矢印と輪の大きさ（輪の半径、ワールド）。画面の上で一定の大きさになるよう、描くたびに合わせる。 */
+  setHandleSize(size: number): void {
+    if (size > 0 && Number.isFinite(size)) this.ringGroup.scale.setScalar(size);
   }
 
   /** 輪 ring の軸（ワールド・長さ 1）。 */
@@ -256,18 +298,20 @@ export class SectionPlaneVisual {
     return this.group.position.clone();
   }
 
-  /** つかめる所に光線が当たった点（ワールド）とその所。輪を板より先に調べる。当たらなければ null。 */
+  /** つかめる所（矢印・輪）に光線が当たった点（ワールド）とその所。矢印を輪より先に調べる。板はつかまない。当たらなければ null。 */
   pick(raycaster: THREE.Raycaster): { point: THREE.Vector3; handle: SectionHandle } | null {
     if (!this.group.visible) return null;
     const saved = raycaster.layers.mask;
     raycaster.layers.enableAll();
+    this.group.updateMatrixWorld(true);
     try {
+      const arrow = raycaster.intersectObject(this.arrowPick, false)[0];
+      if (arrow) return { point: arrow.point.clone(), handle: { kind: 'move' } };
       for (const k of [0, 1] as const) {
         const hit = raycaster.intersectObject(this.rings[k].pick, false)[0];
         if (hit) return { point: hit.point.clone(), handle: { kind: 'rotate', ring: k } };
       }
-      const hit = raycaster.intersectObject(this.board, false)[0];
-      return hit ? { point: hit.point.clone(), handle: { kind: 'move' } } : null;
+      return null;
     } finally {
       raycaster.layers.mask = saved;
     }
@@ -275,9 +319,10 @@ export class SectionPlaneVisual {
 
   /** マウスを乗せている・つかんでいる所を目立たせる（null で戻す）。 */
   setActive(handle: SectionHandle | null): void {
-    const board = handle?.kind === 'move';
-    this.boardMaterial.opacity = board ? 0.22 : 0.12;
-    this.borderMaterial.color.setHex(board ? ACTIVE_COLOR : 0x3e7bfa);
+    const move = handle?.kind === 'move';
+    // 矢印をつかんでいる間は板も少し濃くする（どの平面が動くかを見やすく）。
+    this.boardMaterial.opacity = move ? 0.22 : 0.12;
+    this.arrowMaterial.color.setHex(move ? ACTIVE_COLOR : this.arrowColor);
     for (const k of [0, 1] as const) {
       const on = handle?.kind === 'rotate' && handle.ring === k;
       this.rings[k].material.color.setHex(on ? ACTIVE_COLOR : this.rings[k].color);
@@ -289,12 +334,29 @@ export class SectionPlaneVisual {
     this.border.geometry.dispose();
     this.boardMaterial.dispose();
     this.borderMaterial.dispose();
+    for (const m of [...this.arrowVisuals, this.arrowPick]) m.geometry.dispose();
+    this.arrowMaterial.dispose();
     for (const r of this.rings) {
       r.visual.geometry.dispose();
       r.pick.geometry.dispose();
       r.material.dispose();
     }
   }
+}
+
+/**
+ * 矢印をドラッグしたときの移動量（法線 n の向きの距離。ゼブラの光源の矢印と同じ）。画面の上の矢印の向きに沿ったドラッグの量
+ * （dx・dy はピクセル、camQ はカメラの姿勢）で求める。矢印がほぼ画面の奥を向いているときは、画面の上下の動きで動かす（上 = 正）。
+ */
+export function sectionArrowDistance(n: THREE.Vector3, camQ: THREE.Quaternion, dx: number, dy: number, worldPerPixel: number): number {
+  const s = Math.max(worldPerPixel, 1e-12);
+  const right = new THREE.Vector3(1, 0, 0).applyQuaternion(camQ);
+  const up = new THREE.Vector3(0, 1, 0).applyQuaternion(camQ);
+  // n の向きに 1 だけ進んだときの、画面の上の移動（ピクセル。平行投影なので場所によらない）。
+  const px = n.dot(right) / s;
+  const py = -n.dot(up) / s;
+  const len2 = px * px + py * py;
+  return len2 > 0.04 / (s * s) ? (dx * px + dy * py) / len2 : -dy * s;
 }
 
 /**

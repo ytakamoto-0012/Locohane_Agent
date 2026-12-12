@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import {
   MAX_SECTION_TILT,
+  sectionArrowDistance,
   sectionClipPlane,
   sectionDragDistance,
   sectionNormal,
@@ -15,6 +16,7 @@ import {
   sectionRingAngle,
   sectionSegments,
   sectionTiltsOf,
+  sectionViewDirection,
   type SectionSettings
 } from '../src/components/cad/sectionPlane.ts';
 
@@ -93,4 +95,27 @@ test('dragging a ring gives the angle turned about its axis', () => {
   // 輪を真横から見ているときは角度を求めない。
   const side = new THREE.Ray(new THREE.Vector3(5, 0, 0), new THREE.Vector3(-1, 0, 0));
   assert.equal(sectionRingAngle(side, side, c, w), null);
+});
+
+test('dragging the arrow moves along the arrow as drawn on the screen (same as the zebra light arrows)', () => {
+  const q = new THREE.Quaternion(); // 正面（+Z の側）から見る: 画面の右 = +X、上 = +Y
+  // +X の矢印を右へ 100 ピクセル（1 ピクセル = 0.01）ドラッグすると +1。
+  assert.ok(Math.abs(sectionArrowDistance(new THREE.Vector3(1, 0, 0), q, 100, 0, 0.01) - 1) < 1e-9);
+  // +Y の矢印は上へのドラッグ（dy が負）で正。
+  assert.ok(Math.abs(sectionArrowDistance(new THREE.Vector3(0, 1, 0), q, 0, -50, 0.01) - 0.5) < 1e-9);
+  // 矢印が画面の奥を向いているときは、画面の上下の動きで動かす（上 = 正）。
+  assert.ok(Math.abs(sectionArrowDistance(new THREE.Vector3(0, 0, 1), q, 30, -20, 0.01) - 0.2) < 1e-9);
+});
+
+test('viewing the section looks at the cut from the removed side', () => {
+  const s: SectionSettings = { axis: 2, offset: 0, flip: false, lines: true, plane: true };
+  const v = sectionViewDirection(s);
+  // flip でなければ Z <= offset を残すので、+Z の側（切り取った側）から見る。上は Y。
+  assert.deepEqual(v.dir.toArray().map((x) => Math.round(x)), [0, 0, 1]);
+  assert.deepEqual(v.up.toArray().map((x) => Math.round(x)), [0, 1, 0]);
+  assert.deepEqual(sectionViewDirection({ ...s, flip: true }).dir.toArray().map((x) => Math.round(x) || 0), [0, 0, -1]);
+  // 傾けた平面では、法線の向きから見る（上は法線に垂直）。
+  const tilted = sectionViewDirection({ ...s, tiltU: 30 });
+  assert.ok(Math.abs(tilted.dir.dot(sectionNormal({ ...s, tiltU: 30 })) - 1) < 1e-9);
+  assert.ok(Math.abs(tilted.up.dot(tilted.dir)) < 1e-9);
 });

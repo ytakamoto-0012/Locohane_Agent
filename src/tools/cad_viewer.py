@@ -67,7 +67,12 @@ _LIST_KEYS = {"face": "faces", "edge": "edgeList", "vertex": "vertexList", "part
 _LOCAL_POINT_KEYS = ("center", "point", "start", "end", "axisOrigin", "circleCenter", "sphereCenter", "apex", "ellipseCenter", "foot")
 _LOCAL_VECTOR_KEYS = ("normal", "normalAtCenter", "direction", "axisDirection", "axis", "delta")
 
+# 「キャンセル」は廃止したが、更新前に開いていた古い画面が submitted: false を返したときに使う。
 _CANCEL_MESSAGE = "Error: the user closed the 3D viewer without confirming a selection."
+_LOAD_CLOSED_MESSAGE = (
+    "The user closed the 3D viewer while its data was loading, so nothing was selected. "
+    "Do not open it again unless the user asks; wait for the user's next request."
+)
 _RUN_CAD = Path(__file__).resolve().parent.parent / "cad" / "run_cad.py"
 # エラー時に LLM へ返す、サブプロセスの出力の末尾の長さ。
 _OUTPUT_TAIL_CHARS = 3000
@@ -511,7 +516,8 @@ async def show_cad_viewer(
     This is the tool for any request to show or view a model in 3D ("3D表示", "3Dで見せて", "3Dビューアで開いて").
     The user can rotate, zoom and pan the model, select faces / edges / vertices (or whole parts of an
     assembly, or holes and outer boundaries of an open surface / mesh) by clicking, box selection, "select all" or "same color" / "same part / layer", hide parts / layers, change face and part
-    colors, type an instruction for you, and press "Confirm". This tool waits for that, writes the geometry of
+    colors, ask the viewer's built-in AI to operate the viewer or to pass a request on to you, and press "Close" (or have
+    that AI close the viewer). This tool waits for that, writes the geometry of
     each selected element (type such as PLANE/CYLINDER/LINE/CIRCLE, area or length, center, normal,
     radius, bounding box, neighbouring elements, and CadQuery selectors that pick exactly that
     element) to a JSON file, and returns a short summary with that file as @N. Use it when the user
@@ -631,10 +637,11 @@ async def show_cad_viewer(
         plane distance or angle, 3-point arc), also measurements: one small entry per measurement with its values.
         If the user had the viewer's built-in AI operate the viewer, also viewer_ai_log (its conversation; the
         selection and display already include what it did).
-        If the user typed an instruction in the viewer, it comes first as user_instruction: treat it
-        as the user's next request about the selected elements. Then a small screenshot of the viewer
-        as the user saw it when confirming (selected elements highlighted) is also shown to you as an
-        image, and screenshot is its @N. If not, it has next_step instead: unless
+        If the viewer's built-in AI closed the viewer with a request from the user for you (e.g. a shape
+        change it cannot do), it comes first as user_instruction: treat it as the user's next request
+        about the selected elements. Then a small screenshot of the viewer when it closed (selected
+        elements highlighted) is also shown to you as an image, and screenshot is its @N. If not, it has
+        next_step instead: unless
         the user's earlier request said what to do with the selection, just report the selection briefly
         and stop (do not read selection_file or dispatch agents).
         When the user pressed "Save" in the viewer, the 3D model with the viewer's colors and hidden
@@ -643,8 +650,8 @@ async def show_cad_viewer(
         If the user changed colors or the display, viewer_data is viewer data with those changes
         (saved automatically).
         It returns an "Error: ..." string (never raises) if the input is wrong, the code or file
-        fails, the plan is not approved, the user closes the viewer
-        ("Error: the user closed the 3D viewer ..."), or there is no answer within the timeout.
+        fails, the plan is not approved, or there is no answer within the timeout. Closing the viewer is
+        not an error: it returns the selection as above.
     """
     shot: dict[str, Any] = {}
     delegate = _ViewerAiTask(instruction=(viewer_ai_instruction or "").strip()[:_MESSAGE_MAX_CHARS], auto_confirm=bool(viewer_ai_auto_confirm))
@@ -866,7 +873,8 @@ def _finish_answer_body(
             ]
         )
     if res.get("load_cancelled"):
-        return "\n".join([_CANCEL_MESSAGE, *extra])
+        # 読み込み中に「閉じる」を押した（エラーではない。選択も表示の変更も無い）。
+        return "\n".join([_LOAD_CLOSED_MESSAGE, *extra])
     attr_changes = _attribute_changes(data, _valid_attributes(data, res.get("attributes")))
     # 色・表示・属性を変えていれば、変更を反映したビューア用データを自動で保存し、それを viewer_data として返す。
     edited_token = _auto_save_view(data, res, colors)
@@ -1480,8 +1488,8 @@ _AI_TOOL_RESULT_MAX_CHARS = 8000
 _NOT_APPROVED_PREFIX = "Error: cannot write because the plan is not approved."
 _AI_WRITE_NOT_APPROVED = (
     "Error: cannot write because the plan of this conversation is not approved (Plan Mode). Do not try again. "
-    "Tell the user that writing files is locked in this conversation: confirm the viewer with the request written in "
-    "the instruction box so the main assistant makes a plan for it, or switch to Edit Automatically if allowed."
+    "Tell the user that writing files is locked in this conversation: use close with the request as 'message' so the "
+    "main assistant makes a plan for it, or ask the user to switch to Edit Automatically if allowed."
 )
 
 
@@ -3190,6 +3198,11 @@ def _measure_item(data: dict, v: Any) -> dict[str, Any] | None:
     if not isinstance(v, dict):
         return None
     kind, eid, model = v.get("kind"), v.get("id"), v.get("model")
+    if kind == "section":
+        # 断面の切り口の線の上の点（要素ではないので id は無い）。
+        if isinstance(model, int) and not isinstance(model, bool) and 1 <= model <= len(_MARKS):
+            return {"model": _MARKS[model - 1], "kind": "section_line"}
+        return {"kind": "section_line"}
     if kind not in _LIST_KEYS or isinstance(eid, bool) or not isinstance(eid, int):
         return None
     if isinstance(model, int) and not isinstance(model, bool) and model > 0:
@@ -3625,29 +3638,29 @@ def _format_result(
         result["status"] = "done_by_viewer_ai"
         result["next_step"] = (
             "The viewer's built-in AI carried out the viewer_ai_instruction you gave and the viewer was confirmed "
-            "automatically (the user did not press Confirm). viewer_ai_log shows what it did and what the viewer reported; "
+            "automatically (the user did not press Close). viewer_ai_log shows what it did and what the viewer reported; "
             "the selection, measurements and display below are the result. Check them against what you asked for, then "
             "continue the user's request with them (read selection_file with json_query only for the fields you need). "
             "If something you asked for is missing, call show_cad_viewer again with a clearer viewer_ai_instruction."
         )
     elif message:
-        # 利用者がビューアの指示欄に書いた指示。選択（や色の変更）はこの指示の対象。
+        # ビューアの AI が close 操作で渡した利用者の依頼。選択（や色の変更）はこの依頼の対象。
         result["user_instruction"] = message
         result["user_instruction_note"] = (
-            "The user wrote this instruction in the 3D viewer together with the selection below. "
-            "Treat it as the user's next request about the selected elements."
+            "The user asked for this in the 3D viewer, and the viewer's built-in AI closed the viewer and passed it to you "
+            "together with the selection below. Treat it as the user's next request about the selected elements."
         )
         if screenshot_token:
             # 確定したときの画面（選んだ要素は強調表示）。画像はこの結果の直後に見せる。
             result["screenshot"] = screenshot_token
             result["screenshot_note"] = (
-                "A small screenshot of the viewer as the user saw it when confirming (selected elements highlighted) "
+                "A small screenshot of the viewer when it closed (selected elements highlighted) "
                 "is attached as an image. Use it to understand which part of the model the instruction is about."
             )
     else:
         # 指示欄が空のまま確定した。選択の詳細を読みにサブエージェントを出す等の無駄な作業をさせない。
         result["next_step"] = (
-            "The user confirmed without typing an instruction. If the user's earlier request already said what to do "
+            "The user closed the viewer without a request for you. If the user's earlier request already said what to do "
             "with the selection (e.g. 'make a hole in the face I pick'), do that. Otherwise do nothing more: do not read "
             "selection_file, do not call json_query or any other tool, and do not dispatch agents. Just reply in one or "
             "two short sentences with what was selected (selected_by_kind) and the measured values (measurements), if any, "

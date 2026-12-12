@@ -93,7 +93,7 @@ import {
   type AiWhere
 } from './cad/aiOps';
 import { NumberInput } from './cad/NumberInput';
-import { MAX_SECTION_TILT, sectionInPlaneAxes, type SectionSettings } from './cad/sectionPlane';
+import { MAX_SECTION_TILT, SECTION_LINE_COLORS, sectionInPlaneAxes, type SectionSettings } from './cad/sectionPlane';
 import type { CadAttributeEdits } from './cad/CadStepPanel';
 import { restoreHistory, serializeHistory, type EditSnapshot } from './cad/editHistory';
 import {
@@ -349,7 +349,6 @@ export function CadViewerBar() {
           ...(measurements.length ? { measurements } : {})
         })
       }
-      onCancel={(colors, view) => askUser.callback({ submitted: false, selected: [], colors, ...view })}
       onSwap={(model) => askUser.callback({ submitted: false, selected: [], swap_models: model })}
     />
   );
@@ -461,7 +460,10 @@ interface PanelProps {
   aiInstruction: string;
   /** aiInstruction を AI が終えたら自動で確定するか。 */
   aiAutoConfirm: boolean;
-  /** screenshot: 指示があるときだけ撮った今の画面（PNG の data URL）。measurements: ビューアで測った結果。 */
+  /**
+   * message: ビューアの AI が close 操作で渡したメインの AI への指示（無ければ空）。screenshot: 指示があるときだけ撮った今の画面
+   * （PNG の data URL）。measurements: ビューアで測った結果。
+   */
   onSubmit: (
     selected: CadSelection[],
     colors: CadColorChanges,
@@ -470,7 +472,6 @@ interface PanelProps {
     screenshot: string | null,
     measurements: MeasureResult[]
   ) => void;
-  onCancel: (colors: CadColorChanges, view: CadViewState) => void;
   /** 比較モデル model（0 = ②）を ① にして開き直す（backend が役割を入れ替えたビューア用データを作り、ビューアを出し直す）。 */
   onSwap: (model: number) => void;
 }
@@ -823,7 +824,6 @@ function CadViewerPanel({
   aiInstruction,
   aiAutoConfirm,
   onSubmit,
-  onCancel,
   onSwap
 }: PanelProps) {
   const { t } = useI18n();
@@ -831,9 +831,8 @@ function CadViewerPanel({
   const sessionId = useRecoilValue(sessionIdState);
   const [saveState, setSaveState] = useState<SaveState>({ kind: 'idle' });
   // 確定・キャンセル・入れ替えを押した後、backend がビューアを閉じるまでの間（二度押しを防ぎ、処理中と分かるようにする）。
-  const [closing, setClosing] = useState<'submit' | 'cancel' | 'swap' | null>(null);
+  const [closing, setClosing] = useState<'submit' | 'swap' | null>(null);
   // 選択と一緒に AI へ返す指示（「この面に φ5 の穴を開けて」等）。
-  const [message, setMessage] = useState('');
   const hostRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<CadScene | null>(null);
   const [mode, setMode] = useState<CadKind>(initialKind && kinds.includes(initialKind) ? initialKind : kinds[0]);
@@ -2408,21 +2407,21 @@ function CadViewerPanel({
       ...(hasReference ? { deviation_tolerance: tolerance } : {})
     };
   };
-  const cancel = () => {
-    if (closing) return;
-    setClosing('cancel');
-    onCancel(colorChanges(), viewState());
-  };
   const swap = (model: number) => {
     if (closing) return;
     setClosing('swap');
     onSwap(model);
   };
-  /** auto: メインの AI が任せた指示をビューアの AI が終えたので、利用者の代わりに確定する。 */
-  const submit = (auto = false) => {
+  /**
+   * ビューアを閉じ、選択・色・表示・測った値をメインの AI へ返す（「閉じる」ボタン・ビューアの AI の close 操作）。
+   * auto: メインの AI が任せた指示をビューアの AI が終えたので、利用者の代わりに閉じる。
+   * message: ビューアの AI が close 操作で渡したメインの AI への指示。
+   */
+  const submit = (opts: { auto?: boolean; message?: string } = {}) => {
     if (closing) return;
     setClosing('submit');
-    const text = message.trim();
+    const auto = !!opts.auto;
+    const text = (opts.message ?? '').trim();
     // 指示があるときだけ、今の画面（選んだ要素の強調を含む）を低解像度で撮って AI へ一緒に見せる。
     const screenshot = text ? (sceneRef.current?.snapshot(screenshotLongSide) ?? null) : null;
     // 右のパネルの AI のループは止め、そのやり取りをメインの AI へ一緒に伝える（ビューアの中で何をしたかの文脈）。
@@ -2909,6 +2908,8 @@ function CadViewerPanel({
   const aiClears = useRef(0);
   // 走っているループの番号（停止・会話を消す・確定で進め、古いループの答えを捨てる）。
   const aiRun = useRef(0);
+  // ビューアの AI が close 操作で閉じるよう頼んだ（askAi がその手の結果を残してから閉じる）。
+  const aiCloseRef = useRef<{ message: string } | null>(null);
   const pushAi = (e: AiLogEntry) => {
     aiLogRef.current = [...aiLogRef.current, e];
     setAiLog(aiLogRef.current);
@@ -3103,9 +3104,10 @@ function CadViewerPanel({
     // aiLiveRef は前の値のままなので、続けて同じ設定を変える（zebra を 2 回・zebra の後に save_view 等）と前の変更が消えるため。
     const W_ONLY = new Set(['select', 'select_features', 'select_all', 'clear_selection', 'select_same', 'select_connected', 'set_mode', 'hide', 'isolate', 'show_parts', 'color', 'reset_colors', 'visibility', 'query']);
     let settle = false;
+    let closeAsked = false;
 
     for (let i = 0; i < actions.length; i++) {
-      if (aiRun.current !== runId) break;
+      if (aiRun.current !== runId || closeAsked) break;
       const a = actions[i];
       if (settle) {
         settle = false;
@@ -3961,6 +3963,14 @@ function CadViewerPanel({
             lines.push(ok ? `${n}: deleted ${String(a.name)}` : `${n}: error: ${aiLiveRef.current.savedViewsError || 'could not delete'}`);
             break;
           }
+          case 'close': {
+            // 閉じるのは askAi がこの手の結果を残してから（submit はやり取りを ai_log としてメインの AI へ送るため）。後ろの操作は当てない。
+            aiCloseRef.current = { message: typeof a.message === 'string' ? a.message : '' };
+            closeAsked = true;
+            const skipped = actions.length - i - 1;
+            lines.push(`${n}: closing the viewer${skipped ? ` (${skipped} operation(s) after close were not run)` : ''}`);
+            break;
+          }
           default:
             lines.push(`${n}: error: unknown operation`);
         }
@@ -4115,7 +4125,7 @@ function CadViewerPanel({
 
   /**
    * 指示を受けて、AI が終わるまで（上限の回数まで）「AI に頼む → 操作を当てる」を繰り返す。
-   * 戻り値: 'done' = AI が終えた、'failed' = AI を呼べなかった、'stopped' = 停止・会話を消す・確定で止まった、
+   * 戻り値: 'done' = AI が終えた、'closed' = AI が close 操作でビューアを閉じた、'failed' = AI を呼べなかった、'stopped' = 停止・会話を消す・確定で止まった、
    * 'max' = 上限の回数に達した、'busy' = 別の指示を実行中・閉じる途中で受け付けなかった。
    * from: 'agent' = メインの AI が show_cad_viewer の viewer_ai_instruction で任せた指示（会話の窓での名前を変える）。
    */
@@ -4123,9 +4133,10 @@ function CadViewerPanel({
     text: string,
     from?: 'agent',
     files?: CadAiFile[]
-  ): Promise<'done' | 'failed' | 'stopped' | 'max' | 'busy'> => {
+  ): Promise<'done' | 'closed' | 'failed' | 'stopped' | 'max' | 'busy'> => {
     if (aiBusy || closing) return 'busy';
     const runId = ++aiRun.current;
+    aiCloseRef.current = null;
     try {
       // 添付は、メインのチャットと同じく会話の作業フォルダへ保存し、保存先（@N）を指示の後ろに付けて送る（app.py の cad_viewer_ai_attach）。
       if (files?.length) {
@@ -4159,6 +4170,16 @@ function CadViewerPanel({
           if (aiRun.current !== runId) return 'stopped';
         }
         if (lines.length) pushAi({ role: 'result', text: lines.join('\n') });
+        // runAiActions の中で入れるので、ここでは null と決めつけない（askAi の先頭で空にしたことで型が null に絞られるため）。
+        const close = aiCloseRef.current as { message: string } | null;
+        if (close) {
+          // close 操作: 当てた選択・表示を描き直してから閉じ、結果（と指示）をメインの AI へ返す。
+          aiCloseRef.current = null;
+          await waitRender();
+          if (aiRun.current !== runId) return 'stopped';
+          submitRef.current({ message: close.message });
+          return 'closed';
+        }
         if (done) return 'done';
         if (round === aiMaxRounds) pushAi({ role: 'error', text: t('cad.ai.maxRounds', { max: aiMaxRounds }) });
       }
@@ -4184,7 +4205,7 @@ function CadViewerPanel({
       if (outcome !== 'done' || !aiAutoConfirm) return;
       // 最後の手で当てた選択・表示を描き直してから確定する（submit は最新の描画の値を読む）。
       await waitRender();
-      submitRef.current(true);
+      submitRef.current({ auto: true });
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 準備ができたときに 1 回だけ
   }, [status, aiEnabled, aiInstruction, aiAutoConfirm]);
@@ -4900,6 +4921,9 @@ function CadViewerPanel({
                   >
                     {t('cad.section.flip')}
                   </button>
+                  <button type="button" className="cad-viewer-chip" title={t('cad.section.viewTitle')} onClick={() => sceneRef.current?.viewSection()}>
+                    {t('cad.section.view')}
+                  </button>
                 </div>
                 <label className="cad-viewer-section-pos" title={t('cad.section.positionTitle')}>
                   {t('cad.section.position', { axis: 'XYZ'[section.axis] })}
@@ -4950,6 +4974,13 @@ function CadViewerPanel({
                   <label className="cad-viewer-chip" title={t('cad.section.linesTitle')}>
                     <input type="checkbox" checked={section.lines} onChange={(e) => setSection((cur) => ({ ...cur, lines: e.target.checked }))} />
                     {t('cad.section.lines')}
+                    {/* 比較モデルがあるときは、モデルごとの線の色を印と一緒に出す。 */}
+                    {comparisons.length > 0 &&
+                      SECTION_LINE_COLORS.slice(0, comparisons.length + 1).map((c, i) => (
+                        <span key={i} className="cad-viewer-section-swatch" style={{ color: c }} title={MODEL_MARKS[i]}>
+                          {MODEL_MARKS[i]}
+                        </span>
+                      ))}
                   </label>
                   <label className="cad-viewer-chip" title={t('cad.section.planeTitle')}>
                     <input type="checkbox" checked={section.plane} onChange={(e) => setSection((cur) => ({ ...cur, plane: e.target.checked }))} />
@@ -5226,26 +5257,8 @@ function CadViewerPanel({
         )}
         <span className="cad-viewer-summary">{summary}</span>
       </div>
-      <textarea
-        className="cad-viewer-message"
-        rows={1}
-        value={message}
-        placeholder={t('cad.messagePlaceholder')}
-        aria-label={t('cad.message')}
-        onChange={(e) => setMessage(e.target.value)}
-        onKeyDown={(e) => {
-          // Ctrl（⌘）+ Enter で確定。Enter だけなら改行（IME の変換確定と区別するため）。
-          if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) {
-            e.preventDefault();
-            submit();
-          }
-        }}
-      />
       <div className="ask-form-actions">
-        {/* 左端はキャンセル（ほかの質問ツールと同じ位置）。保存・確定は右にまとめる。 */}
-        <button type="button" className="ask-form-cancel" title={t('cad.cancelTitle')} disabled={!!closing} onClick={cancel}>
-          {t('cad.close')}
-        </button>
+        {/* 撮影・保存・閉じるは右にまとめる。閉じると選択・測った値をメインの AI へ返す（キャンセルは無い）。 */}
         <div className="cad-viewer-actions-right">
           {(shotText || normalsText) && (
             <span className={`cad-viewer-save-status${shotState.kind === 'error' || normalsState.kind === 'error' ? ' error' : ''}`} title={[normalsText, shotText].filter(Boolean).join(' / ')}>
@@ -5335,7 +5348,7 @@ function CadViewerPanel({
           )}
           <button type="button" className="ask-form-submit" title={t('cad.confirmTitle')} disabled={!!closing} onClick={() => submit()}>
             {closing === 'submit' && <span className="cad-viewer-spinner" aria-hidden="true" />}
-            {closing === 'submit' ? t('cad.submitting') : t('cad.confirm', { count: selection.length })}
+            {closing === 'submit' ? t('cad.submitting') : t('cad.confirm')}
           </button>
         </div>
       </div>

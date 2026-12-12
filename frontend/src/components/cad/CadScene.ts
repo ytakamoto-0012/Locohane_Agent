@@ -49,6 +49,7 @@ import {
   GLOSS_KEY_LIGHT_BASE_RAD,
   glossKeyLightView,
   MAX_GLOSS_LIGHT_TILT_DEG,
+  normalizeGlossDiffuse,
   normalizeGlossLightDeg,
   normalizeGlossLightTiltDeg,
   updateSurfaceUniforms,
@@ -62,13 +63,15 @@ import {
   type ZebraSettings
 } from './surfaceShading';
 import { patchEntry, patchValueAt, type PanelPatch } from './panelInspection';
-import { GIZMO_PIXELS, GLOSS_ORBIT_SCREEN_RATIO, GlossLightGizmo, ZebraGizmo } from './zebraGizmo';
+import { GIZMO_PIXELS, GLOSS_ORBIT_SCREEN_RATIO, GlossLightGizmo, glossYToDiffuse, ZebraGizmo, type GlossHandle } from './zebraGizmo';
 import {
   SectionPlaneVisual,
   type SectionHandle,
   type SectionSettings,
   sectionClipPlane,
-  sectionDragDistance,
+  sectionArrowDistance,
+  SECTION_LINE_COLORS,
+  sectionViewDirection,
   sectionNormal,
   sectionOffsetAfterMove,
   sectionRingAngle,
@@ -433,7 +436,7 @@ export class CadScene {
   // 艶のキーライトの光源と軌跡（艶がオンで、「光源を表示」か「ドラッグで調整」のとき）。
   private glossGizmo: GlossLightGizmo | null = null;
   // 艶の光源の玉をドラッグしている間の状態。
-  private glossDrag: { pointerId: number; start: ZebraSettings } | null = null;
+  private glossDrag: { pointerId: number; start: ZebraSettings; handle: GlossHandle } | null = null;
   /** ギズモのつまみをドラッグしている最中の、押した位置・始めたときの設定・つまみ・つかんだ点・中心・1 ピクセルのワールドでの長さ。 */
   // 断面（setSection）。平面はワールドの座標で、残す側が正（three.js のクリップ面）。
   private section: SectionSettings | null = null;
@@ -445,7 +448,7 @@ export class CadScene {
   private sectionVisual: SectionPlaneVisual | null = null;
   // モデルごとの切り口の線（① はシーン、②③④ はそのモデルの group に置く）。
   private sectionLines: (THREE.LineSegments | null)[] = [];
-  private sectionLineMaterial: THREE.LineBasicMaterial | null = null;
+  private sectionLineMaterials: THREE.LineBasicMaterial[] = [];
   private sectionDrag: {
     pointerId: number;
     x: number;
@@ -3016,6 +3019,15 @@ export class CadScene {
     this.fitAlong(new THREE.Vector3(...d).transformDirection(basis).normalize(), this.data.bbox.min, this.data.bbox.max);
   }
 
+  /** 断面に垂直な向きから見る（切り取った側から切り口を正面に見る）。断面を出していなければ何もせず false。 */
+  viewSection(): boolean {
+    if (!this.section) return false;
+    const { dir, up } = sectionViewDirection(this.section);
+    this.camera.up.copy(up);
+    this.fitAlong(dir.normalize(), this.data.bbox.min, this.data.bbox.max);
+    return true;
+  }
+
   /**
    * 全体表示: 今の向きのまま、見えている部品（隠した部品を除く）が画面いっぱいに収まるよう寄せる。
    * 回転の中心もその中心に戻す（指定した回転中心があれば、それは外さずに残す）。
@@ -3247,7 +3259,9 @@ export class CadScene {
   private rebuildSectionLines(): void {
     this.clearSectionLines();
     if (!this.section?.lines || !this.sectionPlane) return;
-    this.sectionLineMaterial ??= new THREE.LineBasicMaterial({ color: 0xff2fd0, depthTest: true });
+    // モデルごとに色を変える（① ② ③ ④ の切り口を見分けられるように）。
+    if (!this.sectionLineMaterials.length)
+      this.sectionLineMaterials = SECTION_LINE_COLORS.map((c) => new THREE.LineBasicMaterial({ color: new THREE.Color(c), depthTest: true }));
     for (let k = 0; k <= this.comparisons.length; k++) {
       const l = k > 0 ? this.comparisons[k - 1] : null;
       if (k > 0 && !l) {
@@ -3266,7 +3280,7 @@ export class CadScene {
       }
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.BufferAttribute(seg, 3));
-      const line = new THREE.LineSegments(g, this.sectionLineMaterial);
+      const line = new THREE.LineSegments(g, this.sectionLineMaterials[k % this.sectionLineMaterials.length]);
       line.renderOrder = 3;
       line.raycast = () => {};
       if (l) {
@@ -3291,12 +3305,7 @@ export class CadScene {
     if (!ndc) return null;
     this.raycaster.setFromCamera(ndc, this.camera);
     const hit = this.sectionVisual.pick(this.raycaster);
-    if (!hit) return null;
-    // 輪は手前に描くので、面に隠れていてもつかむ。① の面が板より手前に見えている所では、板をつかまずにふつうの選択・視点の操作にする。
-    if (hit.handle.kind === 'move') {
-      const face = this.mesh && this.visibility.face && this.active === 0 ? this.raycaster.intersectObject(this.mesh, false)[0] : undefined;
-      if (face && face.distance < this.raycaster.ray.origin.distanceTo(hit.point)) return null;
-    }
+    // 矢印・輪は手前に描くので、面に隠れていてもつかむ（ゼブラの光源のギズモと同じ）。板はつかまない。
     return hit;
   }
 
@@ -3344,7 +3353,8 @@ export class CadScene {
     this.raycaster.setFromCamera(ndc, this.camera);
     const n = sectionNormal(d.start);
     if (d.handle.kind === 'move') {
-      const t = sectionDragDistance(this.raycaster.ray, d.grab, n, e.clientY - d.y, d.worldPerPixel);
+      // 矢印: 画面の上の矢印の向きに沿ったドラッグの量だけ、法線の向きに動かす（ゼブラの光源の矢印と同じ）。
+      const t = sectionArrowDistance(n, this.camera.quaternion, e.clientX - d.x, e.clientY - d.y, d.worldPerPixel);
       this.callbacks.onSectionDrag?.(sectionOffsetAfterMove(d.start, t));
       return;
     }
@@ -3396,11 +3406,11 @@ export class CadScene {
     return display?.mode === 'zebra' && display.zebra.gloss && (this.zebraLightDragging || display.zebra.showLights);
   }
 
-  /** マウスが艶の光源の玉の上にあるか（「ドラッグで調整」のときだけ。① を映す画面でだけ当てる）。 */
-  private glossPickAt(clientX: number, clientY: number): boolean {
-    if (!this.zebraLightDragging || !this.glossGizmo || !this.glossLightShown()) return false;
+  /** マウスの下の艶のギズモのつまみ（光源の玉・拡散光のつまみ。「ドラッグで調整」のときだけ。① を映す画面でだけ当てる）。 */
+  private glossPickAt(clientX: number, clientY: number): GlossHandle | null {
+    if (!this.zebraLightDragging || !this.glossGizmo || !this.glossLightShown()) return null;
     const ndc = this.ndcAt(clientX, clientY);
-    if (!ndc) return false;
+    if (!ndc) return null;
     this.raycaster.setFromCamera(ndc, this.camera);
     return this.glossGizmo.pick(this.raycaster);
   }
@@ -3435,9 +3445,17 @@ export class CadScene {
     return { deg, tilt };
   }
 
-  private setGlossActive(on: boolean): void {
-    if (this.glossGizmo?.setActive(on)) this.requestRender();
-    this.renderer.domElement.classList.toggle('cad-viewer-light-dragging', on);
+  /** マウスの高さに合う拡散光の強さ（0〜1）。円の右横の縦線の下端 = 0、上端 = 1（画面の中央が縦線の真ん中）。 */
+  private glossDiffuseAt(clientX: number, clientY: number): number | null {
+    const ndc = this.ndcAt(clientX, clientY, true);
+    if (!ndc) return null;
+    const { h } = this.viewSize();
+    return glossYToDiffuse((ndc.y * h) / 2 / this.glossFrame().radiusPx);
+  }
+
+  private setGlossActive(handle: GlossHandle | null): void {
+    if (this.glossGizmo?.setActive(handle)) this.requestRender();
+    this.renderer.domElement.classList.toggle('cad-viewer-light-dragging', !!handle);
   }
 
   /** マウスの下のギズモのつまみ（① を映す画面でだけ当てる）。 */
@@ -3458,12 +3476,13 @@ export class CadScene {
     if (e.button !== 0 || e.target !== this.renderer.domElement) return;
     const display = this.stateOfModel(0)?.surfaceDisplay as SurfaceDisplay | undefined;
     if (display?.mode !== 'zebra') return;
-    if (this.glossPickAt(e.clientX, e.clientY)) {
-      // 艶の光源の玉: 軌跡に沿って回す（視点の操作・選択には渡さない）。
+    const glossHandle = this.glossPickAt(e.clientX, e.clientY);
+    if (glossHandle) {
+      // 艶の光源の玉: 軌跡に沿って回す。拡散光のつまみ: 上下で強さを変える（視点の操作・選択には渡さない）。
       e.stopPropagation();
       e.preventDefault();
-      this.glossDrag = { pointerId: e.pointerId, start: display.zebra };
-      this.setGlossActive(true);
+      this.glossDrag = { pointerId: e.pointerId, start: display.zebra, handle: glossHandle };
+      this.setGlossActive(glossHandle);
       this.container.setPointerCapture(e.pointerId);
       return;
     }
@@ -3491,6 +3510,11 @@ export class CadScene {
     if (g) {
       if (e.pointerId !== g.pointerId) return;
       e.stopPropagation();
+      if (g.handle === 'diffuse') {
+        const diffuse = this.glossDiffuseAt(e.clientX, e.clientY);
+        if (diffuse !== null) this.callbacks.onZebraLightDrag?.({ ...g.start, glossDiffuse: normalizeGlossDiffuse(Math.round(diffuse * 100) / 100) });
+        return;
+      }
       const at = this.glossAt(e.clientX, e.clientY);
       if (at) this.callbacks.onZebraLightDrag?.({ ...g.start, glossLightDeg: at.deg ?? g.start.glossLightDeg, glossLightTiltDeg: at.tilt });
       return;
@@ -3823,7 +3847,7 @@ export class CadScene {
     this.container.removeEventListener('pointerup', this.handleSectionDragEnd, true);
     this.container.removeEventListener('pointercancel', this.handleSectionDragEnd, true);
     this.clearSectionLines();
-    this.sectionLineMaterial?.dispose();
+    for (const m of this.sectionLineMaterials) m.dispose();
     this.sectionVisual?.dispose();
     const el = this.renderer.domElement;
     el.removeEventListener('pointerdown', this.handlePointerDown);
@@ -4283,6 +4307,16 @@ export class CadScene {
         return { point: [p[h.index * 3], p[h.index * 3 + 1], p[h.index * 3 + 2]], item: { kind: 'vertex', id: h.index }, exact: true };
       }
     }
+    // 断面の切り口の線（このモデルのもの）。線の上の点に合わせる（表示用の三角形と平面の交わりなので概算）。
+    const sectionLine = this.section?.lines ? this.sectionLines[this.active] : null;
+    if (sectionLine) {
+      this.raycaster.params.Line = { threshold: scale * PICK_PIXELS_LINE };
+      // 線の raycast は選択に拾わないよう空にしてあるので、LineSegments の当たり判定を直接呼ぶ（レイヤーは見ない）。
+      const hits: THREE.Intersection[] = [];
+      THREE.LineSegments.prototype.raycast.call(sectionLine, this.raycaster, hits);
+      const h = hits.sort((x, y) => x.distance - y.distance).find((x) => inFront(x.distance));
+      if (h) return { point: xyz(h.point), item: null, exact: false, onSection: true };
+    }
     if (this.lines && this.visibility.edge) {
       this.raycaster.params.Line = { threshold: scale * PICK_PIXELS_LINE };
       for (const h of this.raycaster.intersectObject(this.lines, false)) {
@@ -4335,7 +4369,7 @@ export class CadScene {
       if (!pick) continue;
       if (k === 0) return pick;
       const p = this.toBase(k, new THREE.Vector3(...pick.point));
-      return { ...pick, point: [p.x, p.y, p.z], item: pick.item ? CadScene.tag(pick.item, k) : null };
+      return { ...pick, point: [p.x, p.y, p.z], item: pick.item ? CadScene.tag(pick.item, k) : null, ...(pick.onSection ? { sectionModel: k } : {}) };
     }
     return null;
   }
@@ -4961,11 +4995,14 @@ export class CadScene {
             this.camera.quaternion,
             glossKeyLightView(display.zebra.glossLightDeg ?? 0, undefined, display.zebra.glossLightTiltDeg),
             frame.radius,
-            this.worldPerPixel()
+            this.worldPerPixel(),
+            normalizeGlossDiffuse(display.zebra.glossDiffuse)
           );
         }
       }
     }
+    // 断面の平面の矢印・輪は、ゼブラの光源のギズモと同じく画面の上で同じ大きさに描く。
+    if (this.sectionVisual?.group.visible) this.sectionVisual.setHandleSize(GIZMO_PIXELS * this.worldPerPixel());
     if (this.zebraGizmo) {
       // 光源のギズモは、回す中心に回転・位置の欄と同じ軸で、画面の上で同じ大きさに描く。
       const shown = this.gizmoShown();

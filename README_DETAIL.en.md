@@ -1963,7 +1963,7 @@ and the resulting viewer data (JSON) is put in the session's `_tmp_` folder. The
 three.js is loaded only when a viewer opens (`frontend/src/components/cad/CadScene.ts`; it is not part of the main chat bundle).
 In the viewer, left-drag to rotate, middle-drag (or Ctrl + left-drag) to pan, use the wheel to zoom toward the cursor (close to CQ-Editor; nothing is assigned to the right button, and the right-click menu is not shown over the viewer), Shift + middle-click to set the rotation center, click to select / deselect, switch the kind of element with the buttons at the top (every kind the model has is shown; a `select` given by the AI only sets the kind the viewer opens in and what the AI wants, and the user can still switch),
 and use "Expand" to fill the screen (Esc to restore). As with the other question tools, it can be answered on the screen you come back to after switching conversations.
-The viewer data is not put in the element's props (for an STL with many curved surfaces it is hundreds of MB, and sending it as one message, one string, goes over the string length a browser can handle). The backend writes a package in the form sent to the browser (`src/cad/viewer_package.py`: triangle positions and indices as raw bytes, the face / edge lists split into JSON chunks of 20,000 items; with `[cad_viewer] package_compression` (default true) the header and the chunks of 64 KB or more are deflated with zlib (level 1, chunks in parallel) as version 2, which the browser inflates with `DecompressionStream`; a 750k-triangle STL goes from about 290 MB to about 90 MB, shortening the transfer when the viewer is opened from another PC over the LAN) to the `_tmp_` folder and puts only `data_id` in the props. The browser fetches it with `GET /locohane/cad/data/{data_id}` (`app.py`) and reads it with `parseCadPackage` in `frontend/src/components/cad/cadData.ts` (without making one huge string). It is returned only while the viewer is shown and only for a thread the same owner is generating, and the package is deleted once the answer arrives. If the browser cannot load it, the reason is returned to the LLM (no auto-save). The `viewer_data` JSON that the LLM reads is unchanged. The viewer element is not saved in the conversation history (`chat_threads.sqlite`, `elements/`; `EPHEMERAL_CUSTOM_ELEMENTS` in `src/thread_store.py`; leftovers from earlier versions are removed by `purge_ephemeral_elements` at startup, followed by VACUUM). "Confirm" / "Cancel" show a busy indicator at once and stop further input, and the backend sends the close signal first and then does the auto-save and selection writing in a worker thread.
+The viewer data is not put in the element's props (for an STL with many curved surfaces it is hundreds of MB, and sending it as one message, one string, goes over the string length a browser can handle). The backend writes a package in the form sent to the browser (`src/cad/viewer_package.py`: triangle positions and indices as raw bytes, the face / edge lists split into JSON chunks of 20,000 items; with `[cad_viewer] package_compression` (default true) the header and the chunks of 64 KB or more are deflated with zlib (level 1, chunks in parallel) as version 2, which the browser inflates with `DecompressionStream`; a 750k-triangle STL goes from about 290 MB to about 90 MB, shortening the transfer when the viewer is opened from another PC over the LAN) to the `_tmp_` folder and puts only `data_id` in the props. The browser fetches it with `GET /locohane/cad/data/{data_id}` (`app.py`) and reads it with `parseCadPackage` in `frontend/src/components/cad/cadData.ts` (without making one huge string). It is returned only while the viewer is shown and only for a thread the same owner is generating, and the package is deleted once the answer arrives. If the browser cannot load it, the reason is returned to the LLM (no auto-save). The `viewer_data` JSON that the LLM reads is unchanged. The viewer element is not saved in the conversation history (`chat_threads.sqlite`, `elements/`; `EPHEMERAL_CUSTOM_ELEMENTS` in `src/thread_store.py`; leftovers from earlier versions are removed by `purge_ephemeral_elements` at startup, followed by VACUUM). "Close" shows a busy indicator at once and stop further input, and the backend sends the close signal first and then does the auto-save and selection writing in a worker thread.
 Rotation uses three.js `ArcballControls` and, as in CAD software, is relative to the screen (a vertical drag rotates only around the screen's horizontal axis
 and does not stop at the top or bottom; in exchange, the up direction is not kept, and dragging near the edge of the view also rolls around the screen's depth axis). Wheel zoom moves toward the cursor.
 
@@ -1980,14 +1980,17 @@ and does not stop at the top or bottom; in exchange, the up direction is not kep
   (STEP/IGES assemblies) or the layers (DXF: color, linetype, off / frozen / locked). Each part or layer can be hidden and recolored, and clicking its name selects it.
   DXF layers that are off or frozen start hidden. Hidden elements are not picked by clicking, box selection or select all.
   Changed colors are not written to the original CAD file; they reach the LLM as `color_changes` (`{kind, id, from, to}`) in the selection file (the return value has only their count).
-- **Instruction box**: an instruction for the AI typed in the box under the viewer (optional, e.g. "make a 5 mm hole in the selected face") is returned with the
-  selection and color changes on "Confirm" (Ctrl+Enter). It comes first in the return value as `user_instruction` and stays in the chat with the selection (up to 4000 characters).
-  With an instruction (and `[cad_viewer].screenshot_enabled` true), the viewer screen at the moment of confirming (selected elements highlighted) is captured as a PNG whose long side is
+- **Close**: "Close" under the viewer returns the selection, color changes and measurements to the main AI and closes the viewer (not an error; there is no Cancel).
+  There is no instruction box for the main AI; ask the AI in the right panel instead: for a request it cannot do in the viewer (e.g. "make a 5 mm hole in the
+  selected face"), that AI selects the target and closes the viewer with the `close` op, with the request for the main AI in `message`. Asked to "close",
+  it closes without `message`. `message` comes first in the return value as `user_instruction` and stays in the chat with the selection (up to 4000 characters).
+  With a `message` (and `[cad_viewer].screenshot_enabled` true), the viewer screen at the moment of closing (selected elements highlighted) is captured as a PNG whose long side is
   `[cad_viewer].screenshot_long_side_pixels` (default 512), saved to `cad_screenshot_<date time>.png` in this thread's `_tmp_` folder and registered as an `@N`.
   The return value has that `@N` as `screenshot`, and the image is shown to the LLM the same way as `analyze_image` (an image message right after the tool result).
-  Nothing is captured when the instruction is empty or the setting is 0 or less.
-  When the field is left empty, the return value has `next_step` instead, telling the LLM that unless the earlier request said what to do with the
+  Nothing is captured without a `message` or when the setting is 0 or less.
+  Without a `message`, the return value has `next_step` instead, telling the LLM that unless the earlier request said what to do with the
   selection, it should not read the selection file or call any tool or sub-agent, and should just report the selection briefly and wait.
+  "Close" while the data is still loading tells the LLM (not as an error) that nothing was selected.
 - **Top menu layout**: the first row starts with undo and redo at its left end, followed by selection (kind of element / box selection mode /
   value labels / select all, same color, connected faces and other operations). The second row holds hide and show / the view (view buttons,
   fit all, rotation center, origin axes) / measure, section, normals and align / surface analysis (PMI, difference, zebra, curvature,
@@ -2052,8 +2055,8 @@ and does not stop at the top or bottom; in exchange, the up direction is not kep
     `anyOf` with the fields and types of each operation, and llama-server constrains the output to it, so even a small model rarely mixes up
     operations and fields. Unknown fields and values of the wrong type are dropped and the reasons go back to the AI in the results. The operations
     are checked both by the backend (`validate_actions`: unknown operations and ones without a required argument are dropped, and the reasons go back
-    to the LLM in the results) and by the browser. No code is run. It cannot change the shape (holes etc.); for such a request the AI replies that the
-    user should write it in the instruction box and press Confirm.
+    to the LLM in the results) and by the browser. No code is run. It cannot change the shape (holes etc.); for such a request the AI selects the target and
+    passes the request to the main AI with `message` of the `close` op.
   - **Memory**: with `[cad_viewer] ai_memory_enabled` (default true) the AI has the same persistent memory as the main AI (`search_memory`,
     `read_memory`, `list_memories`, `create_memory`, `update_memory`; not `delete_memory`). For requests that depend on the user's preferences (usual
     display, colors, views, light, tolerance rules) or say "as usual", it searches first, and it saves what it is asked to remember (`{{memory}}` in
@@ -2072,9 +2075,9 @@ and does not stop at the top or bottom; in exchange, the up direction is not kep
     the user is asked to reload (F5).
   - Selection, color and display changes of one step are applied together, so one "Undo" usually reverts them (a view change, a server operation or
     an undo in between splits them).
-  - **With Confirm**: on "Confirm", the conversation with the AI (up to 30 entries, 600 characters each) goes to the main agent as `viewer_ai_log`,
-    with a note that the selection and display already include those operations and must not be redone. The instruction box below (for the main agent)
-    works as before.
+  - **With Close**: on "Close" (or the AI's `close` op), the conversation with the AI (up to 30 entries, 600 characters each) goes to the main agent as `viewer_ai_log`,
+    with a note that the selection and display already include those operations and must not be redone. `close` goes last in the list
+    of operations (operations after it are not run).
   - **Delegation from the main agent**: the main agent can hand viewer operations to this AI with `viewer_ai_instruction` of `show_cad_viewer`
     (like delegating to a sub-agent). The instruction goes to the browser as the prop `ai_instruction` and runs once, as soon as the viewer is ready, in the
     same loop as a request the user sends (the chat window shows it as from "Main AI"). With `viewer_ai_auto_confirm=true`, when the AI ends with `done`
@@ -2092,7 +2095,8 @@ and does not stop at the top or bottom; in exchange, the up direction is not kep
   - **3-point arc**: click 3 points on an arc; shows the radius and diameter of the circle through them (works for STL and DXF arcs, which have no B-rep radius).
 
   Radii and plane directions come from the B-rep values in the viewer data (`radius`, `axisOrigin`, `axisDirection`, `circleCenter`, `normal`, ...), not the mesh.
-  Points are picked from the nearest vertex, then edge, then face, and snap to the exact point on vertices, straight edges, circle edges, planes,
+  Points are picked from the nearest vertex, then section line (when section lines are shown, of any of ① ② ③ ④; they come from the display
+  triangles, so values are marked "≈", and the element is returned to the AI as `{kind: "section_line"}`, with the model mark for ② and later), then edge, then face, and snap to the exact point on vertices, straight edges, circle edges, planes,
   cylinders and spheres (`CadScene.measurePointAt`; a light blue dot shows the point that a click would take). Points on other curves and surfaces lie
   on the display triangles, so values using them are marked "≈" (approximate). Dimension lines and points are drawn in purple on top of the shape, and
   the values as numbered labels (also in the screenshot taken when confirming with an instruction). The results are listed below the viewer
@@ -2106,12 +2110,15 @@ and does not stop at the top or bottom; in exchange, the up direction is not kep
   to the left and right of the 3D view. Rotating the phone switches between the two. Rotate, pan and zoom with one- and two-finger touch.
 - **Section** (toolbar "Section", `frontend/src/components/cad/sectionPlane.ts`): cuts the model with a virtual plane perpendicular to X, Y or Z (it can be tilted) and
   draws only one side (three.js clipping planes; ① and ② ③ ④, faces, edges and color maps are all cut by the same plane). The plane is shown as a
-  translucent board; dragging it with the left button moves it along its normal (like the zebra light, only the grabbed part moves; when a face of ①
-  is in front of the board, the drag works as usual). The right panel sets the direction (X/Y/Z; switching returns the plane to the middle of the
-  model), the position (slider and number), "Flip" (keep the other side), "Section lines" (draws the cut outline in magenta) and "Show plane".
+  translucent board with the same handles as the zebra (tube) light gizmo at its center (constant size on the screen, drawn on top so they can be grabbed
+  even behind faces): left-drag the arrow along the normal (colored like the axis) to move the plane by the drag along the arrow as drawn on the screen
+  (up / down when the arrow points into the screen). The board itself is not grabbed (clicks and drags on it select and rotate as usual).
+  The right panel sets the direction (X/Y/Z; switching returns the plane to the middle of the model), the position (slider and number), "Flip" (keep
+  the other side), "View normal" (look at the cut straight on from the removed side, zoomed to fit), "Section lines" (the cut outline, colored per model:
+  ① magenta, ② cyan, ③ orange, ④ purple; with compared models, colored marks are shown next to it) and "Show plane".
   The plane can be tilted: left-drag one of the two rings at the center of the board (about the two in-plane axes, colored like those axes) to tilt
   it about that ring's axis, or use the "About X (°)" fields in the right panel (applied in axis order, up to ±80 degrees) and "Reset tilt". A tilted
-  plane crosses the line through the center of ①'s bounding box parallel to the axis at "Position" (the tilt center), and dragging the board moves
+  plane crosses the line through the center of ①'s bounding box parallel to the axis at "Position" (the tilt center), and dragging the arrow moves
   it along the tilted normal. Switching the direction resets the tilt to 0.
   Faces on the cut-away side are not hit by selection, measurement or value pop-ups. It only changes the display, not the model data.
 - **Origin axes**: draws XYZ axes (X red, Y green, Z blue, labeled) at the origin (0, 0, 0) of the space (shown by default; the button shows / hides them).
@@ -2239,7 +2246,7 @@ and does not stop at the top or bottom; in exchange, the up direction is not kep
   restored and redrawn 0.2 s after it stops. Hover hit tests (three.js's Raycaster checks every triangle) run at most once per frame for the last
   position, and after the mouse rests for 80 ms when the previous test took over 30 ms. Colors changed by hover / selection are sent to the GPU only for
   the vertex ranges of the changed faces (`DirtyRanges` in `CadScene.ts`; before, all 800k vertex colors were sent each time).
-- **Automatic save of the viewer data**: when you "Confirm" or "Close" after changing colors, hidden parts or the per-kind display, the viewer data
+- **Automatic save of the viewer data**: when you "Close" after changing colors, hidden parts or the per-kind display, the viewer data
   with those changes is written automatically to `cad_view_edited_<date time>.json` in this thread's `_tmp_` folder and passed to the LLM as
   `viewer_data` in the return value (after the error message when closed). Colors go into both the faces' `color` and the triangle vertex colors,
   hidden parts into `viewState`, and the list of changes into `edits.color_changes`, so passing it as `file_path` reopens the model as you left it.
@@ -2364,6 +2371,8 @@ switch the face display (press again for the normal display). Drawing is done by
   (the light is fixed to the view, so they do not follow the model). The ball sits on the sphere the light can move on: on screen its direction
   from the center is the turn and its distance from the center is the tilt (the ratio to the circle radius is the sine). While "Drag to adjust" is
   on, dragging the ball changes both (like a trackball: center = straight on, near the circle = from the side; `GlossLightGizmo`). The viewer AI sets the same angle with `gloss_light_deg` of the `zebra` op.
+  Right of the circle a vertical line with a blue ball (bottom = 0, top = 1) is drawn; while "Drag to adjust" is on, dragging the ball up / down changes
+  the gloss diffuse strength separately from the direction.
   When a split pane shows ② ③ ④, "Overlay ① borders" appears. It draws that pane, clears the depth, draws only the depth of ①'s surface and then draws
   the borders between ①'s white and black stripes at the same depth ("Line color", red by default; "Line width (px)" in CSS pixels, 0.5–10, default 0.5,
   shared with the borders overlaid on color maps; `ZebraBaseLines`, with `ZEBRA_EDGES` defined in the
@@ -2640,7 +2649,7 @@ same schema setting.
 **Settings**: `[cad_viewer]` (`enabled`, `timeout_seconds`, `max_triangles`, `linear_deflection_ratio`, `angular_deflection_deg`, `min_mesh_size`, `analysis_angular_deflection_deg`, `stl_region_angle_deg`, `screenshot_enabled`, `screenshot_long_side_pixels`, `step_write_schema`, `cache_dir`, `cache_max_mb`, `hole_topology_tolerance`, `sew_tolerance`, `sew_on_open`, `hole_normal_angle_deg`, `hole_size_tolerance`, `local_axis_lengths`, `local_axis_length_tolerance`, `local_axis_angle_tolerance_deg`, `surface_analysis`, `reference_deflection_ratio`, `deviation_tolerance`, `datum_pad_radius`, `datum_d_weight`, `datum_hole_edge_fit`, `datum_hole_edge_sigma`, `align_prewarm`, `package_compression`, `parallel_loads`).
 It is registered in `[main_agent_tool_guard] allow_entries` so the main agent can call it directly.
 
-**Timeout**: the viewer waits for "Confirm" or "Close" for `[cad_viewer] timeout_seconds` (a timeout only for the 3D viewer, default 3600 seconds); after it the viewer
+**Timeout**: the viewer waits for "Close" for `[cad_viewer] timeout_seconds` (a timeout only for the 3D viewer, default 3600 seconds); after it the viewer
 closes and the AI is told the time ran out (color and display changes are not saved automatically). If the user closes the browser without closing the viewer,
 the reply being generated keeps waiting this long, so no limit (0 or less) is not recommended (the old default was no limit, and waiting work piled up). The viewer
 shows the remaining time when less than 5 minutes are left. When it is shown again on a screen the user comes back to after switching conversations, it waits
@@ -2804,7 +2813,7 @@ The comments in config.ini are written in Japanese (authoritative). The settings
 | `[cad_viewer]` | `step_write_schema` | Schema of the STEP file written by "Save": `auto` (the same as the original STEP, AP214 when the original is not STEP or its version is unknown; default), `AP203`, `AP214` or `AP242`. PMI can only be written in AP242 | `CAD_VIEWER_STEP_WRITE_SCHEMA` |
 | `[cad_viewer]` | `cache_dir` | Folder for the cache of viewer data made from CAD files (default `${common_data_dir}/cad_cache`). The same file with the same settings is shown without reading the shape again | `CAD_VIEWER_CACHE_DIR` |
 | `[cad_viewer]` | `cache_max_mb` | Upper limit of the cache's total size (MB, default 2048). Least recently used entries are deleted beyond it. 0 or less disables it | `CAD_VIEWER_CACHE_MAX_MB` |
-| `[cad_viewer]` | `timeout_seconds` | Timeout only for the 3D viewer: seconds to wait for "Confirm" or "Close" (default 3600). After it the viewer closes. No limit (0 or less) is not recommended, so that work does not keep waiting after the browser is closed | `CAD_VIEWER_TIMEOUT_SECONDS` |
+| `[cad_viewer]` | `timeout_seconds` | Timeout only for the 3D viewer: seconds to wait for "Close" (default 3600). After it the viewer closes. No limit (0 or less) is not recommended, so that work does not keep waiting after the browser is closed | `CAD_VIEWER_TIMEOUT_SECONDS` |
 | `[cad_viewer]` | `hole_topology_tolerance` | Topology tolerance for finding holes in open surfaces / meshes (model units, default 0.1). Borders with a gap up to it count as connected. 0 or less does not look for holes | `CAD_VIEWER_HOLE_TOPOLOGY_TOLERANCE` |
 | `[cad_viewer]` | `sew_tolerance` | Sewing tolerance for sewing faces (model units, default 0.5). Borders of different faces within it are sewn together. First value of the viewer's "Sew" field | `CAD_VIEWER_SEW_TOLERANCE` |
 | `[cad_viewer]` | `sew_on_open` | Whether to sew with `sew_tolerance` when the viewer opens (default `false`; "Sew" in the viewer can do it later) | `CAD_VIEWER_SEW_ON_OPEN` |

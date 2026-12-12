@@ -1179,26 +1179,6 @@
   gap: 2px 10px;
 }
 
-.cad-viewer-message {
-  width: 100%;
-  box-sizing: border-box;
-  /* 既定は 1 行（rows=1）。長く書くときは角をドラッグして広げられる。 */
-  resize: vertical;
-  max-height: 160px;
-  padding: 6px 8px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  color: inherit;
-  font: inherit;
-  font-size: 13px;
-}
-
-.cad-viewer-message:focus {
-  outline: none;
-  border-color: var(--accent);
-}
-
 .cad-viewer-save-status {
   min-width: 0;
   align-self: center;
@@ -1784,8 +1764,7 @@
 .cad-viewer-bar.cad-viewer-busy .cad-viewer-measure-bar,
 .cad-viewer-bar.cad-viewer-busy .cad-viewer-body,
 .cad-viewer-bar.cad-viewer-busy .cad-viewer-selected,
-.cad-viewer-bar.cad-viewer-busy .cad-viewer-measures,
-.cad-viewer-bar.cad-viewer-busy .cad-viewer-message {
+.cad-viewer-bar.cad-viewer-busy .cad-viewer-measures {
   pointer-events: none;
 }
 
@@ -1816,6 +1795,12 @@
 }
 
 /* 断面の位置（スライダーと数値の欄を 1 行に） */
+/* 切り口の線のモデルごとの色（①②③④ の印をその色で出す）。 */
+.cad-viewer-section-swatch {
+  margin-left: 4px;
+  font-weight: 700;
+}
+
 .cad-viewer-section-pos {
   display: flex;
   align-items: center;
@@ -3856,11 +3841,6 @@
   .cad-viewer-expand-toggle {
     display: none;
   }
-
-  /* iOS Safari は 16px 未満の入力欄にフォーカスすると画面を拡大するため */
-  .cad-viewer-message {
-    font-size: 16px;
-  }
 }
 
 /* 縦向き: 3D 表示を上に一定の高さで置き、左右のパネルはその下に縦に並べる（横に並べると幅が足りず潰れる）。
@@ -3954,10 +3934,6 @@
   /* 下の説明欄・入力欄・ボタン列の高さを詰め、3D 表示に回す。 */
   .cad-viewer-status {
     font-size: 11px;
-  }
-
-  .cad-viewer-message {
-    padding: 4px 8px;
   }
 }
 

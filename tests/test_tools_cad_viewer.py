@@ -632,6 +632,23 @@ async def test_measurements_are_validated_and_returned(env, tmp_path) -> None:
     assert "model units" in out["measurement_note"]
     assert i18n.t("cad.measurements", count=3) in _viewer.echoed[0]
 
+    # 断面の切り口の線の上の点は {kind: section}（② 以降のモデルなら model の印を付ける）。
+    _viewer.response = {
+        "submitted": True,
+        "selected": [],
+        "measurements": [
+            {
+                "type": "distance",
+                "distance": 3,
+                "points": [[0, 0, 0], [3, 0, 0]],
+                "items": [{"kind": "section"}, {"kind": "section", "model": 9}],
+                "approximate": True,
+            }
+        ],
+    }
+    out = json.loads(await _call(file_path=str(_cube_stl(tmp_path))))
+    assert out["measurements"][0]["items"] == [{"kind": "section_line"}, {"kind": "section_line"}]
+
     # 上限を超えた分は受け取らない。
     _viewer.response = {"submitted": True, "selected": [], "measurements": [{"type": "plane_angle", "angle_deg": 30}] * 80}
     out = json.loads(await _call(file_path=str(_cube_stl(tmp_path))))
@@ -667,7 +684,7 @@ async def test_browser_load_failure_and_cancel_while_loading(env, tmp_path) -> N
     out = await _call(file_path=str(stl))
     assert out.startswith("Error: the user's browser could not load the 3D data") and "Failed to fetch" in out
     _viewer.response = {"submitted": False, "selected": [], "load_cancelled": True}
-    assert await _call(file_path=str(stl)) == cad_viewer._CANCEL_MESSAGE
+    assert await _call(file_path=str(stl)) == cad_viewer._LOAD_CLOSED_MESSAGE
     assert list(tmp_path.rglob("cad_view_edited_*.json")) == []
 
 

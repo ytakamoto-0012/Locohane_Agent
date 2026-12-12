@@ -353,3 +353,10 @@ def test_prompts_are_read_from_the_system_prompt_folder(tmp_path) -> None:
     assert viewer_ai.tools_note(["Read"], "C:/w", "", "", cfg).strip() == "tools=Read wd=C:/w"
     messages = viewer_ai.build_messages([{"role": "user", "text": "x"}], "{}", config=cfg)
     assert messages[0]["content"] == "custom viewer prompt"
+
+
+def test_close_op_passes_a_message_to_the_main_ai() -> None:
+    # close: ビューアを閉じて、選択と一緒にメインの AI への依頼（message）を返す（形の変更などビューアの AI ではできないもの）。
+    actions, dropped = viewer_ai.validate_actions([{"op": "close", "message": "選んだ面に φ5 の穴を開けて"}, {"op": "close"}, {"op": "close", "message": 5}])
+    assert actions[:2] == [{"op": "close", "message": "選んだ面に φ5 の穴を開けて"}, {"op": "close"}]
+    assert "close" in viewer_ai.system_prompt() and "instruction box" not in viewer_ai.system_prompt()

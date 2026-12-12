@@ -158,6 +158,9 @@ _OPS: dict[str, dict[str, str]] = {
     "display": {"diff": "bool", "sidebar": "bool", "align_panel": "bool"},
     "save_view": {"name": "str"},
     "delete_view": {"name": "str"},
+    # ビューアを閉じ、選択・測った値・表示をメインの AI へ返す（message はメインの AI への指示。形の変更など、
+    # ビューアの AI ではできない依頼を渡す）。並びの最後に置く（後ろの操作は当てない）。
+    "close": {"message": "str"},
 }
 
 _ENUMS: dict[str, tuple[str, ...]] = {
