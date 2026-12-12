@@ -4363,7 +4363,9 @@ function CadViewerPanel({
                   </span>
                 )}
               </div>
-              <div className="cad-viewer-group" role="radiogroup" aria-label={t('cad.group.boxMode')}>
+              {/* 選び方（通常・範囲選択）と、全選択・全選択解除は同じ枠にまとめる。 */}
+              <div className="cad-viewer-group">
+                <span className="cad-viewer-group-items" role="radiogroup" aria-label={t('cad.group.boxMode')}>
                 {BOX_MODES.map((b) => (
                   <button
                     key={b.id}
@@ -4381,6 +4383,13 @@ function CadViewerPanel({
                     {t(b.label)}
                   </button>
                 ))}
+                </span>
+                <button type="button" className="cad-viewer-chip" title={t('cad.selectAllTitle')} onClick={selectAll}>
+                  {t('cad.selectAll')}
+                </button>
+                <button type="button" className="cad-viewer-chip" title={t('cad.deselectAllTitle')} disabled={selection.length === 0} onClick={() => setSelection([])}>
+                  {t('cad.deselectAll')}
+                </button>
               </div>
             </>
           )}
@@ -4431,12 +4440,6 @@ function CadViewerPanel({
               </div>
             ))}
           <div className="cad-viewer-group" role="group" aria-label={t('cad.group.selectOps')}>
-            <button type="button" className="cad-viewer-chip" title={t('cad.selectAllTitle')} onClick={selectAll}>
-              {t('cad.selectAll')}
-            </button>
-            <button type="button" className="cad-viewer-chip" title={t('cad.deselectAllTitle')} disabled={selection.length === 0} onClick={() => setSelection([])}>
-              {t('cad.deselectAll')}
-            </button>
             <button type="button" className="cad-viewer-chip" title={t('cad.sameColorTitle')} disabled={!canSameColor} onClick={() => selectSame('color')}>
               {t('cad.sameColor')}
             </button>
