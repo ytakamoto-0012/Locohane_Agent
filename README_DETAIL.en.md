@@ -2119,7 +2119,10 @@ and does not stop at the top or bottom; in exchange, the up direction is not kep
   The plane can be tilted: left-drag one of the two rings at the center of the board (about the two in-plane axes, colored like those axes) to tilt
   it about that ring's axis, or use the "About X (°)" fields in the right panel (applied in axis order, up to ±80 degrees) and "Reset tilt". A tilted
   plane crosses the line through the center of ①'s bounding box parallel to the axis at "Position" (the tilt center), and dragging the arrow moves
-  it along the tilted normal. Switching the direction resets the tilt to 0.
+  it along the tilted normal. A ring can be turned all the way round: past 60 degrees from the current axis it switches to the axis nearest the
+  normal (only the way direction, position and kept side are written changes; the plane and the kept side stay; `sectionAfterRotate`). The position range (slider and arrow drag) reaches until the tilted plane touches a corner of the
+  bounding boxes of ① and the compared models (moved into ① by the initial alignment; `sectionOffsetRange`). The handles
+  are hit-tested directly (`gizmoHits`), not through the hit filter that drops hits on the cut-away side. Switching the direction resets the tilt to 0.
   Faces on the cut-away side are not hit by selection, measurement or value pop-ups. It only changes the display, not the model data.
 - **Origin axes**: draws XYZ axes (X red, Y green, Z blue, labeled) at the origin (0, 0, 0) of the space (shown by default; the button shows / hides them).
   They are half the model size long and drawn on top so that the shape does not hide them. The small axes at the bottom left show only the direction; these show where the origin is.
@@ -2367,11 +2370,11 @@ switch the face display (press again for the normal display). Drawing is done by
   "Gloss diffuse" (0 to 1, default 0.4; AI: `gloss_diffuse`) brightens faces turned toward the light gradually, like a lamp (the mirror highlight
   only appears on faces that bounce the light into your eye, so broad slanted faces change through this; darker areas get more so the stripes keep
   their contrast; 0 leaves only the mirror highlight). With gloss on and "Show lights" or "Drag to adjust", an outer
-  circle (35% of the shorter side of the 3D view, the same size whatever the tilt) and the light (a yellow ball) are drawn at the center of the screen
+  circle (35% of the shorter side of the 3D view, the same size whatever the tilt; a 2 px orange band over a dark outline so it shows on light backgrounds and on the model) and the light (a yellow ball) are drawn at the center of the screen
   (the light is fixed to the view, so they do not follow the model). The ball sits on the sphere the light can move on: on screen its direction
   from the center is the turn and its distance from the center is the tilt (the ratio to the circle radius is the sine). While "Drag to adjust" is
   on, dragging the ball changes both (like a trackball: center = straight on, near the circle = from the side; `GlossLightGizmo`). The viewer AI sets the same angle with `gloss_light_deg` of the `zebra` op.
-  Right of the circle a vertical line with a blue ball (bottom = 0, top = 1) is drawn; while "Drag to adjust" is on, dragging the ball up / down changes
+  Right of the circle a vertical line (a blue band) with a blue ball (bottom = 0, top = 1) is drawn; while "Drag to adjust" is on, dragging the ball up / down changes
   the gloss diffuse strength separately from the direction.
   When a split pane shows ② ③ ④, "Overlay ① borders" appears. It draws that pane, clears the depth, draws only the depth of ①'s surface and then draws
   the borders between ①'s white and black stripes at the same depth ("Line color", red by default; "Line width (px)" in CSS pixels, 0.5–10, default 0.5,

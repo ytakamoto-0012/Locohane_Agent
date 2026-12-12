@@ -43,6 +43,16 @@ export function sectionViewDirection(s: SectionSettings): { dir: THREE.Vector3; 
   return { dir: s.flip ? n.negate() : n, up };
 }
 
+/**
+ * obj（描かない当たり判定の形）に光線が当たった所を、近い順に返す。raycaster.intersectObject は CadScene が断面で切り取った側の当たりを
+ * 捨てるように差し替えているので、つまみ（切り取った側にも伸びる）にはその形の raycast を直接呼ぶ。
+ */
+export function gizmoHits(raycaster: THREE.Raycaster, obj: THREE.Object3D): THREE.Intersection[] {
+  const hits: THREE.Intersection[] = [];
+  obj.raycast(raycaster, hits);
+  return hits.sort((a, b) => a.distance - b.distance);
+}
+
 export const AXIS_VECTORS: THREE.Vector3[] = [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1)];
 
 /** 傾きの上限（度）。軸の向きとの角度が 90 度に近づくと「その軸の座標」で位置を表せなくなるため。 */
@@ -81,6 +91,51 @@ export function sectionTiltsOf(axis: 0 | 1 | 2, n: THREE.Vector3): { tiltU: numb
   const tiltU = clamp(Math.asin(Math.max(-1, Math.min(1, -nv))) / DEG);
   const tiltV = clamp(Math.atan2(nu, na) / DEG);
   return { tiltU: tiltU || 0, tiltV: tiltV || 0 };
+}
+
+/**
+ * 輪で回した後の法線 n（ワールド）が、平面の中心 pivot を通るときの設定（軸・位置・傾き・残す側）。残す側は回す前と同じ側（start の flip と
+ * 法線の向きで決まる）のままにする。今の軸のまま表せる（軸との角度が 60 度まで）ならその軸のまま、表せなければ n に一番近い軸に
+ * 持ち替える（傾きの上限で値が折り返して、平面の向きが急に変わらないように）。法線が軸と逆を向いたら、法線を反転して残す側を入れ替える
+ * （同じ平面・同じ残す側のまま）。center は外接箱の中心（位置を測る直線が通る点）。
+ */
+export function sectionAfterRotate(
+  start: SectionSettings,
+  n: THREE.Vector3,
+  pivot: THREE.Vector3,
+  center: THREE.Vector3
+): Pick<SectionSettings, 'axis' | 'offset' | 'tiltU' | 'tiltV' | 'flip'> {
+  let axis = start.axis;
+  if (Math.abs(n.getComponent(axis)) < 0.5) {
+    const a = [0, 1, 2].map((i) => Math.abs(n.getComponent(i)));
+    axis = a.indexOf(Math.max(...a)) as 0 | 1 | 2;
+  }
+  let flip = start.flip;
+  const normal = n.clone().normalize();
+  if (normal.getComponent(axis) < 0) {
+    normal.negate();
+    flip = !flip;
+  }
+  const tilts = sectionTiltsOf(axis, normal);
+  // 丸めた傾きの法線で、pivot を通る平面が中心を通る軸に平行な直線と交わる所。
+  const m = sectionNormal({ axis, ...tilts });
+  const na = m.getComponent(axis);
+  const offset = center.getComponent(axis) + m.dot(pivot.clone().sub(center)) / (Math.abs(na) < 1e-6 ? 1e-6 : na);
+  return { axis, offset, ...tilts, flip };
+}
+
+/**
+ * 平面が外接箱 (min, max) に掛かる位置（offset）の範囲 [下限, 上限]。傾けた平面は、外接箱の角に触れるまで動ける（傾きが 0 なら、その軸の
+ * 外接箱の範囲と同じ）。位置は外接箱の中心を通る軸に平行な直線との交わりで表す（sectionPivot）ので、法線の向きの幅をその軸の成分で割る。
+ */
+export function sectionOffsetRange(s: Pick<SectionSettings, 'axis' | 'tiltU' | 'tiltV'>, min: ArrayLike<number>, max: ArrayLike<number>): [number, number] {
+  const n = sectionNormal(s).toArray();
+  // 外接箱の点 x の n·(x − 中心) の最大（最小はその符号違い）。
+  let reach = 0;
+  for (let i = 0; i < 3; i++) reach += Math.abs(n[i]) * Math.abs((max[i] ?? 0) - (min[i] ?? 0)) * 0.5;
+  const na = Math.max(Math.abs(n[s.axis]), 1e-6);
+  const c = ((min[s.axis] ?? 0) + (max[s.axis] ?? 0)) / 2;
+  return [c - reach / na, c + reach / na];
 }
 
 /** 平面が通る点: 外接箱の中心 center の、軸の座標を offset にした点。 */
@@ -225,7 +280,7 @@ export class SectionPlaneVisual {
     for (const k of [0, 1] as const) {
       const material = new THREE.MeshBasicMaterial({ color: 0x3e7bfa, depthTest: false, depthWrite: false, transparent: true, opacity: 0.95 });
       const visual = new THREE.Mesh(new THREE.TorusGeometry(1, 0.02, 8, 128), material);
-      const pick = new THREE.Mesh(new THREE.TorusGeometry(1, 0.1, 6, 64), pickMaterial);
+      const pick = new THREE.Mesh(new THREE.TorusGeometry(1, 0.14, 6, 64), pickMaterial);
       const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), k === 0 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0));
       for (const m of [visual, pick]) m.quaternion.copy(q);
       this.ringGroup.add(visual, pick);
@@ -305,10 +360,10 @@ export class SectionPlaneVisual {
     raycaster.layers.enableAll();
     this.group.updateMatrixWorld(true);
     try {
-      const arrow = raycaster.intersectObject(this.arrowPick, false)[0];
+      const arrow = gizmoHits(raycaster, this.arrowPick)[0];
       if (arrow) return { point: arrow.point.clone(), handle: { kind: 'move' } };
       for (const k of [0, 1] as const) {
-        const hit = raycaster.intersectObject(this.rings[k].pick, false)[0];
+        const hit = gizmoHits(raycaster, this.rings[k].pick)[0];
         if (hit) return { point: hit.point.clone(), handle: { kind: 'rotate', ring: k } };
       }
       return null;

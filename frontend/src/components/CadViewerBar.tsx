@@ -93,7 +93,7 @@ import {
   type AiWhere
 } from './cad/aiOps';
 import { NumberInput } from './cad/NumberInput';
-import { MAX_SECTION_TILT, SECTION_LINE_COLORS, sectionInPlaneAxes, type SectionSettings } from './cad/sectionPlane';
+import { MAX_SECTION_TILT, SECTION_LINE_COLORS, sectionInPlaneAxes, sectionOffsetRange, type SectionSettings } from './cad/sectionPlane';
 import type { CadAttributeEdits } from './cad/CadStepPanel';
 import { restoreHistory, serializeHistory, type EditSnapshot } from './cad/editHistory';
 import {
@@ -675,15 +675,41 @@ function exportFormatsOf(d: { source?: { format?: string }; mesh?: { indices?: C
 }
 
 /** 断面の位置を動かせる範囲（① の外接箱のその軸の範囲を、両側に 5% 広げたもの）。 */
-function sectionRange(data: CadData, axis: 0 | 1 | 2): [number, number] {
-  const lo = data.bbox?.min?.[axis] ?? 0;
-  const hi = data.bbox?.max?.[axis] ?? 0;
+/**
+ * 断面で切るモデルをすべて含む外接箱（① と、読めた比較モデル ②③④ の外接箱の角を開いたときの位置合わせで ① の座標に移したもの）。
+ * ビューアで位置を合わせ直した分は含まないので、範囲には少し余裕を持たせる（sectionRange）。
+ */
+function sectionBox(data: CadData): { min: number[]; max: number[] } {
+  const min = [...(data.bbox?.min ?? [0, 0, 0])];
+  const max = [...(data.bbox?.max ?? [0, 0, 0])];
+  for (const c of data.comparisons ?? []) {
+    const bb = c.error ? null : c.bbox;
+    if (!bb?.min || !bb.max) continue;
+    const T = c.deviation?.transform;
+    for (let k = 0; k < 8; k++) {
+      const p = [k & 1 ? bb.max[0] : bb.min[0], k & 2 ? bb.max[1] : bb.min[1], k & 4 ? bb.max[2] : bb.min[2]];
+      const q = T?.length === 4 ? [0, 1, 2].map((r) => T[r][0] * p[0] + T[r][1] * p[1] + T[r][2] * p[2] + T[r][3]) : p;
+      for (let i = 0; i < 3; i++) {
+        if (Number.isFinite(q[i])) {
+          min[i] = Math.min(min[i], q[i]);
+          max[i] = Math.max(max[i], q[i]);
+        }
+      }
+    }
+  }
+  return { min, max };
+}
+
+/** 断面の位置のスライダー・ドラッグの範囲（傾けた平面が、切るモデルすべての外接箱の角に触れるまで。少し外まで動かせる）。 */
+function sectionRange(data: CadData, s: Pick<SectionSettings, 'axis' | 'tiltU' | 'tiltV'>): [number, number] {
+  const box = sectionBox(data);
+  const [lo, hi] = sectionOffsetRange(s, box.min, box.max);
   const pad = Math.max((hi - lo) * 0.05, 1e-6);
   return [lo - pad, hi + pad];
 }
 
-function clampSection(data: CadData, axis: 0 | 1 | 2, v: number): number {
-  const [lo, hi] = sectionRange(data, axis);
+function clampSection(data: CadData, s: Pick<SectionSettings, 'axis' | 'tiltU' | 'tiltV'>, v: number): number {
+  const [lo, hi] = sectionRange(data, s);
   return Math.min(hi, Math.max(lo, v));
 }
 
@@ -1741,9 +1767,10 @@ function CadViewerPanel({
             onZebraBasePick: (p) => pointPickRef.current(p),
             onZebraLightDrag: setZebra,
             // 平面をドラッグしたら位置を変える（① の外接箱の少し外まで）。
-            onSectionDrag: (offset) => setSection((cur) => ({ ...cur, offset: clampSection(data, cur.axis, offset) })),
+            onSectionDrag: (offset) => setSection((cur) => ({ ...cur, offset: clampSection(data, cur, offset) })),
             // 平面の輪をドラッグしたら傾ける。
-            onSectionRotate: (tilts) => setSection((cur) => ({ ...cur, ...tilts })),
+            // 輪で回すと、傾きの上限を超える向きでは軸を持ち替える（位置・残す側も合わせて変わる）。
+            onSectionRotate: (next) => setSection((cur) => ({ ...cur, ...next })),
             onMeasurePick: measurePick,
             onPmiClick: (id) => selectPmiRef.current(id),
             onDatumPick: (p) => datumPickRef.current(p),
@@ -4929,9 +4956,9 @@ function CadViewerPanel({
                   {t('cad.section.position', { axis: 'XYZ'[section.axis] })}
                   <input
                     type="range"
-                    min={sectionRange(data, section.axis)[0]}
-                    max={sectionRange(data, section.axis)[1]}
-                    step={(sectionRange(data, section.axis)[1] - sectionRange(data, section.axis)[0]) / 1000 || 1}
+                    min={sectionRange(data, section)[0]}
+                    max={sectionRange(data, section)[1]}
+                    step={(sectionRange(data, section)[1] - sectionRange(data, section)[0]) / 1000 || 1}
                     value={section.offset}
                     onChange={(e) => setSection((cur) => ({ ...cur, offset: Number(e.target.value) }))}
                   />

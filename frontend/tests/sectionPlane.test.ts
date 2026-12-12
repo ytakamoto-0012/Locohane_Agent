@@ -8,10 +8,13 @@ import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import {
   MAX_SECTION_TILT,
+  SectionPlaneVisual,
+  sectionAfterRotate,
   sectionArrowDistance,
   sectionClipPlane,
   sectionDragDistance,
   sectionNormal,
+  sectionOffsetRange,
   sectionOffsetAfterMove,
   sectionRingAngle,
   sectionSegments,
@@ -118,4 +121,52 @@ test('viewing the section looks at the cut from the removed side', () => {
   const tilted = sectionViewDirection({ ...s, tiltU: 30 });
   assert.ok(Math.abs(tilted.dir.dot(sectionNormal({ ...s, tiltU: 30 })) - 1) < 1e-9);
   assert.ok(Math.abs(tilted.up.dot(tilted.dir)) < 1e-9);
+});
+
+test('rotating with a ring never jumps: the plane follows the rotation and keeps the same side', () => {
+  const center = new THREE.Vector3(1, 2, 3);
+  const start: SectionSettings = { axis: 2, offset: 3, flip: false, lines: true, plane: true };
+  const pivot = new THREE.Vector3(1, 2, 3);
+  const n0 = sectionNormal(start);
+  const w = new THREE.Vector3(1, 0, 0);
+  for (let deg = 0; deg <= 360; deg += 5) {
+    const n = n0.clone().applyAxisAngle(w, (deg * Math.PI) / 180);
+    const next = { ...start, ...sectionAfterRotate(start, n, pivot, center) };
+    const clip = sectionClipPlane(next, center);
+    // 残す側は回した法線の反対側のまま（flip でない始まり）、平面は回す中心を通る。
+    assert.ok(clip.normal.dot(n) < -0.999, `side at ${deg}°`);
+    assert.ok(Math.abs(clip.distanceToPoint(pivot)) < 1e-6, `pivot at ${deg}°`);
+    assert.ok(Math.abs(next.tiltU ?? 0) <= MAX_SECTION_TILT && Math.abs(next.tiltV ?? 0) <= MAX_SECTION_TILT);
+  }
+});
+
+test('the arrow and rings can be grabbed even on the cut-away side', () => {
+  const v = new SectionPlaneVisual();
+  const s: SectionSettings = { axis: 2, offset: 0, flip: false, lines: true, plane: true };
+  v.update(s, new THREE.Vector3(-1, -1, -1), new THREE.Vector3(1, 1, 1));
+  v.group.visible = true;
+  v.setHandleSize(1);
+  v.group.updateMatrixWorld(true);
+  const rc = new THREE.Raycaster();
+  // CadScene と同じく、切り取った側（Z > 0）の当たりを捨てる intersectObject にしておく。
+  const orig = rc.intersectObject.bind(rc);
+  rc.intersectObject = ((o: THREE.Object3D, r?: boolean, out?: THREE.Intersection[]) =>
+    orig(o, r, out).filter((h) => h.point.z <= 0)) as typeof rc.intersectObject;
+  // 矢印（+Z に伸びる）を横から。
+  rc.set(new THREE.Vector3(5, 0, 1), new THREE.Vector3(-1, 0, 0));
+  assert.deepEqual(v.pick(rc)?.handle, { kind: 'move' });
+  // 輪 0（X 軸の周り。YZ 平面の円）の上の Z > 0 の所を、X の向きから。
+  rc.set(new THREE.Vector3(5, Math.SQRT1_2, Math.SQRT1_2), new THREE.Vector3(-1, 0, 0));
+  assert.deepEqual(v.pick(rc)?.handle, { kind: 'rotate', ring: 0 });
+  v.dispose();
+});
+
+test('a tilted plane can be moved until it touches a corner of the bounding box', () => {
+  const min = [0, 0, 0];
+  const max = [10, 10, 2];
+  // 傾けなければその軸の外接箱の範囲。
+  assert.deepEqual(sectionOffsetRange({ axis: 2 }, min, max), [0, 2]);
+  // Y の周りに 45 度傾けると、X の幅の分だけ広がる（中心 1 から ±(5·sin45 + 1·cos45)/cos45 = ±6）。
+  const [lo, hi] = sectionOffsetRange({ axis: 2, tiltV: 45 }, min, max);
+  assert.ok(Math.abs(lo + 5) < 1e-9 && Math.abs(hi - 7) < 1e-9, `${lo} ${hi}`);
 });

@@ -69,14 +69,14 @@ import {
   type SectionHandle,
   type SectionSettings,
   sectionClipPlane,
+  sectionAfterRotate,
   sectionArrowDistance,
   SECTION_LINE_COLORS,
   sectionViewDirection,
   sectionNormal,
   sectionOffsetAfterMove,
   sectionRingAngle,
-  sectionSegments,
-  sectionTiltsOf
+  sectionSegments
 } from './sectionPlane';
 
 // 「裏面を色分け」の裏面の色（表は面の色のまま）。
@@ -176,7 +176,7 @@ export interface CadSceneCallbacks {
   /** 断面の平面をドラッグで動かしたとき（setSection の平面を出している間。動かした後の位置を、動かすたびに返す）。 */
   onSectionDrag?: (offset: number) => void;
   /** 断面の平面の輪をドラッグして傾けたとき（傾けた後の傾き。度）。 */
-  onSectionRotate?: (tilts: { tiltU: number; tiltV: number }) => void;
+  onSectionRotate?: (next: Pick<SectionSettings, 'axis' | 'offset' | 'tiltU' | 'tiltV' | 'flip'>) => void;
   /** 曲率・偏差の表示中、マウスの下の面の上の値（面に当たらなければ null）。 */
   onScalarHover?: (value: number | null) => void;
   /** 計測のモード（setMeasureTool）でクリックした点・要素。選択はしない。 */
@@ -3363,7 +3363,7 @@ export class CadScene {
     if (!w || !d.ringCenter) return;
     const angle = sectionRingAngle(d.ray, this.raycaster.ray, d.ringCenter, w) ?? ((e.clientX - d.x) * 0.5 * Math.PI) / 180;
     const rotated = n.applyAxisAngle(w, angle);
-    this.callbacks.onSectionRotate?.(sectionTiltsOf(d.start.axis, rotated));
+    this.callbacks.onSectionRotate?.(sectionAfterRotate(d.start, rotated, d.ringCenter, this.sectionCenter()));
   };
 
   private readonly handleSectionDragEnd = (e: PointerEvent) => {

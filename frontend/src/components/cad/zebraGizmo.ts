@@ -7,6 +7,7 @@
  * ドラッグの量の計算は surfaceShading.ts の dragZebraLight。
  */
 import * as THREE from 'three';
+import { gizmoHits } from './sectionPlane';
 import type { ZebraHandle } from './surfaceShading';
 
 /** X・Y・Z の色（赤・緑・青）と、マウスを乗せた・つかんだつまみの色。 */
@@ -85,7 +86,7 @@ export class ZebraGizmo {
     let best: { handle: ZebraHandle; point: THREE.Vector3; distance: number } | null = null;
     for (const part of this.parts) {
       if (part.handle.kind === 'move' && !this.arrows.visible) continue;
-      const hit = raycaster.intersectObject(part.pick, false)[0];
+      const hit = gizmoHits(raycaster, part.pick)[0];
       // 矢印は輪より優先する（中心の近くで重なるため、少しだけ手前とみなす）。
       const d = hit ? hit.distance - (part.handle.kind === 'move' ? this.group.scale.x * 0.2 : 0) : Infinity;
       if (hit && (!best || d < best.distance)) best = { handle: part.handle, point: hit.point.clone(), distance: d };
@@ -139,6 +140,15 @@ export const GLOSS_ORBIT_SCREEN_RATIO = 0.35;
 export const GLOSS_DIFFUSE_X = 1.2;
 export const GLOSS_DIFFUSE_HALF = 0.8;
 const GLOSS_DIFFUSE_COLOR = 0x9ad0ff;
+/**
+ * 外周の円・拡散光の縦線の色と、下に敷く暗い縁取り（明るい背景でもモデルの上でも見えるように）。WebGL の線は 1px より太くできないので、
+ * 画面の上で一定の幅（ピクセル）の帯として描く。
+ */
+const GLOSS_ORBIT_LINE_COLOR = 0xf0a020;
+const GLOSS_TRACK_LINE_COLOR = 0x3e7bfa;
+const GLOSS_LINE_OUTLINE_COLOR = 0x1f2937;
+const GLOSS_LINE_PIXELS = 2;
+const GLOSS_OUTLINE_PIXELS = 4;
 
 /** 拡散光（0〜1）を、縦線の上の高さ（外周の円の半径に対する割合）にする。 */
 export function glossDiffuseToY(diffuse: number): number {
@@ -162,44 +172,49 @@ export type GlossHandle = 'light' | 'diffuse';
  */
 export class GlossLightGizmo {
   readonly group = new THREE.Group();
-  private readonly orbit: THREE.LineLoop;
+  /** 外周の円・拡散光の縦線を置く枠（画面の中央に、画面に平行に置く。中はワールドの長さ）。 */
+  private readonly frame = new THREE.Group();
+  private readonly orbitLine: THREE.Mesh;
+  private readonly orbitOutline: THREE.Mesh;
+  private readonly trackLine: THREE.Mesh;
+  private readonly trackOutline: THREE.Mesh;
+  /** 外周の円の帯を作ったときの半径と 1 ピクセルの長さ（変わったら作り直す）。 */
+  private orbitKey: [number, number] = [0, 0];
   private readonly ball: THREE.Mesh;
   private readonly pickBall: THREE.Mesh;
-  private readonly diffTrack: THREE.Line;
   private readonly diffKnob: THREE.Mesh;
   private readonly diffPick: THREE.Mesh;
   private active: GlossHandle | null = null;
 
   constructor() {
-    const pts: THREE.Vector3[] = [];
-    for (let i = 0; i < 128; i++) {
-      const a = (i / 128) * Math.PI * 2;
-      pts.push(new THREE.Vector3(Math.cos(a), Math.sin(a), 0));
-    }
-    this.orbit = new THREE.LineLoop(
-      new THREE.BufferGeometry().setFromPoints(pts),
-      new THREE.LineBasicMaterial({ color: 0xffffff, depthTest: false, depthWrite: false, transparent: true, opacity: 0.75 })
-    );
+    const band = (color: number, opacity: number, geometry: THREE.BufferGeometry, order: number) => {
+      const m = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ color, depthTest: false, depthWrite: false, transparent: true, opacity, side: THREE.DoubleSide }));
+      m.renderOrder = order;
+      return m;
+    };
+    // 円の帯の形は update で半径に合わせて作る。縦線の帯は 1×1 の板を伸ばす。
+    this.orbitOutline = band(GLOSS_LINE_OUTLINE_COLOR, 0.55, new THREE.BufferGeometry(), 6);
+    this.orbitLine = band(GLOSS_ORBIT_LINE_COLOR, 1, new THREE.BufferGeometry(), 7);
+    this.trackOutline = band(GLOSS_LINE_OUTLINE_COLOR, 0.55, new THREE.PlaneGeometry(1, 1), 6);
+    this.trackLine = band(GLOSS_TRACK_LINE_COLOR, 1, new THREE.PlaneGeometry(1, 1), 7);
+    this.frame.add(this.orbitOutline, this.orbitLine, this.trackOutline, this.trackLine);
     this.ball = new THREE.Mesh(
       new THREE.SphereGeometry(1, 24, 12),
       new THREE.MeshBasicMaterial({ color: GLOSS_COLOR, depthTest: false, depthWrite: false, transparent: true })
     );
     this.pickBall = new THREE.Mesh(new THREE.SphereGeometry(1, 8, 6), new THREE.MeshBasicMaterial({ visible: false }));
-    // 拡散光の縦線（外周の円の半径を 1 とした長さ。update で円と同じ大きさにする）とつまみ。
-    this.diffTrack = new THREE.Line(
-      new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(GLOSS_DIFFUSE_X, -GLOSS_DIFFUSE_HALF, 0), new THREE.Vector3(GLOSS_DIFFUSE_X, GLOSS_DIFFUSE_HALF, 0)]),
-      new THREE.LineBasicMaterial({ color: 0xffffff, depthTest: false, depthWrite: false, transparent: true, opacity: 0.75 })
-    );
+    // 拡散光のつまみ（縦線の上を動く）。
     this.diffKnob = new THREE.Mesh(
       new THREE.SphereGeometry(1, 24, 12),
       new THREE.MeshBasicMaterial({ color: GLOSS_DIFFUSE_COLOR, depthTest: false, depthWrite: false, transparent: true })
     );
     this.diffPick = new THREE.Mesh(new THREE.SphereGeometry(1, 8, 6), new THREE.MeshBasicMaterial({ visible: false }));
-    this.group.add(this.orbit, this.ball, this.pickBall, this.diffTrack, this.diffKnob, this.diffPick);
+    this.group.add(this.frame, this.ball, this.pickBall, this.diffKnob, this.diffPick);
     this.group.traverse((o) => {
-      o.renderOrder = 6;
       o.frustumCulled = false;
     });
+    // 玉は帯より手前に描く。
+    for (const m of [this.ball, this.diffKnob]) m.renderOrder = 8;
     this.group.visible = false;
   }
 
@@ -208,19 +223,30 @@ export class GlossLightGizmo {
    * radius = 球の半径（ワールド）、worldPerPixel = 画面の 1 ピクセルのワールドの長さ、diffuse = 拡散光の強さ（0〜1）。
    */
   update(center: THREE.Vector3, camQ: THREE.Quaternion, lightView: THREE.Vector3, radius: number, worldPerPixel: number, diffuse: number): void {
-    // 外周の円: 画面の中央に、半径 radius で画面に平行に描く（傾きによらず同じ大きさ）。
-    this.orbit.position.copy(center);
-    this.orbit.quaternion.copy(camQ);
-    this.orbit.scale.setScalar(radius);
+    // 外周の円・縦線: 画面の中央に、画面に平行に描く（傾きによらず同じ大きさ。帯の幅は画面の上で一定）。
+    this.frame.position.copy(center);
+    this.frame.quaternion.copy(camQ);
+    const [r0, w0] = this.orbitKey;
+    if (Math.abs(radius - r0) > r0 * 0.01 || Math.abs(worldPerPixel - w0) > w0 * 0.01) {
+      this.orbitKey = [radius, worldPerPixel];
+      const ring = (px: number) => new THREE.RingGeometry(Math.max(radius - (px / 2) * worldPerPixel, 0), radius + (px / 2) * worldPerPixel, 128);
+      this.orbitLine.geometry.dispose();
+      this.orbitOutline.geometry.dispose();
+      this.orbitLine.geometry = ring(GLOSS_LINE_PIXELS);
+      this.orbitOutline.geometry = ring(GLOSS_OUTLINE_PIXELS);
+    }
+    for (const [m, px] of [
+      [this.trackLine, GLOSS_LINE_PIXELS],
+      [this.trackOutline, GLOSS_OUTLINE_PIXELS]
+    ] as const) {
+      m.position.set(GLOSS_DIFFUSE_X * radius, 0, 0);
+      m.scale.set(px * worldPerPixel, 2 * GLOSS_DIFFUSE_HALF * radius + (px - GLOSS_LINE_PIXELS) * worldPerPixel, 1);
+    }
     const pos = lightView.clone().multiplyScalar(radius).applyQuaternion(camQ).add(center);
     this.ball.position.copy(pos);
     this.ball.scale.setScalar(GLOSS_BALL_PIXELS * worldPerPixel * (this.active === 'light' ? 1.3 : 1));
     this.pickBall.position.copy(pos);
     this.pickBall.scale.setScalar(GLOSS_PICK_PIXELS * worldPerPixel);
-    // 拡散光の縦線は円の右横に、画面に平行に描く。
-    this.diffTrack.position.copy(center);
-    this.diffTrack.quaternion.copy(camQ);
-    this.diffTrack.scale.setScalar(radius);
     const knob = new THREE.Vector3(GLOSS_DIFFUSE_X * radius, glossDiffuseToY(diffuse) * radius, 0).applyQuaternion(camQ).add(center);
     this.diffKnob.position.copy(knob);
     this.diffKnob.scale.setScalar(GLOSS_BALL_PIXELS * worldPerPixel * (this.active === 'diffuse' ? 1.3 : 1));
@@ -232,8 +258,8 @@ export class GlossLightGizmo {
   pick(raycaster: THREE.Raycaster): GlossHandle | null {
     if (!this.group.visible) return null;
     this.group.updateMatrixWorld(true);
-    if (raycaster.intersectObject(this.pickBall, false).length > 0) return 'light';
-    if (raycaster.intersectObject(this.diffPick, false).length > 0) return 'diffuse';
+    if (gizmoHits(raycaster, this.pickBall).length > 0) return 'light';
+    if (gizmoHits(raycaster, this.diffPick).length > 0) return 'diffuse';
     return null;
   }
 
@@ -247,11 +273,7 @@ export class GlossLightGizmo {
   }
 
   dispose(): void {
-    for (const l of [this.orbit, this.diffTrack]) {
-      l.geometry.dispose();
-      (l.material as THREE.Material).dispose();
-    }
-    for (const m of [this.ball, this.pickBall, this.diffKnob, this.diffPick]) {
+    for (const m of [this.orbitLine, this.orbitOutline, this.trackLine, this.trackOutline, this.ball, this.pickBall, this.diffKnob, this.diffPick]) {
       m.geometry.dispose();
       (m.material as THREE.Material).dispose();
     }
