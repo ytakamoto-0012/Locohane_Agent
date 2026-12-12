@@ -118,6 +118,7 @@ _OPS: dict[str, dict[str, str]] = {
         "gloss": "bool",
         "gloss_light_deg": "num",
         "gloss_light_tilt_deg": "num",
+        "gloss_diffuse": "num",
         "soft": "bool",
         "softness": "num",
         "frozen": "bool",

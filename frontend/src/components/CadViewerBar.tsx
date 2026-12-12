@@ -112,7 +112,7 @@ import {
 import { normalsFromInt16, type PanelCheckKind, type PanelCheckSettings, type PanelPatch } from './cad/panelInspection';
 import { loadViewerMemory, sameKind, saveViewerMemory, shapeSignature, viewerMemoryKey, type ViewerMemory } from './cad/viewerMemory';
 import { PanelComputePool, meshFingerprint, panelResultCache, settingsKey, transformKey, type PanelJobSpec, type PanelModelMesh, type PanelResult } from './cad/panelCompute';
-import { autoRange, clampLineWidth, CURVATURE_KINDS, defaultZebra, defaultZebraLightPlacement, defaultZebraLightSize, curvatureValues, DEFAULT_OUT_OF_RANGE, MAX_DOME_PITCH_DEG, migrateZebra, MIN_DOME_PITCH_DEG, normalizeGlossLightDeg, normalizeGlossLightTiltDeg, ZEBRA_OVERLAY_KINDS, type CurvatureKind, type SurfaceDisplay, type ZebraOverlay, type ZebraOverlayKind, type ZebraSettings } from './cad/surfaceShading';
+import { autoRange, clampLineWidth, CURVATURE_KINDS, defaultZebra, defaultZebraLightPlacement, defaultZebraLightSize, curvatureValues, DEFAULT_OUT_OF_RANGE, MAX_DOME_PITCH_DEG, migrateZebra, MIN_DOME_PITCH_DEG, normalizeGlossLightDeg, normalizeGlossLightTiltDeg, normalizeGlossDiffuse, ZEBRA_OVERLAY_KINDS, type CurvatureKind, type SurfaceDisplay, type ZebraOverlay, type ZebraOverlayKind, type ZebraSettings } from './cad/surfaceShading';
 
 const KIND_LABEL: Record<CadKind, MessageKey> = {
   face: 'cad.kind.face',
@@ -3746,6 +3746,7 @@ function CadViewerPanel({
               gloss: typeof a.gloss === 'boolean' ? a.gloss : undefined,
               glossLightDeg: typeof a.gloss_light_deg === 'number' ? normalizeGlossLightDeg(a.gloss_light_deg) : undefined,
               glossLightTiltDeg: typeof a.gloss_light_tilt_deg === 'number' ? normalizeGlossLightTiltDeg(a.gloss_light_tilt_deg) : undefined,
+              glossDiffuse: typeof a.gloss_diffuse === 'number' ? normalizeGlossDiffuse(a.gloss_diffuse) : undefined,
               soft: typeof a.soft === 'boolean' ? a.soft : undefined,
               softness: clamp(a.softness, 0.05, 1),
               frozen: typeof a.frozen === 'boolean' ? a.frozen : undefined,

@@ -2356,7 +2356,10 @@ switch the face display (press again for the normal display). Drawing is done by
   "Gloss light °" (degrees counterclockwise from the default position, -180 to 180; its distance from the model center and tilt toward you stay
   the same). "Gloss light tilt °" (0 to 85, default 49) sets how far it is tilted from the line of sight. The highlight appears on faces facing
   halfway between the light and the line of sight, so turning never changes how faces facing the screen shine; lower the tilt to put the
-  highlight on flat faces facing the screen (0 shines straight on from behind you). The AI uses `gloss_light_tilt_deg`. With gloss on and "Show lights" or "Drag to adjust", an outer
+  highlight on flat faces facing the screen (0 shines straight on from behind you). The AI uses `gloss_light_tilt_deg`.
+  "Gloss diffuse" (0 to 1, default 0.4; AI: `gloss_diffuse`) brightens faces turned toward the light gradually, like a lamp (the mirror highlight
+  only appears on faces that bounce the light into your eye, so broad slanted faces change through this; darker areas get more so the stripes keep
+  their contrast; 0 leaves only the mirror highlight). With gloss on and "Show lights" or "Drag to adjust", an outer
   circle (35% of the shorter side of the 3D view, the same size whatever the tilt) and the light (a yellow ball) are drawn at the center of the screen
   (the light is fixed to the view, so they do not follow the model). The ball sits on the sphere the light can move on: on screen its direction
   from the center is the turn and its distance from the center is the tilt (the ratio to the circle radius is the sine). While "Drag to adjust" is

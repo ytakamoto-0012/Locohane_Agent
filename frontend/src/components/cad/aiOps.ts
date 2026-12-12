@@ -20,7 +20,7 @@ import {
 } from './cadData';
 import type { Vec3 } from './measure';
 import type { PanelCheckSettings } from './panelInspection';
-import { normalizeGlossLightTiltDeg, type ZebraSettings } from './surfaceShading';
+import { normalizeGlossDiffuse, normalizeGlossLightTiltDeg, type ZebraSettings } from './surfaceShading';
 
 /** ゼブラの設定を、AI の zebra 操作の項目名（src/cad/viewer_ai.py）で表したもの。 */
 export function zebraForAi(z: ZebraSettings): Record<string, unknown> {
@@ -44,6 +44,7 @@ export function zebraForAi(z: ZebraSettings): Record<string, unknown> {
     gloss: z.gloss,
     gloss_light_deg: z.glossLightDeg ?? 0,
     gloss_light_tilt_deg: normalizeGlossLightTiltDeg(z.glossLightTiltDeg),
+    gloss_diffuse: normalizeGlossDiffuse(z.glossDiffuse),
     soft: z.soft,
     softness: z.softness,
     frozen: z.frozen,

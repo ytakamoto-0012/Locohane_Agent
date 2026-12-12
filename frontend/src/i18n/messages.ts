@@ -393,6 +393,9 @@ export const ja = {
     '塗装面のような艶を重ねる（左上手前のキーライトのハイライト、縁ほど強い映り込み、上が明るく下が暗い周りの映り込み）。縞の位置は変わらない。ハイライトと縞を見分けにくいときは切る',
   'cad.zebra.glossLight': '艶の光源の回転 °',
   'cad.zebra.glossTilt': '艶の光源の傾き °',
+  'cad.zebra.glossDiffuse': '艶の拡散光',
+  'cad.zebra.glossDiffuseTitle':
+    '艶の光源の拡散光の強さ（0〜1、既定 0.4）。光源（黄色の玉）の側を向いた面ほど、ランプで照らしたようになだらかに明るくする。鏡のハイライトは光を目に跳ね返す向きの面にしか出ないので、斜めを向いた広い面の明るさはこちらで見る。0 で鏡のハイライトだけ。縞の明暗を潰さないよう、暗い所ほど明るくする',
   'cad.zebra.glossTiltTitle':
     '艶のキーライトを視線からどれだけ傾けて当てるか（度、0〜85）。艶のハイライトは光の向きと視線の中間を向いた面に出るので、画面の正面を向いた平らな面にハイライトを出すには小さく（0 で見ている人の後ろから正面に当てる）、斜めの面・丸みに出すには大きくする。「回転」は視線の軸の周りに回すだけなので、正面を向いた面の光り方は変わらない。「ドラッグで調整」の間は黄色の玉を画面の中央に近づけると小さく、外周に近づけると大きくなる',
   'cad.zebra.glossLightTitle':
@@ -1232,6 +1235,9 @@ const en: Record<MessageKey, string> = {
     'Add a painted-surface gloss (a highlight from a key light at the upper left, stronger reflection toward the edges, and a surrounding reflection that is bright above and dark below). The stripes stay where they are. Turn it off if the highlight is hard to tell from a stripe',
   'cad.zebra.glossLight': 'Gloss light turn °',
   'cad.zebra.glossTilt': 'Gloss light tilt °',
+  'cad.zebra.glossDiffuse': 'Gloss diffuse',
+  'cad.zebra.glossDiffuseTitle':
+    'Strength of the diffuse light of the gloss light (0 to 1, default 0.4). Faces turned toward the light (the yellow ball) get gradually brighter, as if lit by a lamp. The mirror highlight appears only on faces that bounce the light into your eye, so use this to see broad slanted faces. 0 leaves only the mirror highlight. Darker areas are brightened more so the stripes keep their contrast',
   'cad.zebra.glossTiltTitle':
     'How far the gloss key light is tilted away from the line of sight (degrees, 0 to 85). The gloss highlight appears on faces facing halfway between the light and the line of sight, so lower it to put the highlight on flat faces facing the screen (0 shines straight on from behind you) and raise it for slanted faces and curves. "Turn" only rotates the light about the line of sight, so it does not change how faces facing the screen shine. While "Drag to adjust" is on, moving the yellow ball toward the center of the screen lowers it and toward the outer circle raises it',
   'cad.zebra.glossLightTitle':

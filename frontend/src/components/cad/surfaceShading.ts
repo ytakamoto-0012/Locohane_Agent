@@ -77,6 +77,11 @@ export interface ZebraSettings {
    * ハイライトを出すには小さくする（glossLightDeg で回しても、正面を向いた面と光の角度は変わらない）。
    */
   glossLightTiltDeg?: number;
+  /**
+   * 艶のキーライトの拡散光の強さ（0〜1。省くと DEFAULT_GLOSS_DIFFUSE）。キーライトの向きを向いた面ほど、なだらかに明るくする
+   * （鏡のハイライトは光を目に跳ね返す向きの面にしか出ないので、ランプで照らしたように光源の側の面を明るく見せる）。
+   */
+  glossDiffuse?: number;
   /** true なら白と黒の境界をぼかす（蛍光灯をすりガラス越しに見たような、なだらかな明暗）。 */
   soft: boolean;
   /**
@@ -524,6 +529,7 @@ uniform vec3 uSelected;
 uniform float uBackTint;  // 1 = 裏面（法線と反対の側）を uBackColor で描く（解析の色より優先）
 uniform vec3 uBackColor;
 uniform float uGloss;     // 1 = 艶あり
+uniform float uGlossDiffuse; // キーライトの拡散光の強さ（0〜1）
 uniform vec3 uKeyLight;   // 艶のハイライトを作るキーライトの向き（視点に固定、左上手前）
 varying vec3 vNormalW;
 varying vec3 vPosW;
@@ -559,6 +565,9 @@ void main() {
       vec3 h = normalize(uKeyLight + uToEye);
       float nh = max(dot(n, h), 0.0);
       col += vec3(0.9) * pow(nh, 220.0) + vec3(0.12) * pow(nh, 18.0);
+      // キーライトの拡散光（光源の側を向いた面ほど明るい）。縞の明暗を潰さないよう、暗い所ほど多く足す。
+      float diff = max(dot(n, uKeyLight), 0.0);
+      col += uGlossDiffuse * 0.5 * diff * (vec3(1.0) - col);
       col = min(col, vec3(1.0));
     } else {
       vec3 dark = vec3(0.06);
@@ -644,6 +653,7 @@ export function createSurfaceMaterial(): THREE.ShaderMaterial {
       uBackTint: { value: 0 },
       uBackColor: { value: new THREE.Color('#8c8c8c') },
       uGloss: { value: DEFAULT_ZEBRA.gloss ? 1 : 0 },
+      uGlossDiffuse: { value: DEFAULT_GLOSS_DIFFUSE },
       uKeyLight: { value: new THREE.Vector3(0, 0, 1) }
     }
   });
@@ -657,6 +667,15 @@ export const GLOSS_KEY_LIGHT_BASE_RAD = Math.atan2(GLOSS_KEY_LIGHT.y, GLOSS_KEY_
 export const DEFAULT_GLOSS_LIGHT_TILT_DEG = Math.round((Math.acos(GLOSS_KEY_LIGHT.z) * 180) / Math.PI);
 /** 傾きの上限（度。90 で真横から当てる）。 */
 export const MAX_GLOSS_LIGHT_TILT_DEG = 85;
+
+/** 艶の拡散光の既定の強さ。 */
+export const DEFAULT_GLOSS_DIFFUSE = 0.4;
+
+/** 拡散光の強さを 0〜1 にそろえる（小数第 2 位まで。数でなければ既定）。 */
+export function normalizeGlossDiffuse(v: number | undefined): number {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return DEFAULT_GLOSS_DIFFUSE;
+  return Math.round(Math.max(0, Math.min(1, v)) * 100) / 100;
+}
 
 /** 傾きを 0〜MAX_GLOSS_LIGHT_TILT_DEG にそろえる（小数第 1 位まで。数でなければ既定）。 */
 export function normalizeGlossLightTiltDeg(deg: number | undefined): number {
@@ -939,6 +958,7 @@ export function applySurfaceDisplay(material: THREE.ShaderMaterial, display: Sur
     u.uStripes.value = 180 / domePitchDeg(z);
     u.uWidth.value = Math.max(0.05, Math.min(0.95, z.width));
     u.uGloss.value = z.gloss ? 1 : 0;
+    u.uGlossDiffuse.value = normalizeGlossDiffuse(z.glossDiffuse);
     u.uSoft.value = z.soft ? Math.max(0.05, Math.min(1, z.softness)) : 0;
     // 太さは CSS のピクセルで持ち、シェーダーにはデバイスのピクセルで渡す（fwidth はデバイスのピクセル）。
     const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
