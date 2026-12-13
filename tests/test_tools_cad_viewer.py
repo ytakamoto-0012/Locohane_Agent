@@ -426,7 +426,7 @@ async def test_screenshot_is_ignored_without_an_instruction_or_when_invalid(env,
     # 指示が無ければ、画面が届いても保存・表示しない。
     _viewer.response = {"submitted": True, "selected": [{"kind": "face", "id": 1}], "message": " ", "screenshot": _png_data_url()}
     content, artifact = await _call_with_artifact(file_path=str(stl))
-    assert artifact is None and "screenshot" not in json.loads(content)
+    assert "image_url" not in (artifact or {}) and "screenshot" not in json.loads(content)
     # PNG でないものは受け付けない（選択と指示はそのまま返す）。
     _viewer.response = {"submitted": True, "selected": [], "message": "見て", "screenshot": "data:image/png;base64,QUJD"}
     content, artifact = await _call_with_artifact(file_path=str(stl))
@@ -436,13 +436,38 @@ async def test_screenshot_is_ignored_without_an_instruction_or_when_invalid(env,
 
 
 @pytest.mark.asyncio
-async def test_no_instruction_tells_the_llm_to_just_report(env, tmp_path) -> None:
-    # 指示欄が空のまま確定したら、詳細を読みに行かず簡潔に報告するだけにさせる。
+async def test_closing_without_instruction_ends_the_turn(env, tmp_path) -> None:
+    # 利用者が「閉じる」ボタンで閉じたら（指示の欄は無い）、結果に印を付けて app.py にターンを終えさせる。
+    # メインの AI が選択を求めて開いた（select を渡した）・選択があるときも同じ。
     _viewer.response = {"submitted": True, "selected": [{"kind": "face", "id": 1}], "message": "  "}
-    out = json.loads(await _call(file_path=str(_cube_stl(tmp_path))))
-    assert list(out)[:2] == ["status", "next_step"]
-    assert "do not dispatch agents" in out["next_step"] and "do not read" in out["next_step"]
+    content, artifact = await _call_with_artifact(file_path=str(_cube_stl(tmp_path)), select=["face"])
+    out = json.loads(content)
+    assert artifact == {cad_viewer.END_TURN_ARTIFACT_KEY: True}
+    assert list(out)[:2] == ["status", "next_step"] and "this turn ended here" in out["next_step"]
     assert out["how_to_read"].startswith("Only when the task needs the details")
+
+
+@pytest.mark.asyncio
+async def test_closing_with_instruction_or_auto_confirm_continues(env, tmp_path) -> None:
+    # ビューアの AI が閉じた（指示を渡して閉じた・任せた指示を終えて自動で確定した）ときは、メインの AI が続ける。
+    stl = _cube_stl(tmp_path)
+    _viewer.response = {"submitted": True, "selected": [{"kind": "face", "id": 1}], "message": "穴を開けて"}
+    _content, artifact = await _call_with_artifact(file_path=str(stl))
+    assert not (artifact or {}).get(cad_viewer.END_TURN_ARTIFACT_KEY)
+    # ビューアの AI が指示を書かずに閉じたときも続ける（選んだ内容を短く報告させる）。
+    _viewer.response = {"submitted": True, "selected": [{"kind": "face", "id": 1}], "closed_by_ai": True}
+    content, artifact = await _call_with_artifact(file_path=str(stl))
+    assert artifact is None and "do not dispatch agents" in json.loads(content)["next_step"]
+    _viewer.response = {"submitted": True, "selected": [], "ai_auto_confirmed": True}
+    _content, artifact = await _call_with_artifact(file_path=str(stl), viewer_ai_instruction="上から見せて", viewer_ai_auto_confirm=True)
+    assert artifact is None
+    # 読み込めなかったときは利用者へ伝えるので終えない。読み込み中に閉じたときは終える。
+    _viewer.response = {"submitted": False, "selected": [], "load_error": "TypeError: Failed to fetch"}
+    _content, artifact = await _call_with_artifact(file_path=str(stl))
+    assert artifact is None
+    _viewer.response = {"submitted": False, "selected": [], "load_cancelled": True}
+    _content, artifact = await _call_with_artifact(file_path=str(stl))
+    assert artifact == {cad_viewer.END_TURN_ARTIFACT_KEY: True}
 
 
 @pytest.mark.asyncio

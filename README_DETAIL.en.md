@@ -1988,9 +1988,16 @@ and does not stop at the top or bottom; in exchange, the up direction is not kep
   `[cad_viewer].screenshot_long_side_pixels` (default 512), saved to `cad_screenshot_<date time>.png` in this thread's `_tmp_` folder and registered as an `@N`.
   The return value has that `@N` as `screenshot`, and the image is shown to the LLM the same way as `analyze_image` (an image message right after the tool result).
   Nothing is captured without a `message` or when the setting is 0 or less.
-  Without a `message`, the return value has `next_step` instead, telling the LLM that unless the earlier request said what to do with the
-  selection, it should not read the selection file or call any tool or sub-agent, and should just report the selection briefly and wait.
-  "Close" while the data is still loading tells the LLM (not as an error) that nothing was selected.
+  When the user presses "Close", there is no request for the main AI (the button has no field for one), so even with a selection the turn ends
+  there without calling the main AI (also when the main AI opened the viewer to have the user pick elements; to have something done with the
+  selection, ask the viewer's AI for it, or close and ask in the next message). The tool result stays in the conversation (`next_step` says the
+  turn ended because the user pressed Close, and to use the result as context when the next message refers to it).
+  The main AI continues when the viewer's AI closed the viewer (`close` op; the browser adds `closed_by_ai`), when it finished a delegated
+  instruction and confirmed automatically (`ai_auto_confirmed`), or when the data could not be loaded (if the viewer's AI closed without a
+  `message`, `next_step` has the main AI report the selection briefly).
+  `_closed_without_request` in `src/tools/cad_viewer.py` marks the result's artifact with `end_turn`, and `_ends_turn_after_tool` in `app.py`'s
+  on_tool_end ends the turn the same way as a denied plan (commits the ToolMessage to the checkpoint, then closes the stream).
+  "Close" while the data is still loading records (not as an error) that nothing was selected, and also ends the turn.
 - **Top menu layout**: the first row starts with undo and redo at its left end, followed by selection (kind of element / box selection mode /
   value labels / select all, same color, connected faces and other operations). The second row holds hide and show / the view (view buttons,
   fit all, rotation center, origin axes) / measure, section, normals and align / surface analysis (PMI, difference, zebra, curvature,

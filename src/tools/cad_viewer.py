@@ -70,8 +70,8 @@ _LOCAL_VECTOR_KEYS = ("normal", "normalAtCenter", "direction", "axisDirection", 
 # 「キャンセル」は廃止したが、更新前に開いていた古い画面が submitted: false を返したときに使う。
 _CANCEL_MESSAGE = "Error: the user closed the 3D viewer without confirming a selection."
 _LOAD_CLOSED_MESSAGE = (
-    "The user closed the 3D viewer while its data was loading, so nothing was selected. "
-    "Do not open it again unless the user asks; wait for the user's next request."
+    "The user closed the 3D viewer while its data was loading, so nothing was selected and this turn ended here. "
+    "Do not open it again unless the user asks."
 )
 _RUN_CAD = Path(__file__).resolve().parent.parent / "cad" / "run_cad.py"
 # エラー時に LLM へ返す、サブプロセスの出力の末尾の長さ。
@@ -640,10 +640,12 @@ async def show_cad_viewer(
         If the viewer's built-in AI closed the viewer with a request from the user for you (e.g. a shape
         change it cannot do), it comes first as user_instruction: treat it as the user's next request
         about the selected elements. Then a small screenshot of the viewer when it closed (selected
-        elements highlighted) is also shown to you as an image, and screenshot is its @N. If not, it has
-        next_step instead: unless
-        the user's earlier request said what to do with the selection, just report the selection briefly
-        and stop (do not read selection_file or dispatch agents).
+        elements highlighted) is also shown to you as an image, and screenshot is its @N. When the user
+        pressed "Close" (it has no field for a request to you), your turn ends there and you are not called
+        after it, even with a selection: the user gives the next request in a new message (the result stays
+        in the conversation). To have the user pick elements for an edit, tell them to ask the viewer's
+        built-in AI for the edit (it passes it to you when it closes the viewer), or to close and then write
+        the request.
         When the user pressed "Save" in the viewer, the 3D model with the viewer's colors and hidden
         parts applied was exported (STEP for STEP/IGES/BREP/CadQuery, DXF for DXF, colored STL for STL),
         and its download button has already been shown in the chat (no need for provide_download).
@@ -826,7 +828,33 @@ async def _show_cad_viewer(
     # ブラウザへ届かない。この後の書き出し（大きな CAD ではビューア用データが数十 MB）を同期で行うと、その間
     # ビューアが閉じずに固まって見えるので、一度ループに譲ってから重い処理をスレッドで行う。
     await asyncio.sleep(_UI_FLUSH_SECONDS)
-    return await asyncio.to_thread(_finish_answer, data, answer, data_token, notes, extra, shot, align_state)
+    ends_turn = _closed_without_request(answer)
+    text = await asyncio.to_thread(_finish_answer, data, answer, data_token, notes, extra, shot, align_state, ends_turn)
+    if ends_turn and not text.startswith("Error:"):
+        # app.py の on_tool_end がこの印を見て、メインの AI を呼ばずにこのターンを終える。
+        shot["artifact"] = {**(shot.get("artifact") or {}), END_TURN_ARTIFACT_KEY: True}
+    return text
+
+
+# ツールの結果（ToolMessage.artifact）に付けると、app.py がメインの AI を呼ばずにこのターンを終える印。
+END_TURN_ARTIFACT_KEY = "end_turn"
+
+
+def _closed_without_request(answer: tuple) -> bool:
+    """利用者が「閉じる」ボタンで閉じたか（それならメインの AI を呼ばずに、このターンを終える）。
+
+    「閉じる」ボタンにはメインの AI への指示の欄が無いので、選択があっても頼まれたことは無い（メインの AI が選択を求めて
+    開いたときも同じ）。ビューアの AI が閉じた（close 操作・任せた指示を終えての自動確定。CadViewerBar.tsx が closed_by_ai を
+    付ける）ときは、その指示・結果を使ってメインの AI が続ける。読み込めなかったとき（load_error）は利用者へ伝えるので終えない。
+    """
+    res, _picked, _colors, message = answer
+    if not isinstance(res, dict):
+        return False
+    if res.get("load_cancelled"):
+        return True
+    if isinstance(res.get("load_error"), str) and res["load_error"].strip():
+        return False
+    return not message and res.get("closed_by_ai") is not True and res.get("ai_auto_confirmed") is not True
 
 
 def _finish_answer(
@@ -837,10 +865,14 @@ def _finish_answer(
     extra: list[str],
     shot: dict[str, Any],
     align_state: _AlignState | None = None,
+    ends_turn: bool = False,
 ) -> str:
-    """答え後の処理。壊れたビューア用データ（LLM が書いた JSON 等）でも Error: 文字列を返す（例外をもらさない）。"""
+    """答え後の処理。壊れたビューア用データ（LLM が書いた JSON 等）でも Error: 文字列を返す（例外をもらさない）。
+
+    ends_turn: 利用者が「閉じる」ボタンで閉じたので、この結果でターンを終える（_closed_without_request）。
+    """
     try:
-        return _finish_answer_body(data, answer, data_token, notes, extra, shot, align_state)
+        return _finish_answer_body(data, answer, data_token, notes, extra, shot, align_state, ends_turn)
     except Exception as e:  # noqa: BLE001 - LLM が書いた・手で編集した JSON で落とさない（Error: 文字列で返す）
         logger.warning("show_cad_viewer: could not process the viewer's answer", exc_info=True)
         return f"Error: could not process the viewer's answer ({type(e).__name__}: {e}). The selection was lost."
@@ -854,6 +886,7 @@ def _finish_answer_body(
     extra: list[str],
     shot: dict[str, Any],
     align_state: _AlignState | None = None,
+    ends_turn: bool = False,
 ) -> str:
     """ビューアの答えを受け取った後の処理（自動保存・画面の保存・選択結果の書き出し）。同期処理なのでスレッドで呼ぶ。"""
     res, picked, colors, message = answer
@@ -924,6 +957,7 @@ def _finish_answer_body(
         res.get("_compare_picked") or [],
         _valid_ai_log(res.get("ai_log")),
         res.get("ai_auto_confirmed") is True,
+        ends_turn,
     )
 
 
@@ -3622,6 +3656,7 @@ def _format_result(
     compare_picked: list[tuple[int, str, int]] | None = None,
     ai_log: list[dict[str, str]] | None = None,
     ai_auto_confirmed: bool = False,
+    ends_turn: bool = False,
 ) -> str:
     """LLM へ返す概要（JSON 文字列）。
 
@@ -3657,14 +3692,22 @@ def _format_result(
                 "A small screenshot of the viewer when it closed (selected elements highlighted) "
                 "is attached as an image. Use it to understand which part of the model the instruction is about."
             )
-    else:
-        # 指示欄が空のまま確定した。選択の詳細を読みにサブエージェントを出す等の無駄な作業をさせない。
+    elif ends_turn:
+        # 利用者が「閉じる」ボタンで閉じた（指示の欄は無いので、選択があっても頼まれたことは無い）。app.py がこの結果で
+        # メインの AI を呼ばずにターンを終える（_closed_without_request）ので、次のターンで履歴として読んだときに分かるようにだけ書く。
         result["next_step"] = (
-            "The user closed the viewer without a request for you. If the user's earlier request already said what to do "
-            "with the selection (e.g. 'make a hole in the face I pick'), do that. Otherwise do nothing more: do not read "
-            "selection_file, do not call json_query or any other tool, and do not dispatch agents. Just reply in one or "
-            "two short sentences with what was selected (selected_by_kind) and the measured values (measurements), if any, "
-            "and wait for the user's next request."
+            "The user pressed Close in the viewer, which has no request for you, so this turn ended here and you were not "
+            "called after it. Use this result (the selection, measurements and display) as context when the user's next "
+            "message refers to it."
+        )
+    else:
+        # ビューアの AI が、メインの AI への指示（message）を書かずに閉じた。選択の詳細を読みにサブエージェントを出す等の無駄な作業をさせない。
+        result["next_step"] = (
+            "The viewer's built-in AI closed the viewer without a request for you. If the user's earlier request already "
+            "said what to do with the selection (e.g. 'make a hole in the face I pick'), do that. Otherwise do nothing "
+            "more: do not read selection_file, do not call json_query or any other tool, and do not dispatch agents. Just "
+            "reply in one or two short sentences with what was selected (selected_by_kind) and the measured values "
+            "(measurements), if any, and wait for the user's next request."
         )
     result |= {
         "selected_count": len(picked) + len(compare_picked),

@@ -2442,12 +2442,15 @@ function CadViewerPanel({
   /**
    * ビューアを閉じ、選択・色・表示・測った値をメインの AI へ返す（「閉じる」ボタン・ビューアの AI の close 操作）。
    * auto: メインの AI が任せた指示をビューアの AI が終えたので、利用者の代わりに閉じる。
+   * byAi: ビューアの AI が close 操作で閉じた（auto も含めて closed_by_ai を付ける）。付いていない＝利用者が「閉じる」を押したときは、
+   * メインの AI への指示が無いので、backend がメインの AI を呼ばずにそのターンを終える（src/tools/cad_viewer.py の _closed_without_request）。
    * message: ビューアの AI が close 操作で渡したメインの AI への指示。
    */
-  const submit = (opts: { auto?: boolean; message?: string } = {}) => {
+  const submit = (opts: { auto?: boolean; byAi?: boolean; message?: string } = {}) => {
     if (closing) return;
     setClosing('submit');
     const auto = !!opts.auto;
+    const byAi = auto || !!opts.byAi;
     const text = (opts.message ?? '').trim();
     // 指示があるときだけ、今の画面（選んだ要素の強調を含む）を低解像度で撮って AI へ一緒に見せる。
     const screenshot = text ? (sceneRef.current?.snapshot(screenshotLongSide) ?? null) : null;
@@ -2458,7 +2461,12 @@ function CadViewerPanel({
       selection,
       colorChanges(),
       text,
-      { ...viewState(), ...(aiEntries.length ? { ai_log: aiEntries } : {}), ...(auto ? { ai_auto_confirmed: true } : {}) },
+      {
+        ...viewState(),
+        ...(aiEntries.length ? { ai_log: aiEntries } : {}),
+        ...(auto ? { ai_auto_confirmed: true } : {}),
+        ...(byAi ? { closed_by_ai: true } : {})
+      },
       screenshot,
       measurements.map((m) => m.result)
     );
@@ -4206,7 +4214,7 @@ function CadViewerPanel({
           aiCloseRef.current = null;
           await waitRender();
           if (aiRun.current !== runId) return 'stopped';
-          submitRef.current({ message: close.message });
+          submitRef.current({ byAi: true, message: close.message });
           return 'closed';
         }
         if (done) return 'done';

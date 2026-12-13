@@ -178,6 +178,7 @@ from src.tools import (
     reset_call_history_guards_after_compaction,
     toggle_plan_mode_from_ui,
 )
+from src.tools.cad_viewer import END_TURN_ARTIFACT_KEY
 from src.tools.dispatch_agent_batch import BATCH_GROUP_RUN_NAME, interrupted_note_topic
 from src.tools._plan_render import _render_plan_payload
 from src.tools._path_memory_helpers import _register_path_memory
@@ -4657,6 +4658,8 @@ async def _aclose_event_stream(event_stream) -> bool:
 class _PlanDeniedInterrupt(Exception):
     """approve_plan が明示的に却下された直後、このターンを打ち切るための内部例外。
 
+    ツールの結果にターンを終える印がある（_ends_turn_after_tool。利用者が 3D ビューアを「閉じる」ボタンで閉じた）ときも、同じ経路で終える。
+
     ToolNode が生成した ToolMessage はこの時点ではまだチェックポイントへ
     コミットされていない。async for ループの外側（except節、finallyの
     aclose()より前）まで運んでから graph.aupdate_state() で明示コミットする
@@ -4666,6 +4669,17 @@ class _PlanDeniedInterrupt(Exception):
 
     def __init__(self, tool_message: ToolMessage) -> None:
         self.tool_message = tool_message
+
+
+def _ends_turn_after_tool(event: dict, dispatch_agent_run_ids: set[str]) -> bool:
+    """メインの AI のツールの結果（ToolMessage.artifact）に、このターンを終える印が付いているか。
+
+    サブエージェントの中の呼び出しは対象外（サブエージェントのループは止められず、委譲したメインの AI が結果を受け取る）。
+    """
+    if _is_subagent_call(event, dispatch_agent_run_ids):
+        return False
+    artifact = getattr(event["data"].get("output"), "artifact", None)
+    return isinstance(artifact, dict) and artifact.get(END_TURN_ARTIFACT_KEY) is True
 
 
 class _CompactionCheckpoint(Exception):
@@ -5803,6 +5817,13 @@ async def _on_message_impl(message: cl.Message) -> None:
                             content=i18n.t("notice.plan_denied"),
                             type="system_message",
                         ).send()
+                        raise _PlanDeniedInterrupt(tool_message=event["data"].get("output"))
+                    # 利用者が 3D ビューアを「閉じる」ボタンで閉じた（指示の欄が無いので、メインの AI への指示は無い。
+                    # src/tools/cad_viewer.py の _closed_without_request が結果に印を付ける）。頼まれていないことを
+                    # LLM が続けないよう、計画の却下と同じ経路でメインの AI を呼ばずにこのターンを終える。
+                    if _ends_turn_after_tool(event, dispatch_agent_run_ids):
+                        user_injection.set_held(thread_id, True)
+                        await _close_all_outputs(thinkings, answers)
                         raise _PlanDeniedInterrupt(tool_message=event["data"].get("output"))
 
                     # コンテキスト圧縮: 直近のメインAIMessageが発行した
