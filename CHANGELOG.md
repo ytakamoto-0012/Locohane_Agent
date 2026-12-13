@@ -12,6 +12,8 @@
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-14
+
 ### 追加
 
 - CAD ビューアの右のパネルの AI がビューアを閉じられるようになりました（`close` 操作）。形の変更など、ビューアの AI にできない依頼は、
@@ -2393,7 +2395,8 @@ v0.1.1 の `config.ini`・データをそのまま使う場合は、以下を確
 
 - 最初の公開版です。
 
-[Unreleased]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.12.0...v0.13.0
