@@ -112,7 +112,7 @@ import {
 import { normalsFromInt16, type PanelCheckKind, type PanelCheckSettings, type PanelPatch } from './cad/panelInspection';
 import { loadViewerMemory, sameKind, saveViewerMemory, shapeSignature, viewerMemoryKey, type ViewerMemory } from './cad/viewerMemory';
 import { PanelComputePool, meshFingerprint, panelResultCache, settingsKey, transformKey, type PanelJobSpec, type PanelModelMesh, type PanelResult } from './cad/panelCompute';
-import { autoRange, clampLineWidth, CURVATURE_KINDS, defaultZebra, defaultZebraLightPlacement, defaultZebraLightSize, curvatureValues, DEFAULT_OUT_OF_RANGE, MAX_DOME_PITCH_DEG, migrateZebra, MIN_DOME_PITCH_DEG, normalizeGlossLightDeg, normalizeGlossLightTiltDeg, normalizeGlossDiffuse, ZEBRA_OVERLAY_KINDS, type CurvatureKind, type SurfaceDisplay, type ZebraOverlay, type ZebraOverlayKind, type ZebraSettings } from './cad/surfaceShading';
+import { autoRange, BACK_FACE_COLOR, clampLineWidth, CURVATURE_KINDS, defaultZebra, defaultZebraLightPlacement, defaultZebraLightSize, curvatureValues, DEFAULT_OUT_OF_RANGE, MAX_DOME_PITCH_DEG, migrateZebra, MIN_DOME_PITCH_DEG, normalizeGlossLightDeg, normalizeGlossLightTiltDeg, normalizeGlossDiffuse, ZEBRA_OVERLAY_KINDS, type CurvatureKind, type SurfaceDisplay, type ZebraOverlay, type ZebraOverlayKind, type ZebraSettings } from './cad/surfaceShading';
 
 const KIND_LABEL: Record<CadKind, MessageKey> = {
   face: 'cad.kind.face',
@@ -473,7 +473,8 @@ interface PanelProps {
     measurements: MeasureResult[]
   ) => void;
   /** 比較モデル model（0 = ②）を ① にして開き直す（backend が役割を入れ替えたビューア用データを作り、ビューアを出し直す）。 */
-  onSwap: (model: number) => void;
+  /** model: 「① にする」で選んだ比較モデルの位置（0 = ②）。配列はビューアの AI の reorder_models の新しい並び（0 = ①）。 */
+  onSwap: (model: number | number[]) => void;
 }
 
 /** 確定・閉じる・保存のときに返す表示の状態（backend は変更があればビューア用データに反映して自動で保存する）。 */
@@ -486,6 +487,8 @@ interface CadViewState {
   history?: CadSavedHistory;
   /** 「座標系」で選んでいたローカル座標系（data.localAxes の ID）。ワールドなら入れない。 */
   local_axis?: number;
+  /** local_axis が比較モデル（②③④）の座標系のとき、① の座標に動かしたもの。 */
+  local_axis_def?: CadLocalAxis;
   /** 「縫合」で穴・外周を求め直した（backend は求め直したデータを自動で保存する）。 */
   sewn?: boolean;
   /** 「法線を反転」「法線をそろえる」で面の表裏を変えた（backend は変えたデータを自動で保存する）。 */
@@ -915,9 +918,7 @@ function CadViewerPanel({
   const deadline = useRef(deadlineAt);
   const [remaining, setRemaining] = useState<number | null>(null);
   // 「座標系」で選んだローカル座標系（null ならワールド）。
-  const localAxes = data.localAxes ?? [];
   const [localAxisId, setLocalAxisId] = useState<number | null>(null);
-  const localAxis = localAxisId === null ? null : (localAxes[localAxisId] ?? null);
   // 計測: 計測の行を開いているか、今の計測の種類（null なら計測しない = クリックで選択）、途中で拾った点、測った結果。
   const [measureOpen, setMeasureOpen] = useState(false);
   const [measureTool, setMeasureTool] = useState<MeasureTool | null>(null);
@@ -1074,6 +1075,28 @@ function CadViewerPanel({
   const [alignTarget, setAlignTarget] = useState(-1);
   // 比較モデルごとの、そのモデル → ① の変換（位置を合わせ直すと変わる）。②③④ の要素の情報を ① の座標にして計測に使う。
   const compareTransforms = useRef<(number[][] | null)[]>(comparisons.map((c) => (isMatrix4(c.deviation?.transform) ? c.deviation!.transform! : null)));
+  // 「座標系」に出すローカル座標系: ① のもの（data.localAxes。ID はそのまま）の後ろに、②③④ の中の線で決まるものを
+  // ① の座標に動かして並べる（比較モードで、直交する線が比較モデルの側にあっても使えるように）。位置を合わせ直すと
+  // compareTransforms と deviationValues が一緒に変わるので、deviationValues で作り直す。
+  const localAxes = useMemo<CadLocalAxis[]>(() => {
+    const out: CadLocalAxis[] = [...(data.localAxes ?? [])];
+    comparisons.forEach((c, i) => {
+      const T = compareTransforms.current[i];
+      if (!usable[i] || !T) return;
+      for (const a of c.localAxes ?? []) {
+        const move = (v: number[], w: number) => [0, 1, 2].map((r) => T[r][0] * v[0] + T[r][1] * v[1] + T[r][2] * v[2] + T[r][3] * w);
+        const unit = (v: number[]) => {
+          const m = move(v, 0);
+          const len = Math.hypot(m[0], m[1], m[2]) || 1;
+          return m.map((x) => x / len);
+        };
+        out.push({ ...a, id: out.length, origin: move(a.origin, 1), x: unit(a.x), y: unit(a.y), z: unit(a.z), model: i + 1, sourceId: a.id });
+      }
+    });
+    return out;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data, comparisons, usable, deviationValues]);
+  const localAxis = localAxisId === null ? null : (localAxes[localAxisId] ?? null);
   // 画面分割と、画面ごとに映すモデル（0 = ①、1〜3 = ②③④）。初めは ①②③④ の順。
   const shownModels = useMemo(() => [0, ...usable.flatMap((u, i) => (u ? [i + 1] : []))], [usable]);
   const splitLayouts = useMemo(() => splitLayoutsFor(shownModels.length), [shownModels]);
@@ -2428,13 +2451,14 @@ function CadViewerPanel({
       visible: kindVisible,
       ...(Object.keys(attributeEdits).length ? { attributes: attributeEdits } : {}),
       ...(saved ? { history: saved } : {}),
-      ...(localAxis ? { local_axis: localAxis.id } : {}),
+      // ②③④ の座標系は ① のビューア用データに無いので、① の座標に動かした向き・原点も渡す（backend の _valid_local_axis）。
+      ...(localAxis ? { local_axis: localAxis.id, ...(localAxis.model ? { local_axis_def: localAxis } : {}) } : {}),
       ...(sewnRef.current ? { sewn: true } : {}),
       ...(normalsChangedRef.current ? { normals_changed: true } : {}),
       ...(hasReference ? { deviation_tolerance: tolerance } : {})
     };
   };
-  const swap = (model: number) => {
+  const swap = (model: number | number[]) => {
     if (closing) return;
     setClosing('swap');
     onSwap(model);
@@ -2945,6 +2969,8 @@ function CadViewerPanel({
   const aiRun = useRef(0);
   // ビューアの AI が close 操作で閉じるよう頼んだ（askAi がその手の結果を残してから閉じる）。
   const aiCloseRef = useRef<{ message: string } | null>(null);
+  // ビューアの AI の reorder_models 操作の新しい並び（[k] = 新しい k 番目に置く今のモデル。0 = ①）。askAi がこの手の結果を残してから開き直す。
+  const aiReorderRef = useRef<number[] | null>(null);
   const pushAi = (e: AiLogEntry) => {
     aiLogRef.current = [...aiLogRef.current, e];
     setAiLog(aiLogRef.current);
@@ -4000,6 +4026,41 @@ function CadViewerPanel({
             lines.push(ok ? `${n}: deleted ${String(a.name)}` : `${n}: error: ${aiLiveRef.current.savedViewsError || 'could not delete'}`);
             break;
           }
+          case 'reorder_models': {
+            const order = Array.isArray(a.order) ? (a.order as unknown[]) : [];
+            const count = 1 + comparisons.length;
+            const valid = order.length === count && [...order].sort().every((x, k) => x === k);
+            if (!hasRefModel) {
+              lines.push(`${n}: error: there are no compared models`);
+              break;
+            }
+            if (!valid) {
+              lines.push(`${n}: error: order must list each of the ${count} models once (0 = ①, 1..${count - 1} = ${MODEL_MARKS.slice(1, count).join('')})`);
+              break;
+            }
+            const moved = (order as number[]).filter((j, k) => j !== k && j > 0);
+            const broken = moved.filter((j) => !usable[j - 1]);
+            if (broken.length) {
+              lines.push(`${n}: error: ${broken.map((j) => MODEL_MARKS[j]).join(', ')} could not be opened, so it cannot be moved`);
+              break;
+            }
+            if (!canAlign || !saveId) {
+              lines.push(`${n}: error: changing the order of the models is not available in this viewer`);
+              break;
+            }
+            if (!moved.length && (order as number[]).every((j, k) => j === k)) {
+              lines.push(`${n}: the order is unchanged`);
+              break;
+            }
+            // 開き直すのは askAi がこの手の結果を残してから（close と同じ）。後ろの操作は当てない。
+            aiReorderRef.current = order as number[];
+            closeAsked = true;
+            const skipped = actions.length - i - 1;
+            lines.push(
+              `${n}: reopening the viewer with the models in the order ${(order as number[]).map((j) => MODEL_MARKS[j]).join(' ')}${skipped ? ` (${skipped} operation(s) after it were not run)` : ''}`
+            );
+            break;
+          }
           case 'close': {
             // 閉じるのは askAi がこの手の結果を残してから（submit はやり取りを ai_log としてメインの AI へ送るため）。後ろの操作は当てない。
             aiCloseRef.current = { message: typeof a.message === 'string' ? a.message : '' };
@@ -4086,6 +4147,7 @@ function CadViewerPanel({
       analysisAvailable,
       curvatureKind: L.curvatureKind,
       localAxisId: L.localAxisId,
+      localAxes,
       measurements: L.measurements.map((m) => `${m.tool} ${measureLabel(m, aiAxis())}`),
       savedViews: L.savedViews ? L.savedViews.map((v) => v.name) : null,
       canUndo: L.history.canUndo,
@@ -4174,6 +4236,7 @@ function CadViewerPanel({
     if (aiBusy || closing) return 'busy';
     const runId = ++aiRun.current;
     aiCloseRef.current = null;
+    aiReorderRef.current = null;
     try {
       // 添付は、メインのチャットと同じく会話の作業フォルダへ保存し、保存先（@N）を指示の後ろに付けて送る（app.py の cad_viewer_ai_attach）。
       if (files?.length) {
@@ -4215,6 +4278,14 @@ function CadViewerPanel({
           await waitRender();
           if (aiRun.current !== runId) return 'stopped';
           submitRef.current({ byAi: true, message: close.message });
+          return 'closed';
+        }
+        const reorder = aiReorderRef.current as number[] | null;
+        if (reorder) {
+          // reorder_models 操作: 右のパネルの「① にする」と同じく、backend がモデルを並べ直して開き直す。
+          aiReorderRef.current = null;
+          if (aiRun.current !== runId) return 'stopped';
+          swap(reorder);
           return 'closed';
         }
         if (done) return 'done';
@@ -4523,7 +4594,7 @@ function CadViewerPanel({
                   <option value="">{t('cad.coords.world')}</option>
                   {localAxes.map((a) => (
                     <option key={a.id} value={String(a.id)}>
-                      {t('cad.coords.local', { id: a.id + 1 })}
+                      {a.model ? t('cad.coords.localOf', { mark: MODEL_MARKS[a.model], id: (a.sourceId ?? 0) + 1 }) : t('cad.coords.local', { id: a.id + 1 })}
                       {a.rightHanded === false ? t('cad.coords.leftHanded') : ''}
                     </option>
                   ))}
@@ -5063,6 +5134,7 @@ function CadViewerPanel({
                 <label className="cad-viewer-chip" title={t('cad.backFacesTitle')}>
                   <input type="checkbox" checked={backFaces} onChange={(e) => setBackFaces(e.target.checked)} />
                   {t('cad.backFaces')}
+                  <span className="cad-viewer-backface-swatch" style={{ background: BACK_FACE_COLOR }} aria-hidden="true" />
                 </label>
                 </div>
                 <div className="cad-sidebar-hint">{normalsText || t('cad.normalsTitle')}</div>

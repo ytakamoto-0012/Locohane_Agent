@@ -9,6 +9,7 @@ import {
   attributeColor,
   featureSizeLabel,
   itemsOf,
+  MODEL_MARKS,
   partOf,
   selectionKey,
   type CadColorOverrides,
@@ -16,6 +17,7 @@ import {
   type CadFeature,
   type CadItemInfo,
   type CadKind,
+  type CadLocalAxis,
   type CadSelection
 } from './cadData';
 import type { Vec3 } from './measure';
@@ -111,6 +113,7 @@ export const CLIENT_OPS = [
   'screenshot',
   'normals',
   'back_faces',
+  'reorder_models',
   'zebra',
   'curvature',
   'deviation',
@@ -509,6 +512,8 @@ export interface AiViewerState {
   analysisAvailable: string[];
   curvatureKind: string;
   localAxisId: number | null;
+  /** 「座標系」に出す座標系（①、続けて ②③④ のもの）。無ければ data.localAxes。 */
+  localAxes?: CadLocalAxis[];
   measurements: string[];
   savedViews: string[] | null;
   canUndo: boolean;
@@ -568,7 +573,9 @@ export function buildAiContext(data: CadData, s: AiViewerState): Record<string, 
   if (parts.length > CONTEXT_PARTS_MAX) model.parts_more = `${parts.length - CONTEXT_PARTS_MAX} more parts (use query target=parts)`;
   if (data.features?.length) model.features = featureGroups(data);
   if (data.holeList?.length) model.holes = holeGroups(data);
-  if (data.localAxes?.length) model.local_axes = data.localAxes.map((a) => ({ id: a.id, origin: round(a.origin, 3) }));
+  // ①②③④ の座標系（②③④ のものは ① の座標に動かしてある。model はその線のあるモデル）。
+  const axes = s.localAxes ?? data.localAxes ?? [];
+  if (axes.length) model.local_axes = axes.map((a) => ({ id: a.id, origin: round(a.origin, 3), ...(a.model ? { model: MODEL_MARKS[a.model] } : {}) }));
   if (s.pmiCount) model.pmi_count = s.pmiCount;
   if (s.comparisons.length) model.comparisons = s.comparisons;
   const state: Record<string, unknown> = {

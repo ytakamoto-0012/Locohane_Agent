@@ -699,6 +699,10 @@ export interface CadLocalAxis {
   edges?: number[];
   rightHanded?: boolean;
   orthogonalityErrorDeg?: number;
+  /** 比較モデル（1..3 = ②③④）の中の線で決まる座標系（向き・原点は ① の座標に動かしてある）。① のものは入れない。 */
+  model?: number;
+  /** model があるとき、そのモデルのビューア用データの localAxes の ID。 */
+  sourceId?: number;
 }
 
 function dot3(a: ArrayLike<number>, b: ArrayLike<number>): number {

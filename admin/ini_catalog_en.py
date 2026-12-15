@@ -1472,13 +1472,15 @@ DESCRIPTIONS: dict[str, str] = {
         '(color and display changes are not saved automatically). If the user closes the browser without closing the viewer, the waiting work (the reply being generated) stays until this many seconds, '
         'so do not make it unlimited (0 or less). The viewer shows the remaining time when less than 5 minutes are left.\n'
         'When the viewer is shown again on a screen the user comes back to after switching conversations, it waits at most this many seconds once more from then.\n'
+        'The conversion before the viewer opens (the subprocess that makes the viewer data from STEP, STL, etc.) and the export of "Save" are also cut off after this many seconds '
+        '(never shorter than [scripts] timeout; 0 or less means no limit), so that heavy data can open.\n'
         'The old [user_response_timeouts] show_cad_viewer_seconds is used only when this setting is missing.'
     ),
     'cad_viewer.max_triangles': (
         'Upper limit of triangles sent to the viewer (default 3,000,000). A B-rep shape over it is tessellated again more coarsely, and it is an error if it is still over (an STL file is an error as soon as it is over). 0 or less means no limit.\n'
         'The viewer data is about 0.3 MB per 10,000 triangles for B-rep, 0.65 MB for an STL with many flat faces, and 5-7 MB for an STL with many curved surfaces '
         '(such as scan data; almost every triangle becomes its own face). With the default 3,000,000, a curved STL makes about 500 MB of data, and its conversion takes about 40 seconds and 3-4 GB of memory.\n'
-        'If you raise it, also raise [scripts] timeout (default 300 seconds) so that the conversion (a subprocess) is not cut off, and make sure there is enough memory (3-4 GB per 1,000,000 triangles of a curved STL).'
+        'If you raise it, check the conversion time (a subprocess, cut off after timeout_seconds above) and make sure there is enough memory (3-4 GB per 1,000,000 triangles of a curved STL).'
     ),
     'cad_viewer.linear_deflection_ratio': (
         'Tolerance when splitting curved surfaces into triangles, as a ratio of the diagonal length of the shape. Smaller is smoother and makes more triangles.'

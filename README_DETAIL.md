@@ -2287,7 +2287,8 @@ three.js はビューアを開いたときだけ読み込む（`frontend/src/com
   視点のボタン（`XY+'` 等）・左下の軸・ホバーや選択中の座標・計測の ΔX'・ΔY'・ΔZ' がその座標系になる。確定すると戻り値に `local_axis`
   （原点と単位ベクトル、変換式 local = [x·(p−o), y·(p−o), z·(p−o)]）が入り、選択結果ファイルの各要素と計測に、点・向きをローカル座標にした
   `local` を添える（元のワールド座標の値はそのまま）。3 本が左手系なら選択肢に「（左手系）」と出し、AI へも注意を返す。見つかった座標系は
-  `model.local_axes`（5 件まで）にも入る。
+  `model.local_axes`（5 件まで）にも入る。比較モードでは、比較モデル（② ③ ④）の中の 3 本の線で決まる座標系も、位置合わせ後の ① の座標に動かして
+  「座標系」の一覧の後ろに「② ローカル #1」のように並べる（確定すると `local_axis` に `model` が入る。ビューアは動かした原点・向きを `local_axis_def` で送る）。
 - **保存（💾）**: 押すと小さな窓が開き、書き出すモデル（① か比較モデル ②③④）と形式を選んで「書き出す」（「キャンセル」・Esc・窓の外のクリックで書き出さずに閉じる）。作業フォルダ（書き込めなければ
   このスレッドの `_tmp_` フォルダ）の `<元のファイル名>_edited_<日時>.<拡張子>`（②③④ は `_aligned_`。位置合わせしない書き出しは `_export_`）に
   書き出して `@N` に登録し、チャットにそのダウンロードボタンを出す（LLM の `provide_download` を待たない。`cl.File` は送った時点の中身を持つため、
@@ -2722,6 +2723,8 @@ Three Point Gauging・仮想ストーニングと同じ考え方）。ツール�
   比較モデルの行の「① にする」は、そのモデルを ① 基準モデルに、今の ① をそのモデルの位置（② ③ ④ のどれか）の比較モデルにして開き直す（偏差は新しい ① を基準に
   計算し直す。位置を合わせていたらベストフィットで合わせ直す。選択・色の変更はやり直し）。① の元のファイルが無い（CadQuery のコード等）ときは
   ① のビューア用データを比較モデルにする。AI への戻り値には入れ替えたことと今の ① ② ③ ④ が入る（`cad_viewer.py` の `swap_models`。ビューアは比較モデルの位置 0〜2 を送る）。
+  ビューア内の AI は `reorder_models {order}` で、①②③④ を指定した順番に並べ替えて開き直せる（order[k] = 新しい k 番目に置く今のモデル、0 = ①。
+  例: [1, 0, 2] で ① と ② を入れ替え、[2, 0, 1] で ③・①・② の順。ビューアは並びを `swap_models` に配列で送る）。
 - **ワイヤー表示のエッジの色**: 「面」のチェックを外したときは、エッジを隣の面の色（ファイルの色・変えた色・① の色）で描く。
 - **最近点**: ① の三角形の上に見本の点（対角線の 1/400 間隔、400 万点まで）を置いた KD-tree で 8 点の候補を引き、その三角形への正確な
   最近点（Ericson の方法）で距離を求める。最近点が稜線・角の上なら、ずれの向きと法線がそろう三角形、それでも決まらなければ角の擬似法線で符号を決める。
@@ -2814,7 +2817,7 @@ PMI を除いて書きその旨を `notes` で伝える（元のファイルの 
 **タイムアウト**: 3D ビューア専用の `[cad_viewer] timeout_seconds`（既定 43200 秒 = 12 時間）だけ「閉じる」を待ち、過ぎるとビューアを閉じて AI へ時間切れを返す
 （色・表示の変更は自動で保存しない）。ビューアを閉じずにブラウザを閉じると、待っている会話の生成がこの秒数まで残るため、無期限（0 以下）は勧めない
 （以前の既定は無期限で、待機中の処理が溜まっていた）。ビューアは残りが 5 分を切ると下に残り時間を出す。会話を切り替えて戻ってきた画面へ出し直したときは、
-出し直した時点から最大でもう一度この秒数だけ待つ（`_ask_relay_helper.py`）。以前の `[user_response_timeouts] show_cad_viewer_seconds` は、
+出し直した時点から最大でもう一度この秒数だけ待つ（`_ask_relay_helper.py`）。ビューアを開くまでの変換（ビューア用データを作るサブプロセス）と「保存」の書き出しも、この秒数で打ち切る（`[scripts] timeout` より短くはしない）。以前の `[user_response_timeouts] show_cad_viewer_seconds` は、
 `timeout_seconds` が無いときだけ使う。
 サブエージェントには渡さない（画面に出すツールのため）。
 
@@ -2962,8 +2965,8 @@ Claude Code から `/tune-prompt system_prompt` のように実行する。
 | `[user_response_timeouts]` | `ask_user_choice_seconds` | `ask_user_choice`（選択肢質問）でユーザー応答を待つ秒数。`0`で無期限待ち | `ASK_USER_CHOICE_TIMEOUT_SECONDS` |
 | `[user_response_timeouts]` | `show_cad_viewer_seconds` | 以前の 3D ビューアの待ち時間。`[cad_viewer] timeout_seconds` が無いときだけ使う（config.ini からは外した）。環境変数 `SHOW_CAD_VIEWER_TIMEOUT_SECONDS` は、`CAD_VIEWER_TIMEOUT_SECONDS` が無ければ config.ini の `timeout_seconds` より優先する | `SHOW_CAD_VIEWER_TIMEOUT_SECONDS` |
 | `[cad_viewer]` | `enabled` | 3D ビューア（`show_cad_viewer`）を使えるようにするか。`false` ならツールはエラーを返す | `CAD_VIEWER_ENABLED` |
-| `[cad_viewer]` | `timeout_seconds` | 3D ビューア専用のタイムアウト。ビューアの「閉じる」を待つ秒数（既定 43200 = 12 時間）。過ぎるとビューアを閉じる。ブラウザを閉じたまま待ち続けないよう、0 以下（無期限）は勧めない | `CAD_VIEWER_TIMEOUT_SECONDS` |
-| `[cad_viewer]` | `max_triangles` | ビューアへ送る三角形の上限（既定 3000000）。B-rep は超えたら粗く作り直し、それでも超えれば（STL は超えた時点で）エラー。0 以下で無制限。曲面の多い STL は三角形 100 万個でデータ約 500MB・変換に約 40 秒・メモリ 3〜4GB を使う。増やす場合は `[scripts] timeout` も合わせて延ばし、メモリの余裕を確かめる | `CAD_VIEWER_MAX_TRIANGLES` |
+| `[cad_viewer]` | `timeout_seconds` | 3D ビューア専用のタイムアウト。ビューアの「閉じる」を待つ秒数（既定 43200 = 12 時間）。過ぎるとビューアを閉じる。開くまでの変換・「保存」の書き出し（サブプロセス）の上限にも使う（`[scripts] timeout` より短くはしない）。ブラウザを閉じたまま待ち続けないよう、0 以下（無期限）は勧めない | `CAD_VIEWER_TIMEOUT_SECONDS` |
+| `[cad_viewer]` | `max_triangles` | ビューアへ送る三角形の上限（既定 3000000）。B-rep は超えたら粗く作り直し、それでも超えれば（STL は超えた時点で）エラー。0 以下で無制限。曲面の多い STL は三角形 100 万個でデータ約 500MB・変換に約 40 秒・メモリ 3〜4GB を使う。増やす場合は変換の時間（`timeout_seconds` で打ち切る）とメモリの余裕を確かめる | `CAD_VIEWER_MAX_TRIANGLES` |
 | `[cad_viewer]` | `linear_deflection_ratio` | 曲面を三角形に分けるときの許容差（形の対角線の長さに対する割合、既定 0.005） | `CAD_VIEWER_LINEAR_DEFLECTION_RATIO` |
 | `[cad_viewer]` | `angular_deflection_deg` | 曲面を三角形に分けるときの角度の許容差（度、既定 20）。面の大きさによらず効くので `min_mesh_size` と組で使う | `CAD_VIEWER_ANGULAR_DEFLECTION_DEG` |
 | `[cad_viewer]` | `min_mesh_size` | CAD を三角形に分けるときの三角形の辺の最小の長さ（モデルの単位、既定 1）。細かい角度で小さい穴・フィレットの三角形が爆発的に増えるのを防ぐ。モデルの対角の 1% を上限にする（小さい部品の穴がつぶれないように）。0 以下で使わない | `CAD_VIEWER_MIN_MESH_SIZE` |

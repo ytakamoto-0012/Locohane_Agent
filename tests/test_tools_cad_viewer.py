@@ -1631,6 +1631,70 @@ async def test_compare_models_swap_with_the_second_model_is_not_a_close(env, tmp
 
 
 @pytest.mark.asyncio
+async def test_compare_models_reorder_by_the_viewer_ai(env, tmp_path) -> None:
+    # ビューアの AI の reorder_models: [2, 0, 1] = 新しい ① に今の ③、② に今の ①、③ に今の ②。
+    pos, tris = _box_mesh(40, 20, 10)
+    nominal = _write_stl(tmp_path / "nominal.stl", pos[tris])
+    scan = _write_stl(tmp_path / "scan.stl", (pos * [1.01, 1, 1])[tris])
+    wide = _write_stl(tmp_path / "wide.stl", (pos * [1.02, 1, 1])[tris])
+
+    async def on_show(props):
+        if len(_viewer.shown) == 1:
+            _viewer.response = {"submitted": False, "selected": [], "swap_models": [2, 0, 1]}
+        else:
+            _viewer.response = {"submitted": True, "selected": []}
+        return None
+
+    _viewer.on_show = on_show
+    text = await _call(file_path=nominal, compare_models=[scan, wide], align="none")
+    assert len(_viewer.shown) == 2
+    second = _viewer.shown[1]["data"]
+    assert second["bbox"]["size"][0] == pytest.approx(40.8)
+    assert [c["bbox"]["size"][0] for c in second["comparisons"]] == [pytest.approx(40), pytest.approx(40.4)]
+    assert "reordered the models" in text
+    assert len(_viewer.echoed) == 1
+
+
+def test_swap_order_rejects_bad_orders(tmp_path) -> None:
+    scan = tmp_path / "scan.stl"
+    scan.write_bytes(b"x")
+    data = {"comparisons": [{"inputPath": str(scan)}, {"inputPath": str(scan)}]}
+    assert cad_viewer._swap_order(1, data) == [2, 1, 0]
+    assert cad_viewer._swap_order(True, data) == [1, 0, 2]
+    assert cad_viewer._swap_order([0, 2, 1], data) == [0, 2, 1]
+    assert cad_viewer._swap_order([0, 1, 2], data) is None  # 変わらない
+    assert cad_viewer._swap_order([0, 0, 1], data) is None
+    assert cad_viewer._swap_order([1, 0], data) is None  # 数が合わない
+    assert cad_viewer._swap_order(False, data) is None
+    missing = {"comparisons": [{"inputPath": str(tmp_path / "none.stl")}]}
+    assert cad_viewer._swap_order([1, 0], missing) is None
+
+
+def test_valid_local_axis_of_a_compared_model() -> None:
+    # ②③④ の座標系は ① のデータに無いので、ビューアが ① の座標に動かしたもの（local_axis_def）を使う。
+    data = {"localAxes": [{"id": 0, "origin": [0, 0, 0], "x": [1, 0, 0], "y": [0, 1, 0], "z": [0, 0, 1]}], "comparisons": [{}]}
+    axis_def = {"id": 1, "model": 1, "sourceId": 0, "origin": [1, 2, 3], "x": [0, 1, 0], "y": [-1, 0, 0], "z": [0, 0, 1], "rightHanded": True}
+    axis = cad_viewer._valid_local_axis(data, 1, axis_def)
+    assert axis is not None and axis["model"] == "②" and axis["origin"] == [1.0, 2.0, 3.0] and axis["id"] == 0
+    summary = cad_viewer._local_axis_summary(axis)
+    assert summary["model"] == "②" and "model_note" in summary
+    # 比較モデルが無い番号・形の壊れたものは使わない（① の ID だけを見る）。
+    assert cad_viewer._valid_local_axis(data, 0, {**axis_def, "model": 2})["origin"] == [0, 0, 0]
+    assert cad_viewer._valid_local_axis(data, 5, {**axis_def, "x": [1, 0]}) is None
+
+
+def test_subprocess_timeout_uses_the_viewer_timeout(monkeypatch) -> None:
+    # 開くまでの変換も 3D ビューア専用のタイムアウトで打ち切る（[scripts] timeout より短くはしない。0 以下は無期限）。
+    monkeypatch.setattr(tools._state, "_SCRIPT_TIMEOUT", 300)
+    monkeypatch.setattr(tools._state, "_LLM_CONFIG", SimpleNamespace(show_cad_viewer_timeout_seconds=43200))
+    assert cad_viewer._subprocess_timeout() == 43200
+    monkeypatch.setattr(tools._state, "_LLM_CONFIG", SimpleNamespace(show_cad_viewer_timeout_seconds=60))
+    assert cad_viewer._subprocess_timeout() == 300
+    monkeypatch.setattr(tools._state, "_LLM_CONFIG", SimpleNamespace(show_cad_viewer_timeout_seconds=0))
+    assert cad_viewer._subprocess_timeout() is None
+
+
+@pytest.mark.asyncio
 async def test_compare_models_selection_on_the_compared_model(env, tmp_path) -> None:
     # ② の上で選んだ要素は model 付きで受け取り、選択結果ファイルにそのモデルの情報と ① への変換を入れる。
     pos, tris = _box_mesh(40, 20, 10)

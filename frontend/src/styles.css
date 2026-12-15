@@ -1794,6 +1794,17 @@
   cursor: crosshair;
 }
 
+/* 「裏面を色分け」の横に出す裏面の色の見本。 */
+.cad-viewer-backface-swatch {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-left: 4px;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  vertical-align: middle;
+}
+
 /* 断面の位置（スライダーと数値の欄を 1 行に） */
 /* 切り口の線のモデルごとの色（①②③④ の印をその色で出す）。 */
 .cad-viewer-section-swatch {

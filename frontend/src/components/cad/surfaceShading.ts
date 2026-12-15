@@ -102,6 +102,9 @@ export interface ZebraSettings {
   lineWidth: number;
 }
 
+/** 「裏面を色分け」の裏面の色（表は面の色のまま）。CadScene が描き、法線のメニューが見本として出す。 */
+export const BACK_FACE_COLOR = '#8c8c8c';
+
 /** ドームの縞の間隔の範囲（度）。 */
 export const MIN_DOME_PITCH_DEG = 0.2;
 export const MAX_DOME_PITCH_DEG = 90;

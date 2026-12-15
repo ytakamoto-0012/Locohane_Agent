@@ -47,6 +47,7 @@ import {
   displayZebra,
   dragZebraLight,
   GLOSS_KEY_LIGHT_BASE_RAD,
+  BACK_FACE_COLOR,
   glossKeyLightView,
   MAX_GLOSS_LIGHT_TILT_DEG,
   normalizeGlossDiffuse,
@@ -79,8 +80,6 @@ import {
   sectionSegments
 } from './sectionPlane';
 
-// 「裏面を色分け」の裏面の色（表は面の色のまま）。
-const BACK_FACE_COLOR = '#8c8c8c';
 /** 比較モデル（② ③ ④）を重ねて描くときの、色を決めてもらう前の色。 */
 const COMPARISON_COLOR = '#e5484d';
 // 一度に重ねられる比較モデルの数（② ③ ④。three.js のレイヤー 1〜3 に置く）。

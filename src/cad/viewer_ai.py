@@ -96,6 +96,9 @@ _OPS: dict[str, dict[str, str]] = {
     "screenshot": {"label": "str"},
     "normals": {"mode": "normals_mode", "models": "ints"},
     "back_faces": {"on": "bool"},
+    # モデルの並び（① ② ③ ④）を変えて開き直す（order[k] = 新しい k 番目に置く今のモデル。0 = ①、1..3 = ②③④。
+    # ① との入れ替えは右のパネルの「① にする」と同じ）。開き直すので並びの最後に置く。
+    "reorder_models": {"order": "ints"},
     # 右のパネル・ツールバーの設定（数値・オン/オフ・選択肢）。どれも省いた項目は今の値のまま。
     "zebra": {
         "show": "bool",
@@ -292,6 +295,7 @@ _REQUIRED: dict[str, tuple[str, ...]] = {
     "panel_check": ("kind",),
     "normals": ("mode",),
     "back_faces": ("on",),
+    "reorder_models": ("order",),
 }
 
 
@@ -849,8 +853,18 @@ def validate_actions(raw: Any) -> tuple[list[dict[str, Any]], list[str]]:
         if op == "back_faces" and "on" not in out:
             dropped.append(f"#{i + 1} back_faces: 'on' must be true or false")
             continue
+        if op == "reorder_models" and not _is_model_order(out.get("order")):
+            dropped.append(
+                f"#{i + 1} reorder_models: 'order' must list every model once, 0 = ①, 1..3 = ②③④ (e.g. [1, 0, 2] swaps ① and ②)"
+            )
+            continue
         actions.append(out)
     return actions, dropped
+
+
+def _is_model_order(order: Any) -> bool:
+    """reorder_models の order が 0..n-1 をちょうど 1 回ずつ並べたもの（n = 2..4）か。今あるモデルの数はブラウザが確かめる。"""
+    return isinstance(order, list) and 2 <= len(order) <= 4 and sorted(order) == list(range(len(order)))
 
 
 def _json_in_text(text: str) -> dict[str, Any] | None:

@@ -251,6 +251,8 @@ async def _resolve_compare_with(value: str) -> str:
 # 比較モデル（compare_models）に使える形式。ビューア用データはその中の三角形をそのまま使う（元のファイルは読まない）。
 # 比較モデル ② ③ ④ の印（LLM へ返す概要・注意で使う。src/cad/reference.py の MARKS と同じ）。
 _MARKS = ("②", "③", "④")
+# ① を含めたモデルの印（並べ替えの説明に使う）。
+_ALL_MARKS = ("①", *_MARKS)
 _REFERENCE_FORMATS = ("STEP", "IGES", "BREP", "BIN", "STL", "VIEWER_JSON")
 AlignMode = Literal["none", "bestfit"]
 
@@ -805,19 +807,26 @@ async def _show_cad_viewer(
         )
     if isinstance(answer, str):
         return "\n".join([answer, *extra])
-    swap = _swap_target(answer[0].get("swap_models"), data)
-    if swap is not None:
-        # ビューアの「① にする」: 比較モデル（② ③ ④ のどれか）を ① 基準モデルに、今の ① をその位置の比較モデルにして開き直す。
-        # 位置を合わせていたら、入れ替えた後も合わせる（変換の向きが逆になるので合わせ直す）。
+    order = _swap_order(answer[0].get("swap_models"), data)
+    if order is not None:
+        # ビューアの「① にする」・ビューアの AI の並べ替え: モデル（① ② ③ ④）を order の順に並べ直して開き直す
+        # （order[k] = 新しい k 番目に置く今のモデル。0 = ①、1..3 = ②③④）。
+        # 位置を合わせていたら、並べ替えた後も合わせる（基準が変わると変換の向きも変わるので合わせ直す）。
         swapped_align = "bestfit" if align == "bestfit" or (align_state is not None and align_state.changed) else "none"
-        sources = [_comparison_input(c) for c in _comparison_entries(data)]
-        new_base = sources[swap]
-        new_models = list(sources)
-        new_models[swap] = _model_source(data, data_path)
+        current = [_model_source(data, data_path), *(_comparison_input(c) for c in _comparison_entries(data))]
+        new_base = current[order[0]]
+        new_models = [current[j] for j in order[1:]]
         # 任せた指示は開いた最初のビューアで実行済み（または実行中に利用者が入れ替えた）なので、開き直したビューアでは繰り返さない。
         text = await _show_cad_viewer(question, new_base, "", select, shot, "", new_models, swapped_align)
+        moved = [k for k, j in enumerate(order) if j != k]
+        if len(moved) == 2 and moved[0] == 0:
+            what = f"swapped ① and {_MARKS[moved[1] - 1]}"
+        else:
+            what = "reordered the models (" + ", ".join(
+                f"{_ALL_MARKS[j]} -> {_ALL_MARKS[k]}" for k, j in enumerate(order) if j != k
+            ) + ")"
         swapped = (
-            f"The user swapped ① and {_MARKS[swap]} in the viewer: the base model ① (selection; deviations are measured against it) "
+            f"The user {what} in the viewer: the base model ① (selection; deviations are measured against it) "
             f"is now {new_base}, and the compared models are "
             + ", ".join(f"{_MARKS[i]} {p}" for i, p in enumerate(new_models))
             + "."
@@ -936,7 +945,7 @@ def _finish_answer_body(
                 "ref": image_ref(saved, screenshot_token if screenshot_token != str(saved) else None),
             }
     measurements = _valid_measurements(data, res.get("measurements"))
-    local_axis = _valid_local_axis(data, res.get("local_axis"))
+    local_axis = _valid_local_axis(data, res.get("local_axis"), res.get("local_axis_def"))
     try:
         comparison = _comparison_summary(data, align_state, picked, res.get("deviation_tolerance"))
     except Exception as e:  # noqa: BLE001 - 比較の要約を作れなくても選択は返す
@@ -2172,17 +2181,41 @@ def _comparison_input(entry: dict) -> str:
     return str(path)
 
 
-def _swap_target(raw: Any, data: dict) -> int | None:
-    """ビューアの「① にする」で選んだ比較モデルの位置（0 = ②）。使えなければ None。
+def _swap_order(raw: Any, data: dict) -> list[int] | None:
+    """ビューアが送ったモデルの並べ替え（swap_models）を、新しい並び（今のモデルの番号の列）にする。使えなければ None。
 
-    前の版のビューアは true を送る（② と入れ替える）。
+    - 整数 n: 「① にする」で選んだ比較モデルの位置（0 = ②）。① とそのモデルを入れ替える。
+      前の版のビューアは true を送る（② と入れ替える）。
+    - 整数の列: 新しい ① ② ③ ④ に置く今のモデル（0 = ①、1..3 = ②③④）。今あるモデルをちょうど 1 回ずつ並べたもの
+      （ビューアの AI の reorder_models）。
+
+    Returns:
+        order（order[k] = 新しい k 番目に置く今のモデル。長さは 1 + 比較モデルの数）。何も変わらないときも None。
     """
     entries = _comparison_entries(data)
-    number = 0 if raw is True else raw
-    if not isinstance(number, int) or isinstance(number, bool) or not 0 <= number < len(entries):
+    count = 1 + len(entries)
+    if raw is True:
+        raw = 0
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        if not 0 <= raw < len(entries):
+            return None
+        order = list(range(count))
+        order[0], order[raw + 1] = raw + 1, 0
+    elif isinstance(raw, list) and all(isinstance(j, int) and not isinstance(j, bool) for j in raw):
+        order = list(raw)
+        if sorted(order) != list(range(count)):
+            return None
+    else:
         return None
-    path = _comparison_input(entries[number])
-    return number if path and Path(path).is_file() else None
+    if order == list(range(count)):
+        return None
+    # 位置の変わる比較モデルは、元のファイルが無いと開き直せない（① は _model_source がビューア用データで代わりにする）。
+    for k, j in enumerate(order):
+        if j != k and j > 0:
+            path = _comparison_input(entries[j - 1])
+            if not path or not Path(path).is_file():
+                return None
+    return order
 
 
 def _new_align_state(data: dict, thread_id: str) -> _AlignState | None:
@@ -2949,6 +2982,19 @@ def _new_data_path(workdir: Path, prefix: str = "cad_view") -> Path:
     return workdir / f"{prefix}_{time.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}.json"
 
 
+def _subprocess_timeout() -> float | None:
+    """ビューアの変換・書き出し（サブプロセス）を打ち切る秒数。
+
+    3D ビューア専用のタイムアウト（[cad_viewer] timeout_seconds）を、開くまで（変換）にも使う。[scripts] timeout
+    （コードの実行の上限。既定 300 秒）のままだと、重いデータがビューアを開く前に打ち切られるため。ただし
+    [scripts] timeout より短くはしない。timeout_seconds が 0 以下（無期限）なら打ち切らない。
+    """
+    seconds = int(_setting("show_cad_viewer_timeout_seconds", 43200))
+    if seconds <= 0:
+        return None
+    return float(max(seconds, _state._SCRIPT_TIMEOUT))
+
+
 async def _run(cmd: list[str], workdir: Path, stdout_sink: list[str] | None = None) -> str | None:
     """サブプロセスを動かす。失敗したら LLM へ返すエラー文、成功したら None。
 
@@ -2957,10 +3003,11 @@ async def _run(cmd: list[str], workdir: Path, stdout_sink: list[str] | None = No
     env = _subprocess_env()
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     logger.info("show_cad_viewer: running %s", cmd[1])
+    limit = _subprocess_timeout()
     started: list[subprocess.Popen] = []
     try:
         proc = await asyncio.to_thread(
-            run_with_timeout, cmd, cwd=str(workdir), env=env, timeout=_state._SCRIPT_TIMEOUT, on_start=started.append
+            run_with_timeout, cmd, cwd=str(workdir), env=env, timeout=limit, on_start=started.append
         )
     except asyncio.CancelledError:
         # 取り消された（同時に読んでいた ① が読めなかった等）ときは、スレッドを待たずにプロセスごと止める
@@ -2974,8 +3021,8 @@ async def _run(cmd: list[str], workdir: Path, stdout_sink: list[str] | None = No
         raise
     except subprocess.TimeoutExpired:
         return (
-            f"Error: making the 3D model timed out after {_state._SCRIPT_TIMEOUT} seconds "
-            "(for large models, raise [scripts] timeout in config.ini, or lower [cad_viewer] max_triangles)."
+            f"Error: making the 3D model timed out after {limit:g} seconds "
+            "(for large models, raise [cad_viewer] timeout_seconds in config.ini, or lower [cad_viewer] max_triangles)."
         )
     except OSError as e:
         return f"Error: could not start making the 3D model: {e}"
@@ -3286,13 +3333,38 @@ def _valid_measurements(data: dict, raw: Any) -> list[dict[str, Any]]:
     return out
 
 
-def _valid_local_axis(data: dict, raw: Any) -> dict[str, Any] | None:
-    """ビューアで「座標系」に選んでいたローカル AXIS（ビューア用データの localAxes の ID）。選んでいなければ None。"""
+def _valid_local_axis(data: dict, raw: Any, raw_def: Any = None) -> dict[str, Any] | None:
+    """ビューアで「座標系」に選んでいたローカル AXIS。選んでいなければ None。
+
+    raw は ① のビューア用データの localAxes の ID。比較モデル（②③④）の中の線で決まる座標系のときは、ビューアが
+    ① の座標に動かしたもの（raw_def。model = 1..3、sourceId = そのモデルの localAxes の ID）も送ってくる。
+    """
+
+    def is_vec(v: Any) -> bool:
+        return isinstance(v, list) and len(v) == 3 and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in v)
+
+    if isinstance(raw_def, dict):
+        model = raw_def.get("model")
+        entries = _comparison_entries(data)
+        if (
+            isinstance(model, int)
+            and not isinstance(model, bool)
+            and 1 <= model <= len(entries)
+            and all(is_vec(raw_def.get(k)) for k in ("origin", "x", "y", "z"))
+        ):
+            axis: dict[str, Any] = {k: [float(x) for x in raw_def[k]] for k in ("origin", "x", "y", "z")}
+            source_id = raw_def.get("sourceId")
+            axis["id"] = source_id if isinstance(source_id, int) and not isinstance(source_id, bool) else None
+            axis["model"] = _MARKS[model - 1]
+            for k in ("rightHanded", "orthogonalityErrorDeg"):
+                if isinstance(raw_def.get(k), (bool, int, float)):
+                    axis[k] = raw_def[k]
+            return axis
     if isinstance(raw, bool) or not isinstance(raw, int):
         return None
     axes = data.get("localAxes") or []
     axis = axes[raw] if 0 <= raw < len(axes) else None
-    if not isinstance(axis, dict) or not all(isinstance(axis.get(k), list) and len(axis[k]) == 3 for k in ("origin", "x", "y", "z")):
+    if not isinstance(axis, dict) or not all(is_vec(axis.get(k)) for k in ("origin", "x", "y", "z")):
         return None
     return axis
 
@@ -3319,7 +3391,14 @@ def _with_local(item: dict[str, Any], axis: dict[str, Any] | None) -> dict[str, 
 
 
 def _local_axis_summary(axis: dict[str, Any]) -> dict[str, Any]:
-    out = {k: axis.get(k) for k in ("id", "origin", "x", "y", "z", "rightHanded", "orthogonalityErrorDeg", "edges")}
+    out = {k: axis.get(k) for k in ("id", "origin", "x", "y", "z", "rightHanded", "orthogonalityErrorDeg", "edges") if k in axis}
+    if axis.get("model"):
+        # 比較モデル（②③④）の中の線で決まる座標系。原点・向きは ① の座標（位置合わせ後の位置）に動かしてある。
+        out["model"] = axis["model"]
+        out["model_note"] = (
+            f"The three lines are in the compared model {axis['model']} (id is its local axis ID there); origin and x, y, z "
+            "are moved into the world coordinates of the base model ① with its current alignment."
+        )
     out["note"] = (
         "The user viewed the model in this local coordinate system (local AXIS: three perpendicular lines found in the model; "
         "origin and the unit vectors x, y, z are in world coordinates). local = [x·(p - origin), y·(p - origin), z·(p - origin)] "
@@ -3435,7 +3514,7 @@ async def _ask_selection(
         # ① と比較モデルの入れ替え（すぐ開き直す）は、閉じたとは出さない。
         # （0 = ② と False を取り違えないよう、型で見分ける。）
         swap_raw = res.get("swap_models") if isinstance(res, dict) else None
-        is_swap = swap_raw is True or (isinstance(swap_raw, int) and not isinstance(swap_raw, bool))
+        is_swap = swap_raw is True or (isinstance(swap_raw, int) and not isinstance(swap_raw, bool)) or isinstance(swap_raw, list)
         if res is not None and not is_swap:
             if res.get("submitted", True):
                 try:

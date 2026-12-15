@@ -360,3 +360,17 @@ def test_close_op_passes_a_message_to_the_main_ai() -> None:
     actions, dropped = viewer_ai.validate_actions([{"op": "close", "message": "選んだ面に φ5 の穴を開けて"}, {"op": "close"}, {"op": "close", "message": 5}])
     assert actions[:2] == [{"op": "close", "message": "選んだ面に φ5 の穴を開けて"}, {"op": "close"}]
     assert "close" in viewer_ai.system_prompt() and "instruction box" not in viewer_ai.system_prompt()
+
+
+def test_validate_actions_reorder_models_needs_a_permutation() -> None:
+    # モデルの並べ替えは、0 = ① を含む番号をちょうど 1 回ずつ並べたものだけ通す（① と ② の入れ替え = [1, 0, 2]）。
+    actions, dropped = viewer_ai.validate_actions(
+        [
+            {"op": "reorder_models", "order": [1, 0, 2]},
+            {"op": "reorder_models", "order": [1, 1, 2]},
+            {"op": "reorder_models", "order": [0]},
+            {"op": "reorder_models"},
+        ]
+    )
+    assert actions == [{"op": "reorder_models", "order": [1, 0, 2]}]
+    assert len(dropped) == 3 and all("reorder_models" in d for d in dropped)

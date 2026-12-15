@@ -2200,7 +2200,9 @@ and does not stop at the top or bottom; in exchange, the up direction is not kep
   code; STL has no lines). In local coordinates the viewer draws X', Y', Z' axes at the origin, and the view buttons (`XY+'` etc.), the axes at the bottom left,
   the coordinates shown on hover / for the selection and the ΔX', ΔY', ΔZ' of measurements use that system. On confirm the result has `local_axis` (origin,
   unit vectors and the formula local = [x·(p−o), y·(p−o), z·(p−o)]), and each element in the selection file and each measurement gets `local` with its points
-  and directions in local coordinates (the world values stay as they are). A left-handed set is marked "(left-handed)" and the AI is warned. The systems found
+  and directions in local coordinates (the world values stay as they are). A left-handed set is marked "(left-handed)" and the AI is warned. In comparison mode, systems given by three lines in a compared model (② ③ ④) are
+  also listed after them as "② Local #1" etc., moved into the coordinates of ① with the current alignment (on confirm `local_axis` has `model`; the viewer
+  sends the moved origin and directions as `local_axis_def`). The systems found
   are also in `model.local_axes` (up to 5).
 - **Save (💾)**: opens a small window to choose the model (① or a compared model ②③④) and the format ("Cancel", Esc or a click outside closes it without exporting), then "Export" writes
   `<original file name>_edited_<date time>.<ext>` (`_aligned_` for ②③④, `_export_` when not aligned) in the working folder (or this thread's `_tmp_`
@@ -2595,7 +2597,9 @@ each other. Unlike `compare_with` (B-rep booleans with the previous version), it
   that model as the base model ① and the current ① as the compared model in its place (②, ③ or ④); deviations are recomputed against the new ①, and if the
   models had been aligned they are aligned again by best fit; selection and color changes start over. When ① has no original file (CadQuery code etc.),
   its viewer data becomes the compared model. The AI's result says that the models were swapped and gives the current ① ② ③ ④ (`swap_models` in
-  `cad_viewer.py`; the viewer sends the compared model's position 0–2).
+  `cad_viewer.py`; the viewer sends the compared model's position 0–2). The in-viewer AI can put ① ② ③ ④ in any order and reopen the viewer with
+  `reorder_models {order}` (order[k] = the current model to put at the new k-th place, 0 = ①; e.g. [1, 0, 2] swaps ① and ②, [2, 0, 1] gives ③, ①, ②;
+  the viewer sends the order to `swap_models` as a list).
 - **Edge colors in wireframe**: when "Faces" is unchecked, edges are drawn in the color of the adjacent face (file color, changed color, or ①'s color).
 - **Closest points**: sample points on ①'s triangles (1/400 of the diagonal apart, up to 4 million) in a KD-tree give 8 candidates, and the exact closest
   point on those triangles (Ericson's method) gives the distance. When the closest point is on an edge or corner, the sign comes from the triangle whose
@@ -2659,11 +2663,12 @@ same schema setting.
 **Settings**: `[cad_viewer]` (`enabled`, `timeout_seconds`, `max_triangles`, `linear_deflection_ratio`, `angular_deflection_deg`, `min_mesh_size`, `analysis_angular_deflection_deg`, `stl_region_angle_deg`, `screenshot_enabled`, `screenshot_long_side_pixels`, `step_write_schema`, `cache_dir`, `cache_max_mb`, `hole_topology_tolerance`, `sew_tolerance`, `sew_on_open`, `hole_normal_angle_deg`, `hole_size_tolerance`, `local_axis_lengths`, `local_axis_length_tolerance`, `local_axis_angle_tolerance_deg`, `surface_analysis`, `reference_deflection_ratio`, `deviation_tolerance`, `datum_pad_radius`, `datum_d_weight`, `datum_hole_edge_fit`, `datum_hole_edge_sigma`, `align_prewarm`, `package_compression`, `parallel_loads`).
 It is registered in `[main_agent_tool_guard] allow_entries` so the main agent can call it directly.
 
-**Timeout**: the viewer waits for "Close" for `[cad_viewer] timeout_seconds` (a timeout only for the 3D viewer, default 3600 seconds); after it the viewer
+**Timeout**: the viewer waits for "Close" for `[cad_viewer] timeout_seconds` (a timeout only for the 3D viewer, default 43200 seconds = 12 hours); after it the viewer
 closes and the AI is told the time ran out (color and display changes are not saved automatically). If the user closes the browser without closing the viewer,
 the reply being generated keeps waiting this long, so no limit (0 or less) is not recommended (the old default was no limit, and waiting work piled up). The viewer
 shows the remaining time when less than 5 minutes are left. When it is shown again on a screen the user comes back to after switching conversations, it waits
-at most this long once more from then (`_ask_relay_helper.py`). The old `[user_response_timeouts] show_cad_viewer_seconds` is used only when `timeout_seconds` is missing.
+at most this long once more from then (`_ask_relay_helper.py`). The conversion before the viewer opens (the subprocess that makes the viewer data) and the export of "Save"
+are also cut off after this many seconds (never shorter than `[scripts] timeout`). The old `[user_response_timeouts] show_cad_viewer_seconds` is used only when `timeout_seconds` is missing.
 It is not given to sub-agents (it shows something on the screen).
 
 **Out of scope**: CadQuery's own assembly files (`.xml`, `.xbf`), other mesh formats such as OBJ, glTF, PLY and 3MF, selecting vertices of STL,
@@ -2812,7 +2817,7 @@ The comments in config.ini are written in Japanese (authoritative). The settings
 | `[user_response_timeouts]` | `ask_user_choice_seconds` | Seconds to wait for a user response to `ask_user_choice` (multiple-choice questions). `0` waits indefinitely | `ASK_USER_CHOICE_TIMEOUT_SECONDS` |
 | `[user_response_timeouts]` | `show_cad_viewer_seconds` | The old waiting time of the 3D viewer. Used only when `[cad_viewer] timeout_seconds` is missing (removed from config.ini). The environment variable `SHOW_CAD_VIEWER_TIMEOUT_SECONDS` still wins over `timeout_seconds` in config.ini when `CAD_VIEWER_TIMEOUT_SECONDS` is not set | `SHOW_CAD_VIEWER_TIMEOUT_SECONDS` |
 | `[cad_viewer]` | `enabled` | Whether the 3D viewer (`show_cad_viewer`) can be used. With `false` the tool returns an error | `CAD_VIEWER_ENABLED` |
-| `[cad_viewer]` | `max_triangles` | Upper limit of triangles sent to the viewer (default 3000000). A B-rep shape over it is tessellated again more coarsely, and it is an error if still over (STL is an error as soon as it is over). 0 or less means no limit. A curved STL with 1,000,000 triangles makes about 500 MB of data, and its conversion takes about 40 seconds and 3-4 GB of memory. If you raise it, also raise `[scripts] timeout` and make sure there is enough memory | `CAD_VIEWER_MAX_TRIANGLES` |
+| `[cad_viewer]` | `max_triangles` | Upper limit of triangles sent to the viewer (default 3000000). A B-rep shape over it is tessellated again more coarsely, and it is an error if still over (STL is an error as soon as it is over). 0 or less means no limit. A curved STL with 1,000,000 triangles makes about 500 MB of data, and its conversion takes about 40 seconds and 3-4 GB of memory. If you raise it, check the conversion time (cut off after `timeout_seconds`) and that there is enough memory | `CAD_VIEWER_MAX_TRIANGLES` |
 | `[cad_viewer]` | `linear_deflection_ratio` | Tolerance when splitting curved surfaces into triangles (ratio to the diagonal length of the shape, default 0.005) | `CAD_VIEWER_LINEAR_DEFLECTION_RATIO` |
 | `[cad_viewer]` | `angular_deflection_deg` | Angular tolerance when splitting curved surfaces into triangles (degrees, default 20). It applies regardless of face size, so use it with `min_mesh_size` | `CAD_VIEWER_ANGULAR_DEFLECTION_DEG` |
 | `[cad_viewer]` | `min_mesh_size` | Minimum triangle edge length when splitting a CAD file into triangles (model units, default 1). Keeps a fine angle from multiplying the triangles of small holes and fillets. Capped at 1% of the model diagonal (so a small part keeps its holes). 0 or less does not use it | `CAD_VIEWER_MIN_MESH_SIZE` |
@@ -2823,7 +2828,7 @@ The comments in config.ini are written in Japanese (authoritative). The settings
 | `[cad_viewer]` | `step_write_schema` | Schema of the STEP file written by "Save": `auto` (the same as the original STEP, AP214 when the original is not STEP or its version is unknown; default), `AP203`, `AP214` or `AP242`. PMI can only be written in AP242 | `CAD_VIEWER_STEP_WRITE_SCHEMA` |
 | `[cad_viewer]` | `cache_dir` | Folder for the cache of viewer data made from CAD files (default `${common_data_dir}/cad_cache`). The same file with the same settings is shown without reading the shape again | `CAD_VIEWER_CACHE_DIR` |
 | `[cad_viewer]` | `cache_max_mb` | Upper limit of the cache's total size (MB, default 2048). Least recently used entries are deleted beyond it. 0 or less disables it | `CAD_VIEWER_CACHE_MAX_MB` |
-| `[cad_viewer]` | `timeout_seconds` | Timeout only for the 3D viewer: seconds to wait for "Close" (default 3600). After it the viewer closes. No limit (0 or less) is not recommended, so that work does not keep waiting after the browser is closed | `CAD_VIEWER_TIMEOUT_SECONDS` |
+| `[cad_viewer]` | `timeout_seconds` | Timeout only for the 3D viewer: seconds to wait for "Close" (default 43200 = 12 hours). After it the viewer closes. Also the limit of the conversion before opening and of the "Save" export (subprocesses; never shorter than `[scripts] timeout`). No limit (0 or less) is not recommended, so that work does not keep waiting after the browser is closed | `CAD_VIEWER_TIMEOUT_SECONDS` |
 | `[cad_viewer]` | `hole_topology_tolerance` | Topology tolerance for finding holes in open surfaces / meshes (model units, default 0.1). Borders with a gap up to it count as connected. 0 or less does not look for holes | `CAD_VIEWER_HOLE_TOPOLOGY_TOLERANCE` |
 | `[cad_viewer]` | `sew_tolerance` | Sewing tolerance for sewing faces (model units, default 0.5). Borders of different faces within it are sewn together. First value of the viewer's "Sew" field | `CAD_VIEWER_SEW_TOLERANCE` |
 | `[cad_viewer]` | `sew_on_open` | Whether to sew with `sew_tolerance` when the viewer opens (default `false`; "Sew" in the viewer can do it later) | `CAD_VIEWER_SEW_ON_OPEN` |

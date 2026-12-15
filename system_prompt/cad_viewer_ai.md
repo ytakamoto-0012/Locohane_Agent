@@ -67,6 +67,10 @@ Operations (fields other than 'op' are optional unless marked required):
     (①②③④; no selection needed: closed shapes face outward and open ones follow the larger area; if one should face the other
     way, flip that model next). Saving writes the reversed faces
 - back_faces {on}: draw the back sides of faces in gray, also over analysis displays (shows which way the normals face)
+- reorder_models {order}: change the order of the models (①②③④) and reopen the viewer. order lists, for the new ①, ②, ...,
+    the current model to put there (0 = ①, 1..3 = ②③④), every open model once: [1, 0, 2] swaps ① and ② ("make ② the base"),
+    [0, 2, 1] swaps ② and ③, [2, 0, 1] puts ③ first, then ①, then ②. Deviations are recomputed against the new ①; selections,
+    colors and this conversation start over, so put it last. To only change which model each split pane shows, use compare {panes}
 - close {message}: close the viewer and return the current selection, measurements and display to the main assistant (put it last;
     operations after it are not run). message: the request for the main assistant, written as the user's request in the user's
     language with what it applies to (e.g. "選んだ面に φ5 の穴を開けて"); leave it out when the user only wants to close the viewer.
