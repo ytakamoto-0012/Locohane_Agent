@@ -349,7 +349,9 @@ export function CadViewerBar() {
           ...(measurements.length ? { measurements } : {})
         })
       }
-      onSwap={(model) => askUser.callback({ submitted: false, selected: [], swap_models: model })}
+      onSwap={(model, inTask) =>
+        askUser.callback({ submitted: false, selected: [], swap_models: model, ...(inTask ? { swap_in_ai_task: true } : {}) })
+      }
     />
   );
   if (props.data_id) {
@@ -474,7 +476,8 @@ interface PanelProps {
   ) => void;
   /** 比較モデル model（0 = ②）を ① にして開き直す（backend が役割を入れ替えたビューア用データを作り、ビューアを出し直す）。 */
   /** model: 「① にする」で選んだ比較モデルの位置（0 = ②）。配列はビューアの AI の reorder_models の新しい並び（0 = ①）。 */
-  onSwap: (model: number | number[]) => void;
+  /** inTask: メインの AI が任せた指示（viewer_ai_instruction）の実行中にビューアの AI が並べ替えた（backend が開き直したビューアで指示の続きを任せる）。 */
+  onSwap: (model: number | number[], inTask?: boolean) => void;
 }
 
 /** 確定・閉じる・保存のときに返す表示の状態（backend は変更があればビューア用データに反映して自動で保存する）。 */
@@ -1081,8 +1084,10 @@ function CadViewerPanel({
   const localAxes = useMemo<CadLocalAxis[]>(() => {
     const out: CadLocalAxis[] = [...(data.localAxes ?? [])];
     comparisons.forEach((c, i) => {
-      const T = compareTransforms.current[i];
-      if (!usable[i] || !T) return;
+      // 変換が無い（偏差を求めていない）モデルは、描くときと同じくそのままの位置（単位行列）。飛ばすと、後ろのモデルの
+      // 座標系の ID が位置合わせの前後で変わってしまう。
+      const T = compareTransforms.current[i] ?? IDENTITY4;
+      if (!usable[i]) return;
       for (const a of c.localAxes ?? []) {
         const move = (v: number[], w: number) => [0, 1, 2].map((r) => T[r][0] * v[0] + T[r][1] * v[1] + T[r][2] * v[2] + T[r][3] * w);
         const unit = (v: number[]) => {
@@ -2458,10 +2463,11 @@ function CadViewerPanel({
       ...(hasReference ? { deviation_tolerance: tolerance } : {})
     };
   };
-  const swap = (model: number | number[]) => {
-    if (closing) return;
+  const swap = (model: number | number[], inTask = false): boolean => {
+    if (closing) return false;
     setClosing('swap');
-    onSwap(model);
+    onSwap(model, inTask);
+    return true;
   };
   /**
    * ビューアを閉じ、選択・色・表示・測った値をメインの AI へ返す（「閉じる」ボタン・ビューアの AI の close 操作）。
@@ -4285,7 +4291,8 @@ function CadViewerPanel({
           // reorder_models 操作: 右のパネルの「① にする」と同じく、backend がモデルを並べ直して開き直す。
           aiReorderRef.current = null;
           if (aiRun.current !== runId) return 'stopped';
-          swap(reorder);
+          // 任された指示の途中なら、backend は開き直したビューアで指示の続きを（自動確定の設定ごと）任せ直す。
+          if (!swap(reorder, from === 'agent')) return 'stopped';
           return 'closed';
         }
         if (done) return 'done';

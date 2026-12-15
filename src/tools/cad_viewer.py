@@ -684,6 +684,8 @@ class _ViewerAiTask:
 
     instruction: str = ""
     auto_confirm: bool = False
+    # 指示の途中でビューアの AI が並べ替えて開き直し、続きを任せ直したもの（もう一度並べ替えても、さらには任せ直さない）。
+    resumed: bool = False
 
 
 async def _show_cad_viewer(
@@ -816,8 +818,6 @@ async def _show_cad_viewer(
         current = [_model_source(data, data_path), *(_comparison_input(c) for c in _comparison_entries(data))]
         new_base = current[order[0]]
         new_models = [current[j] for j in order[1:]]
-        # 任せた指示は開いた最初のビューアで実行済み（または実行中に利用者が入れ替えた）なので、開き直したビューアでは繰り返さない。
-        text = await _show_cad_viewer(question, new_base, "", select, shot, "", new_models, swapped_align)
         moved = [k for k, j in enumerate(order) if j != k]
         if len(moved) == 2 and moved[0] == 0:
             what = f"swapped ① and {_MARKS[moved[1] - 1]}"
@@ -825,6 +825,20 @@ async def _show_cad_viewer(
             what = "reordered the models (" + ", ".join(
                 f"{_ALL_MARKS[j]} -> {_ALL_MARKS[k]}" for k, j in enumerate(order) if j != k
             ) + ")"
+        # 任せた指示は開いた最初のビューアで実行済み（または実行中に利用者が入れ替えた）なので、開き直したビューアでは繰り返さない。
+        # ただし任せた指示の途中でビューアの AI が並べ替えた（reorder_models）ときは、続きを開き直したビューアで任せ直す
+        # （任せ直さないと、自動確定を待つメインの AI が利用者の操作まで止まる）。並べ替えは済んだと添えて、1 回だけにする。
+        resume = _ViewerAiTask()
+        if answer[0].get("swap_in_ai_task") is True and delegate.instruction and not delegate.resumed:
+            resume = _ViewerAiTask(
+                instruction=(
+                    f"{delegate.instruction}\n\n(Already done: the models were reordered as asked ({what}); this viewer was reopened "
+                    "with the new order. Do not reorder them again; do the rest of the request, if any.)"
+                ),
+                auto_confirm=delegate.auto_confirm,
+                resumed=True,
+            )
+        text = await _show_cad_viewer(question, new_base, "", select, shot, "", new_models, swapped_align, resume)
         swapped = (
             f"The user {what} in the viewer: the base model ① (selection; deviations are measured against it) "
             f"is now {new_base}, and the compared models are "

@@ -1655,6 +1655,37 @@ async def test_compare_models_reorder_by_the_viewer_ai(env, tmp_path) -> None:
     assert len(_viewer.echoed) == 1
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("in_task", [True, False])
+async def test_reorder_in_a_delegated_task_resumes_the_task_once(env, tmp_path, in_task) -> None:
+    # 任せた指示（viewer_ai_instruction）の途中でビューアの AI が並べ替えたら、開き直したビューアで続きを（自動確定ごと）
+    # 任せ直す（任せ直さないと、メインの AI が利用者の操作まで止まる）。もう一度並べ替えても、さらには任せ直さない。
+    # 利用者が自分で並べ替えた（swap_in_ai_task が無い）ときは任せ直さない。
+    pos, tris = _box_mesh(40, 20, 10)
+    nominal = _write_stl(tmp_path / "nominal.stl", pos[tris])
+    scan = _write_stl(tmp_path / "scan.stl", (pos * [1.01, 1, 1])[tris])
+    flag = {"swap_in_ai_task": True} if in_task else {}
+
+    async def on_show(props):
+        if len(_viewer.shown) <= 2:
+            _viewer.response = {"submitted": False, "selected": [], "swap_models": [1, 0], **flag}
+        else:
+            _viewer.response = {"submitted": True, "selected": []}
+        return None
+
+    _viewer.on_show = on_show
+    await _call(file_path=nominal, compare_models=[scan], viewer_ai_instruction="② を基準にして", viewer_ai_auto_confirm=True)
+    assert len(_viewer.shown) == 3
+    first, second, third = _viewer.shown
+    assert first["ai_instruction"] == "② を基準にして"
+    if in_task:
+        assert second["ai_instruction"].startswith("② を基準にして") and "Do not reorder them again" in second["ai_instruction"]
+        assert second["ai_auto_confirm"] is True
+    else:
+        assert "ai_instruction" not in second
+    assert "ai_instruction" not in third
+
+
 def test_swap_order_rejects_bad_orders(tmp_path) -> None:
     scan = tmp_path / "scan.stl"
     scan.write_bytes(b"x")
