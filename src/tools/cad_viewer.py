@@ -130,6 +130,15 @@ def _setting(name: str, default: Any) -> Any:
     return getattr(_state._LLM_CONFIG, name, default) if _state._LLM_CONFIG is not None else default
 
 
+def _ai_can_close() -> bool:
+    """AI がビューアを閉じられるか（[cad_viewer] ai_can_close。既定 false）。
+
+    false のときは、ビューアの AI の close 操作と、メインの AI の viewer_ai_auto_confirm（任せた作業の後の自動確定）を
+    どちらも使わない（AI が作業の後に勝手に閉じて利用者が戸惑うことがあったため。閉じるのは利用者の「閉じる」だけ）。
+    """
+    return bool(_setting("cad_viewer_ai_can_close", False))
+
+
 def _options(compare_with: str = "") -> dict[str, Any]:
     out: dict[str, Any] = {
         "linear_deflection_ratio": _setting("cad_viewer_linear_deflection_ratio", 0.005),
@@ -584,7 +593,7 @@ async def show_cad_viewer(
       finished, so the result (selection, viewer_ai_log, measurements) comes back without waiting for the user
       (if that AI could not tell what to do, its question is in viewer_ai_log). If the AI cannot be reached, is
       stopped or reaches its round limit, the viewer stays open for the user. Default false: the user checks
-      the result and confirms.
+      the result and confirms. Ignored (the user closes the viewer) unless config.ini [cad_viewer] ai_can_close=true.
 
     Element IDs are 0-based in CadQuery order: face i is
     `cq.Workplane().add(shape).faces().vals()[i]` (same for edges() / vertices()) for the same shape.
@@ -658,7 +667,11 @@ async def show_cad_viewer(
         not an error: it returns the selection as above.
     """
     shot: dict[str, Any] = {}
-    delegate = _ViewerAiTask(instruction=(viewer_ai_instruction or "").strip()[:_MESSAGE_MAX_CHARS], auto_confirm=bool(viewer_ai_auto_confirm))
+    # [cad_viewer] ai_can_close=false（既定）なら自動確定はしない（利用者が結果を見て閉じる）。
+    delegate = _ViewerAiTask(
+        instruction=(viewer_ai_instruction or "").strip()[:_MESSAGE_MAX_CHARS],
+        auto_confirm=bool(viewer_ai_auto_confirm) and _ai_can_close(),
+    )
     if delegate.auto_confirm and not delegate.instruction:
         return "Error: viewer_ai_auto_confirm needs viewer_ai_instruction (the task for the viewer's AI).", None
     if delegate.instruction and not _setting("cad_viewer_ai_enabled", True):
@@ -1548,6 +1561,12 @@ _AI_WRITE_NOT_APPROVED = (
     "Tell the user that writing files is locked in this conversation: use close with the request as 'message' so the "
     "main assistant makes a plan for it, or ask the user to switch to Edit Automatically if allowed."
 )
+# AI が閉じられないとき（[cad_viewer] ai_can_close=false）の同じエラー。
+_AI_WRITE_NOT_APPROVED_NO_CLOSE = (
+    "Error: cannot write because the plan of this conversation is not approved (Plan Mode). Do not try again. "
+    "Tell the user that writing files is locked in this conversation: they can press Close and ask the main assistant "
+    "in the chat so it makes a plan for it, or switch to Edit Automatically if allowed."
+)
 
 
 def _clip_text(text: str, limit: int) -> str:
@@ -1686,7 +1705,7 @@ async def _run_viewer_ai_tool(tool_obj: Any, args: Any, target: _SaveTarget) -> 
     text = out if isinstance(out, str) else json.dumps(out, ensure_ascii=False, default=str)
     if text.startswith(_NOT_APPROVED_PREFIX):
         # Write・Edit の「計画が承認されていない」は、サブエージェント向けの文面（委譲元へ報告する）なので言い換える。
-        return _AI_WRITE_NOT_APPROVED, None
+        return (_AI_WRITE_NOT_APPROVED if _ai_can_close() else _AI_WRITE_NOT_APPROVED_NO_CLOSE), None
     return _clip_text(text, _AI_TOOL_RESULT_MAX_CHARS), None
 
 
@@ -1901,6 +1920,7 @@ async def _viewer_ai_step_core(payload: dict[str, Any]) -> tuple[dict[str, Any],
     sent_base = base
     log, base = await _viewer_ai_compacted(target, entries, base, role)
     kinds = {"system": SystemMessage, "user": HumanMessage, "assistant": AIMessage}
+    allow_close = _ai_can_close()
     context = viewer_ai.context_text(payload.get("context"))
     images, image_note = await _viewer_ai_images(target, log)
     skill_roots, skills = await asyncio.to_thread(_viewer_ai_skills)
@@ -1927,7 +1947,7 @@ async def _viewer_ai_step_core(payload: dict[str, Any]) -> tuple[dict[str, Any],
     def messages_for(with_images: list[tuple[str, str]], note: str) -> list[Any]:
         return [
             kinds[m["role"]](content=m["content"])
-            for m in viewer_ai.build_messages(log, context, with_images, note, extra_system, _state._LLM_CONFIG)
+            for m in viewer_ai.build_messages(log, context, with_images, note, extra_system, _state._LLM_CONFIG, allow_close)
         ]
 
     model = None
@@ -1937,7 +1957,7 @@ async def _viewer_ai_step_core(payload: dict[str, Any]) -> tuple[dict[str, Any],
         model = await build_model(_state._LLM_CONFIG, role=role)
         # llama-server は特定の関数名を指す tool_choice を無視するので、"required" にして本文だけの返事（何もしない）を減らす
         # （src/context_compaction.py の force_thread_note と同じ）。
-        bound = model.bind_tools([viewer_ai.tool_schema(), *viewer_tools], tool_choice="required")
+        bound = model.bind_tools([viewer_ai.tool_schema(allow_close), *viewer_tools], tool_choice="required")
         try:
             response = await bound.ainvoke(messages_for(images, image_note))
             await record_llm_usage("cad_viewer_ai", role, getattr(response, "usage_metadata", None))
@@ -1986,7 +2006,7 @@ async def _viewer_ai_step_core(payload: dict[str, Any]) -> tuple[dict[str, Any],
     usage = getattr(response, "usage_metadata", None)
     target.ai_last_usage = dict(usage) if isinstance(usage, dict) else None
     step_calls = [c for c in (getattr(response, "tool_calls", None) or []) if isinstance(c, dict) and c.get("name") == "viewer_step"]
-    step = viewer_ai.parse_step(step_calls, getattr(response, "content", "") if not found or step_calls else "")
+    step = viewer_ai.parse_step(step_calls, getattr(response, "content", "") if not found or step_calls else "", allow_close)
     if found:
         # ツールの結果をまだ見ていないので、終えずにもう 1 周させる。
         step["done"] = False

@@ -2063,6 +2063,9 @@ three.js はビューアを開いたときだけ読み込む（`frontend/src/com
 - **閉じる**: ビューアの下の「閉じる」で、選択・色の変更・測った値をメインの AI へ返してビューアを閉じる（エラーにはならない。キャンセルは無い）。
   メインの AI への指示の入力欄は無く、右のパネルの AI に頼む: 形の変更（例:「選んだ面に φ5 の穴を開けて」）などビューアの AI にできない依頼は、
   その AI が対象を選んでから `close` 操作（`message` にメインの AI への依頼）でビューアを閉じ、選択と一緒に渡す。「閉じて」と頼めば `message` 無しで閉じる。
+  ただし AI が閉じるのは `[cad_viewer] ai_can_close=true` のときだけ（既定 false: AI が作業の後に勝手に閉じて戸惑うことがあったため）。false のときは
+  `close` 操作を AI に見せず（返してきても捨てる）、AI は対象を選んで「閉じる」を押してからチャットで頼むよう返事で案内する。メインの AI の
+  `viewer_ai_auto_confirm` も無視し、閉じるのは利用者の「閉じる」だけになる。
   `message` は戻り値の先頭に `user_instruction` として入り、チャットにも選択と一緒に残る（4000 文字まで）。
   `message` があるときは（`[cad_viewer].screenshot_enabled` が true のとき）、閉じた瞬間のビューアの画面（選んだ要素の強調を含む）を長辺 `[cad_viewer].screenshot_long_side_pixels`（既定 512）の
   PNG に縮めて撮り、このスレッドの `_tmp_` フォルダの `cad_screenshot_<日時>.png` に保存して `@N` に登録する。戻り値の `screenshot` にその `@N` が入り、
@@ -2179,7 +2182,7 @@ three.js はビューアを開いたときだけ読み込む（`frontend/src/com
     「選択・表示はその操作を含む今の状態で、やり直さない」と伝える。`close` は操作の並びの最後に置く（後ろの操作は当てない）。
   - **メインの AI からの委譲**: メインの AI は `show_cad_viewer` の `viewer_ai_instruction` に指示を書いて、ビューアの操作をこの AI に任せられる
     （サブエージェントへの委譲と同じ）。指示は props の `ai_instruction` でブラウザへ渡り、ビューアの準備ができた時点で 1 回だけ、利用者が送ったときと
-    同じループで実行する（会話の窓には「メイン AI」の発言として出る）。`viewer_ai_auto_confirm=true` なら、AI が `done` で終えたところで
+    同じループで実行する（会話の窓には「メイン AI」の発言として出る）。`viewer_ai_auto_confirm=true`（`[cad_viewer] ai_can_close=true` のときだけ有効）なら、AI が `done` で終えたところで
     描き直しを待って自動で確定し（`ai_auto_confirmed`）、戻り値は `status: "done_by_viewer_ai"` と、結果を確かめて続ける旨の `next_step` になる。
     AI を呼べない・停止・上限に達したときは確定せず、利用者が続きを指示するか確定する。`[cad_viewer] ai_enabled=false` のときに指示を渡すと、
     ビューアを出さずにエラーを返す。①と比較モデルの入れ替えで開き直したビューアでは、指示を繰り返さない。
@@ -2283,7 +2286,8 @@ three.js はビューアを開いたときだけ読み込む（`frontend/src/com
 - **座標系（ローカル AXIS）**: モデルの中に、1 点から互いに直交して伸びる長さ 100・200・300 の直線（`[cad_viewer] local_axis_lengths`。X・Y・Z の順）が
   あれば、それをローカル座標系として見つけ（共有する端点が原点、各線の先への向きが X'・Y'・Z'）、ツールバーの「座標系」でワールドと切り替えられる。
   長さと端点の一致は `local_axis_length_tolerance`（既定 0.1）、直交は `local_axis_angle_tolerance_deg`（既定 0.5 度）以内で見る。直線のエッジから
-  探すので B-rep（STEP・IGES・BREP・DXF・CadQuery コード）で使える（STL には線が無い）。ローカルにすると、原点に X'・Y'・Z' の軸を描き、
+  探すので B-rep（STEP・IGES・BREP・DXF・CadQuery コード）で使える（STL には線が無い）。同じ直線の上で端と端がつながる線も 1 本とみなす
+  （IGES の面の縫い合わせで、重なった別の線の端点の位置で 100 の線が 50 + 50 に分かれていても見つける）。ローカルにすると、原点に X'・Y'・Z' の軸を描き、
   視点のボタン（`XY+'` 等）・左下の軸・ホバーや選択中の座標・計測の ΔX'・ΔY'・ΔZ' がその座標系になる。確定すると戻り値に `local_axis`
   （原点と単位ベクトル、変換式 local = [x·(p−o), y·(p−o), z·(p−o)]）が入り、選択結果ファイルの各要素と計測に、点・向きをローカル座標にした
   `local` を添える（元のワールド座標の値はそのまま）。3 本が左手系なら選択肢に「（左手系）」と出し、AI へも注意を返す。見つかった座標系は
@@ -2992,6 +2996,7 @@ Claude Code から `/tune-prompt system_prompt` のように実行する。
 | `[cad_viewer]` | `parallel_loads` | 比較モデルのあるビューアで、① ② ③ ④ と偏差を測る ① の細かい三角形を同時に作る数の上限（既定 3。メモリーが足りなければ下げる。1 で 1 つずつ） | `CAD_VIEWER_PARALLEL_LOADS` |
 | `[cad_viewer]` | `ai_enabled` | ビューアの右のパネルの「AI」（指示した操作を AI がビューアで実行する）を出すか（既定 true） | `CAD_VIEWER_AI_ENABLED` |
 | `[cad_viewer]` | `ai_model_role` | その AI が使う接続先（`main` = `[llm] url`、`sub` = `[llm] sub_url`。無ければ url と同じ。既定 sub） | `CAD_VIEWER_AI_MODEL_ROLE` |
+| `[cad_viewer]` | `ai_can_close` | AI がビューアを閉じられるか（ビューアの AI の `close` 操作と、メインの AI の `viewer_ai_auto_confirm`。既定 false = 利用者だけが閉じる） | `CAD_VIEWER_AI_CAN_CLOSE` |
 | `[cad_viewer]` | `max_iterations` | 右のパネルの AI が 1 回の指示で回す周回の上限（1 周は AI を 1 回呼んで、ビューアを操作するかツールを使う。サブエージェントの ReAct ループの 1 周と同じ数え方。`[subagent] max_iterations` はプロンプトのバッチサイズも兼ねるので分けている。1 以上、既定 100） | `CAD_VIEWER_MAX_ITERATIONS` |
 | `[cad_viewer]` | `ai_screenshot_long_side_pixels` | その AI が `screenshot` で撮った画面を、次の手番に画像として見せるときの長辺（既定 768。0 で見せない。画像を読めないモデルではそうする） | `CAD_VIEWER_AI_SCREENSHOT_LONG_SIDE_PIXELS` |
 | `[cad_viewer]` | `ai_skills_dir` | その AI 専用のスキルの置き場（既定 `["${common_data_dir}/cad_viewer_skills"]`。`project_locohane_dir` と同じリスト形式で複数指定でき、同じ名前はリストの後方を優先。存在しないフォルダは無視。空で使わない）。同梱スキル（`skills/`）は無条件ですべて使え、同じ名前ならこちらが優先 | `CAD_VIEWER_AI_SKILLS_DIR` |

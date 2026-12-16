@@ -264,7 +264,7 @@ def test_context_trims_the_model_lists_and_keeps_the_state() -> None:
 
 
 def test_tool_schema_lists_every_op() -> None:
-    schema = viewer_ai.tool_schema()
+    schema = viewer_ai.tool_schema(allow_close=True)
     # 操作ごとに op と受け付ける項目を並べる（llama-server が出力を縛るので、小さいモデルでも項目を取り違えない）。
     variants = schema["function"]["parameters"]["properties"]["actions"]["items"]["anyOf"]
     ops = [v["properties"]["op"]["enum"][0] for v in variants]
@@ -357,9 +357,29 @@ def test_prompts_are_read_from_the_system_prompt_folder(tmp_path) -> None:
 
 def test_close_op_passes_a_message_to_the_main_ai() -> None:
     # close: ビューアを閉じて、選択と一緒にメインの AI への依頼（message）を返す（形の変更などビューアの AI ではできないもの）。
-    actions, dropped = viewer_ai.validate_actions([{"op": "close", "message": "選んだ面に φ5 の穴を開けて"}, {"op": "close"}, {"op": "close", "message": 5}])
+    # [cad_viewer] ai_can_close=true のときだけ。
+    actions, dropped = viewer_ai.validate_actions(
+        [{"op": "close", "message": "選んだ面に φ5 の穴を開けて"}, {"op": "close"}, {"op": "close", "message": 5}], allow_close=True
+    )
     assert actions[:2] == [{"op": "close", "message": "選んだ面に φ5 の穴を開けて"}, {"op": "close"}]
-    assert "close" in viewer_ai.system_prompt() and "instruction box" not in viewer_ai.system_prompt()
+    prompt = viewer_ai.system_prompt(allow_close=True)
+    assert "- close {message}" in prompt and "instruction box" not in prompt and "<!--" not in prompt
+
+
+def test_close_op_is_off_by_default() -> None:
+    # 既定（ai_can_close=false）では AI に close を見せず、返してきても捨てる（AI が勝手にビューアを閉じないように）。
+    actions, dropped = viewer_ai.validate_actions([{"op": "fit"}, {"op": "close", "message": "穴を開けて"}])
+    assert actions == [{"op": "fit"}]
+    assert len(dropped) == 1 and "Close button" in dropped[0]
+    ops = {a["properties"]["op"]["enum"][0] for a in viewer_ai.tool_schema()["function"]["parameters"]["properties"]["actions"]["items"]["anyOf"]}
+    assert "close" not in ops and "fit" in ops
+    ops_on = {a["properties"]["op"]["enum"][0] for a in viewer_ai.tool_schema(True)["function"]["parameters"]["properties"]["actions"]["items"]["anyOf"]}
+    assert "close" in ops_on
+    prompt = viewer_ai.system_prompt()
+    assert "- close {message}" not in prompt and "use close" not in prompt and "<!--" not in prompt
+    assert "Close button" in prompt
+    step = viewer_ai.parse_step([{"name": "viewer_step", "args": {"actions": [{"op": "close"}], "reply": "閉じます", "done": True}}], "")
+    assert step["actions"] == [] and step["dropped"]
 
 
 def test_validate_actions_reorder_models_needs_a_permutation() -> None:

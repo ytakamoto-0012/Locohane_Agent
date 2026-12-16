@@ -30,8 +30,9 @@ STL を同じ処理で扱う。run_cad.py が形をビューア用データに�
    縫い合わせていない面は面ごとに表裏がそろっていないことがあるので、ビューアは向きの差を符号によらずに比べる。
 
 ローカル AXIS（``localAxes``）: 直線のエッジのうち長さが X・Y・Z の長さ（既定 100・200・300）に許容差以内で合う 3 本が、
-1 つの端点を共有して互いに直交するもの。共有する端点を原点、そこから各線の先への向きを X・Y・Z とする
-（直交からのずれは Gram-Schmidt で直した正規直交基底にする。左手系なら rightHanded: false）。
+1 つの端点を共有して互いに直交するもの。同じ直線の上で端と端がつながるエッジの連なりも 1 本とみなす（重なった線の端点で
+縁が切られて 50 + 50 のように分かれていても見つける。``edges`` はその 3 本を作るエッジの ID をすべて並べたもの）。
+共有する端点を原点、そこから各線の先への向きを X・Y・Z とする（直交からのずれは Gram-Schmidt で直した正規直交基底にする。左手系なら rightHanded: false）。
 """
 
 from __future__ import annotations
@@ -927,32 +928,29 @@ def find_local_axes(
     length_tolerance: float = DEFAULT_AXIS_LENGTH_TOLERANCE,
     angle_tolerance_deg: float = DEFAULT_AXIS_ANGLE_TOLERANCE_DEG,
 ) -> list[dict[str, Any]]:
-    """長さ lengths（X・Y・Z の順）の直線のエッジ 3 本が 1 つの端点を共有して直交するものを、ローカル座標系として返す。"""
+    """長さ lengths（X・Y・Z の順）の直線 3 本が 1 つの端点を共有して直交するものを、ローカル座標系として返す。
+
+    1 本の線は、1 本の直線のエッジか、同じ直線の上で端と端がつながる直線のエッジの連なり（_axis_line_candidates）。
+    """
     tol = max(float(length_tolerance), 1e-9)
     sin_tol = math.sin(math.radians(max(float(angle_tolerance_deg), 0.0)))
-    cands: list[list[tuple[int, np.ndarray, np.ndarray]]] = [[], [], []]
-    for e in edges:
-        if e.get("geomType") != "LINE" or "start" not in e or "end" not in e:
-            continue
-        s, t = np.asarray(e["start"], float), np.asarray(e["end"], float)
-        length = float(np.linalg.norm(t - s))
-        for k, target in enumerate(lengths):
-            if abs(length - float(target)) <= tol:
-                cands[k].append((int(e["id"]), s, t))
+    cands = _axis_line_candidates(edges, lengths, tol, sin_tol)
     if not all(cands):
         return []
 
-    def ends(items: list[tuple[int, np.ndarray, np.ndarray]]) -> dict[tuple[int, int, int], list[tuple[int, np.ndarray, np.ndarray]]]:
-        grid: dict[tuple[int, int, int], list[tuple[int, np.ndarray, np.ndarray]]] = {}
-        for eid, s, t in items:
+    Item = tuple[tuple[int, ...], np.ndarray, np.ndarray]
+
+    def ends(items: list[Item]) -> dict[tuple[int, int, int], list[Item]]:
+        grid: dict[tuple[int, int, int], list[Item]] = {}
+        for ids, s, t in items:
             for p, q in ((s, t), (t, s)):
                 key = tuple(np.floor(p / tol).astype(np.int64).tolist())
-                grid.setdefault(key, []).append((eid, p, q))  # type: ignore[arg-type]
+                grid.setdefault(key, []).append((ids, p, q))  # type: ignore[arg-type]
         return grid
 
     y_ends, z_ends = ends(cands[1]), ends(cands[2])
 
-    def near(grid, p: np.ndarray) -> Iterable[tuple[int, np.ndarray, np.ndarray]]:
+    def near(grid, p: np.ndarray) -> Iterable[Item]:
         c = np.floor(p / tol).astype(np.int64)
         for dx in (-1, 0, 1):
             for dy in (-1, 0, 1):
@@ -962,18 +960,18 @@ def find_local_axes(
                             yield item
 
     out: list[dict[str, Any]] = []
-    seen: set[tuple[int, int, int]] = set()
+    seen: set[tuple[tuple[int, ...], tuple[int, ...], tuple[int, ...]]] = set()
     for ex, s, t in cands[0]:
         for p, q in ((s, t), (t, s)):
             dx = _unit(q - p)
             for ey, py, qy in near(y_ends, p):
-                if ey == ex:
+                if set(ey) & set(ex):
                     continue
                 dy = _unit(qy - py)
                 if abs(float(dx @ dy)) > sin_tol:
                     continue
                 for ez, pz, qz in near(z_ends, p):
-                    if ez in (ex, ey):
+                    if set(ez) & (set(ex) | set(ey)):
                         continue
                     dz = _unit(qz - pz)
                     if abs(float(dx @ dz)) > sin_tol or abs(float(dy @ dz)) > sin_tol:
@@ -982,10 +980,88 @@ def find_local_axes(
                     if key in seen:
                         continue
                     seen.add(key)
-                    out.append(_axis_info(len(out), (p + py + pz) / 3, dx, dy, dz, key))
+                    out.append(_axis_info(len(out), (p + py + pz) / 3, dx, dy, dz, [*ex, *ey, *ez]))
                     if len(out) >= LOCAL_AXES_MAX:
                         return out
     return out
+
+
+# ローカル AXIS の 1 本の線としてつなぐ、直線のエッジの数の上限（細かく分かれた線で探す数が増えすぎないように）。
+_AXIS_CHAIN_MAX_EDGES = 32
+
+
+def _axis_line_candidates(
+    edges: list[dict], lengths: Sequence[float], tol: float, sin_tol: float
+) -> list[list[tuple[tuple[int, ...], np.ndarray, np.ndarray]]]:
+    """X・Y・Z の長さごとに、ローカル AXIS の線になりうるもの（エッジの ID の組・始点・終点）を返す。
+
+    1 本のエッジのほか、同じ直線の上で端と端がつながるエッジの連なりも 1 本の線とみなす。IGES の面の縫い合わせ
+    （src/cad/export_mesh.py の _sew）は、重なった別の線の端点の位置で縁を切るので、100 の線に短い線（または端点が
+    途中に来る長い線）が重なっていると 50 + 50 のように分かれる。元の CAD で辺が分かれているときも同じ。
+    ID の組は昇順（両端から同じ連なりを見つけても 1 つにする）。
+    """
+    targets = [float(x) for x in lengths]
+    limit = max(targets) + tol
+    lines: list[tuple[int, np.ndarray, np.ndarray]] = []
+    for e in edges:
+        if e.get("geomType") != "LINE" or "start" not in e or "end" not in e:
+            continue
+        s, t = np.asarray(e["start"], float), np.asarray(e["end"], float)
+        length = float(np.linalg.norm(t - s))
+        if 0 < length <= limit:
+            lines.append((int(e["id"]), s, t))
+    grid: dict[tuple[int, ...], list[tuple[int, np.ndarray, np.ndarray]]] = {}
+    for eid, s, t in lines:
+        for p, q in ((s, t), (t, s)):
+            grid.setdefault(tuple(np.floor(p / tol).astype(np.int64).tolist()), []).append((eid, p, q))
+
+    def starting_at(p: np.ndarray) -> Iterable[tuple[int, np.ndarray, np.ndarray]]:
+        c = np.floor(p / tol).astype(np.int64)
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for dz in (-1, 0, 1):
+                    for item in grid.get((int(c[0] + dx), int(c[1] + dy), int(c[2] + dz)), ()):
+                        if float(np.linalg.norm(item[1] - p)) <= tol:
+                            yield item
+
+    cands: list[list[tuple[tuple[int, ...], np.ndarray, np.ndarray]]] = [[], [], []]
+    found: set[tuple[int, tuple[int, ...]]] = set()
+
+    def record(ids: list[int], start: np.ndarray, end: np.ndarray) -> None:
+        length = float(np.linalg.norm(end - start))
+        for k, target in enumerate(targets):
+            if abs(length - target) <= tol:
+                key = tuple(sorted(ids))
+                if (k, key) not in found:
+                    found.add((k, key))
+                    cands[k].append((key, start, end))
+
+    for eid, s, t in lines:
+        for start, first_end in ((s, t), (t, s)):
+            d = _unit(first_end - start)
+            # 深さ優先で、同じ直線の上を先へ延ばす（start から見て先へ進むエッジだけ）。
+            stack: list[tuple[list[int], np.ndarray]] = [([eid], first_end)]
+            while stack:
+                ids, end = stack.pop()
+                record(ids, start, end)
+                if len(ids) >= _AXIS_CHAIN_MAX_EDGES:
+                    continue
+                reach = float((end - start) @ d)
+                for nid, np_, nq in starting_at(end):
+                    if nid in ids:
+                        continue
+                    step = nq - np_
+                    ahead = float(step @ d)
+                    if ahead <= 0 or float(np.linalg.norm(np.cross(_unit(step), d))) > sin_tol:
+                        continue
+                    if reach + ahead > limit:
+                        continue
+                    # 連なりの先が start からの直線を外れていかないように（小さなずれが積み重ならないように）。
+                    off = (nq - start) - d * float((nq - start) @ d)
+                    if float(np.linalg.norm(off)) > tol:
+                        continue
+                    stack.append((ids + [nid], nq))
+    return cands
 
 
 def _unit(v: np.ndarray) -> np.ndarray:
@@ -993,7 +1069,7 @@ def _unit(v: np.ndarray) -> np.ndarray:
     return v / n if n > 0 else v
 
 
-def _axis_info(idx: int, origin: np.ndarray, dx: np.ndarray, dy: np.ndarray, dz: np.ndarray, edge_ids: tuple[int, int, int]) -> dict[str, Any]:
+def _axis_info(idx: int, origin: np.ndarray, dx: np.ndarray, dy: np.ndarray, dz: np.ndarray, edge_ids: Sequence[int]) -> dict[str, Any]:
     right = float(np.cross(dx, dy) @ dz) > 0
     x = dx
     y = _unit(dy - x * float(dy @ x))

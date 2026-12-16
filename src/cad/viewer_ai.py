@@ -299,7 +299,17 @@ _REQUIRED: dict[str, tuple[str, ...]] = {
 }
 
 
-def action_schema() -> dict[str, Any]:
+# AI がビューアを閉じる操作。[cad_viewer] ai_can_close が false（既定）のときは AI に見せず、返してきても捨てる
+# （AI が作業の後に勝手に閉じて利用者が戸惑うことがあったため。閉じるのは利用者の「閉じる」だけにする）。
+CLOSE_OP = "close"
+
+
+def _ops(allow_close: bool) -> dict[str, dict[str, str]]:
+    """AI に使わせる操作（allow_close が false なら close を除く）。"""
+    return _OPS if allow_close else {op: spec for op, spec in _OPS.items() if op != CLOSE_OP}
+
+
+def action_schema(allow_close: bool = False) -> dict[str, Any]:
     """actions の 1 つの JSON Schema（操作ごとに op と受け付ける項目を並べた anyOf）。"""
     return {
         "anyOf": [
@@ -309,12 +319,12 @@ def action_schema() -> dict[str, Any]:
                 "required": ["op", *_REQUIRED.get(op, ())],
                 "additionalProperties": False,
             }
-            for op, spec in _OPS.items()
+            for op, spec in _ops(allow_close).items()
         ]
     }
 
 
-def tool_schema() -> dict[str, Any]:
+def tool_schema(allow_close: bool = False) -> dict[str, Any]:
     """LLM に呼ばせる 1 つの関数（viewer_step）の OpenAI 形式の定義。"""
     return {
         "type": "function",
@@ -331,7 +341,7 @@ def tool_schema() -> dict[str, Any]:
                     "actions": {
                         "type": "array",
                         "description": "Operations to run in order (see the system message for the list). Empty to only reply.",
-                        "items": action_schema(),
+                        "items": action_schema(allow_close),
                     },
                     "reply": {"type": "string", "description": "A short message for the user, in the user's language."},
                     "done": {
@@ -363,9 +373,17 @@ def _prompt_text(name: str, config: Any = None) -> str:
     return path.read_text(encoding="utf-8")
 
 
-def system_prompt(config: Any = None) -> str:
+# システムの指示のうち、close を使わせるときだけ（<!-- close -->〜<!-- /close -->）・使わせないときだけ
+# （<!-- no-close -->〜<!-- /no-close -->）残す部分。印の行は消す。
+_CLOSE_BLOCK = re.compile(r"^<!-- (no-close|close) -->\n(.*?)^<!-- /\1 -->\n?", re.S | re.M)
+
+
+def system_prompt(config: Any = None, allow_close: bool = False) -> str:
     """ビューアの AI のシステムの指示（system_prompt/cad_viewer_ai.md）。"""
-    return _prompt_text(SYSTEM_PROMPT_FILE, config).rstrip("\n")
+    text = _prompt_text(SYSTEM_PROMPT_FILE, config)
+    keep = "close" if allow_close else "no-close"
+    text = _CLOSE_BLOCK.sub(lambda m: m.group(2) if m.group(1) == keep else "", text)
+    return text.rstrip("\n")
 
 
 # Write / Edit を持たせるときに {{write}} へ入れる説明（書ける場所と、計画の承認が要ること）。
@@ -527,6 +545,7 @@ def build_messages(
     image_note: str = "",
     extra_system: str = "",
     config: Any = None,
+    allow_close: bool = False,
 ) -> list[dict[str, Any]]:
     """LLM に渡すメッセージ（role・content の dict の並び。呼ぶ側で LangChain のメッセージにする）。
 
@@ -539,8 +558,9 @@ def build_messages(
         image_note: 画像を見せられなかったときに最後の発言へ足す一文。
         extra_system: システムの指示の後ろに足す説明（ツールの説明。tools_note）。
         config: アプリの設定（システムの指示の置き場。system_prompt）。
+        allow_close: AI に close（ビューアを閉じる）を使わせるか（[cad_viewer] ai_can_close）。
     """
-    messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt(config) + extra_system}]
+    messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt(config, allow_close) + extra_system}]
     turns: list[dict[str, str]] = []
     for item in log:
         role = "assistant" if item["role"] == "ai" else "user"
@@ -769,8 +789,8 @@ def _arg(kind: str, v: Any) -> Any:
     return None
 
 
-def validate_actions(raw: Any) -> tuple[list[dict[str, Any]], list[str]]:
-    """LLM が返した操作の並びを確かめる。
+def validate_actions(raw: Any, allow_close: bool = False) -> tuple[list[dict[str, Any]], list[str]]:
+    """LLM が返した操作の並びを確かめる（allow_close が false なら close も捨てる）。
 
     Returns:
         (受け付けた操作, 捨てた操作の理由)。知らない操作・必須の引数が無い操作は捨て、知らない引数・型の違う引数は外す。
@@ -786,6 +806,9 @@ def validate_actions(raw: Any) -> tuple[list[dict[str, Any]], list[str]]:
             dropped.append(f"#{i + 1}: not an object")
             continue
         op = item.get("op")
+        if isinstance(op, str) and op.strip() == CLOSE_OP and not allow_close:
+            dropped.append(f"#{i + 1}: close is not available: the user closes the viewer with the Close button")
+            continue
         if not isinstance(op, str) or op.strip() not in _OPS:
             dropped.append(f"#{i + 1}: unknown op {op!r}")
             continue
@@ -879,7 +902,7 @@ def _json_in_text(text: str) -> dict[str, Any] | None:
     return obj if isinstance(obj, dict) else None
 
 
-def parse_step(tool_calls: list[dict[str, Any]] | None, content: Any) -> dict[str, Any]:
+def parse_step(tool_calls: list[dict[str, Any]] | None, content: Any, allow_close: bool = False) -> dict[str, Any]:
     """LLM の応答（tool_calls と本文）から、ブラウザへ返す 1 手（actions・reply・done・dropped）を作る。
 
     関数を複数回呼んでいたら、操作はつなげ、返事は最後のものを使い、done はどれか 1 つでも false なら false。
@@ -903,7 +926,7 @@ def parse_step(tool_calls: list[dict[str, Any]] | None, content: Any) -> dict[st
     whole_dropped = False
     for args in args_list:
         raw = args.get("actions")
-        acts, drops = validate_actions(raw)
+        acts, drops = validate_actions(raw, allow_close)
         n_raw = len(raw) if isinstance(raw, list) else (1 if isinstance(raw, dict) else 0)
         if n_raw > len(acts):
             whole_dropped = True

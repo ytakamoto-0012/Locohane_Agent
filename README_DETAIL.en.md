@@ -1983,7 +1983,9 @@ and does not stop at the top or bottom; in exchange, the up direction is not kep
 - **Close**: "Close" under the viewer returns the selection, color changes and measurements to the main AI and closes the viewer (not an error; there is no Cancel).
   There is no instruction box for the main AI; ask the AI in the right panel instead: for a request it cannot do in the viewer (e.g. "make a 5 mm hole in the
   selected face"), that AI selects the target and closes the viewer with the `close` op, with the request for the main AI in `message`. Asked to "close",
-  it closes without `message`. `message` comes first in the return value as `user_instruction` and stays in the chat with the selection (up to 4000 characters).
+  it closes without `message`. The AI closes the viewer only with `[cad_viewer] ai_can_close=true` (default false, because the AI closing it on its own after a
+  task confused users): with false the `close` op is not offered to the AI (and dropped if it sends one), the AI selects the target and tells the user to press
+  Close and ask in the chat, and the main AI's `viewer_ai_auto_confirm` is ignored, so only the user closes the viewer. `message` comes first in the return value as `user_instruction` and stays in the chat with the selection (up to 4000 characters).
   With a `message` (and `[cad_viewer].screenshot_enabled` true), the viewer screen at the moment of closing (selected elements highlighted) is captured as a PNG whose long side is
   `[cad_viewer].screenshot_long_side_pixels` (default 512), saved to `cad_screenshot_<date time>.png` in this thread's `_tmp_` folder and registered as an `@N`.
   The return value has that `@N` as `screenshot`, and the image is shown to the LLM the same way as `analyze_image` (an image message right after the tool result).
@@ -2087,7 +2089,7 @@ and does not stop at the top or bottom; in exchange, the up direction is not kep
     of operations (operations after it are not run).
   - **Delegation from the main agent**: the main agent can hand viewer operations to this AI with `viewer_ai_instruction` of `show_cad_viewer`
     (like delegating to a sub-agent). The instruction goes to the browser as the prop `ai_instruction` and runs once, as soon as the viewer is ready, in the
-    same loop as a request the user sends (the chat window shows it as from "Main AI"). With `viewer_ai_auto_confirm=true`, when the AI ends with `done`
+    same loop as a request the user sends (the chat window shows it as from "Main AI"). With `viewer_ai_auto_confirm=true` (only with `[cad_viewer] ai_can_close=true`), when the AI ends with `done`
     the viewer waits for the redraw and confirms automatically (`ai_auto_confirmed`); the result then has `status: "done_by_viewer_ai"` and a `next_step`
     telling the main agent to check the result and continue. If the AI cannot be reached, is stopped or reaches the round limit, the viewer is not
     confirmed and the user continues. With `[cad_viewer] ai_enabled=false`, an instruction makes the tool return an error without showing the viewer.
@@ -2197,7 +2199,8 @@ and does not stop at the top or bottom; in exchange, the up direction is not kep
   right angles from one point, they are found as a local coordinate system (the shared end is the origin, the directions to the far ends are X', Y', Z'), and
   "Coordinates" in the toolbar switches between it and World. Lengths and the shared end are checked within `local_axis_length_tolerance` (default 0.1), and
   right angles within `local_axis_angle_tolerance_deg` (default 0.5 degrees). It looks at straight edges, so it works for B-rep (STEP, IGES, BREP, DXF, CadQuery
-  code; STL has no lines). In local coordinates the viewer draws X', Y', Z' axes at the origin, and the view buttons (`XY+'` etc.), the axes at the bottom left,
+  code; STL has no lines). Collinear lines joined end to end count as one line (sewing IGES faces cuts
+  a 100 line into 50 + 50 where another overlapping line ends, and it is still found). In local coordinates the viewer draws X', Y', Z' axes at the origin, and the view buttons (`XY+'` etc.), the axes at the bottom left,
   the coordinates shown on hover / for the selection and the ΔX', ΔY', ΔZ' of measurements use that system. On confirm the result has `local_axis` (origin,
   unit vectors and the formula local = [x·(p−o), y·(p−o), z·(p−o)]), and each element in the selection file and each measurement gets `local` with its points
   and directions in local coordinates (the world values stay as they are). A left-handed set is marked "(left-handed)" and the AI is warned. In comparison mode, systems given by three lines in a compared model (② ③ ④) are
@@ -2843,6 +2846,7 @@ The comments in config.ini are written in Japanese (authoritative). The settings
 | `[cad_viewer]` | `parallel_loads` | In a viewer with compared models, how many of ① ② ③ ④ and the fine triangles of ① for deviations are made at the same time (default 3; lower it when memory runs short; 1 makes them one at a time) | `CAD_VIEWER_PARALLEL_LOADS` |
 | `[cad_viewer]` | `ai_enabled` | Whether to show the "AI" in the viewer's right panel (the AI runs the operations you ask for in the viewer; default true) | `CAD_VIEWER_AI_ENABLED` |
 | `[cad_viewer]` | `ai_model_role` | The connection that AI uses (`main` = `[llm] url`, `sub` = `[llm] sub_url`, the same as url if not set; default sub) | `CAD_VIEWER_AI_MODEL_ROLE` |
+| `[cad_viewer]` | `ai_can_close` | Whether the AI can close the viewer (the viewer AI's `close` op and the main AI's `viewer_ai_auto_confirm`; default false = only the user closes it) | `CAD_VIEWER_AI_CAN_CLOSE` |
 | `[plan]` | `allow_badge_unlock` | Whether to allow switching the Plan Mode badge both ways | `PLAN_ALLOW_BADGE_UNLOCK` |
 | `[plan]` | `reset_approval_on_recreate` | Whether to reset `plan_approved` unconditionally back to Plan Mode when `create_plan` is called again in the approved (Edit Automatically) state. If `false`, only the steps are replaced while keeping the approval | `PLAN_RESET_APPROVAL_ON_RECREATE` |
 | `[plan]` | `reset_approval_on_new_message` | Whether to reset `plan_approved` unconditionally back to Plan Mode on every new user message. If `false`, the approval is kept across messages (after `thinking_loop_guard` reaches its retry limit, re-approval is not needed even when the user sends a message to continue) | `PLAN_RESET_APPROVAL_ON_NEW_MESSAGE` |

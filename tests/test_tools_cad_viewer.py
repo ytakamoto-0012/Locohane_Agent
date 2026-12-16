@@ -1657,7 +1657,7 @@ async def test_compare_models_reorder_by_the_viewer_ai(env, tmp_path) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("in_task", [True, False])
-async def test_reorder_in_a_delegated_task_resumes_the_task_once(env, tmp_path, in_task) -> None:
+async def test_reorder_in_a_delegated_task_resumes_the_task_once(env, tmp_path, monkeypatch, in_task) -> None:
     # 任せた指示（viewer_ai_instruction）の途中でビューアの AI が並べ替えたら、開き直したビューアで続きを（自動確定ごと）
     # 任せ直す（任せ直さないと、メインの AI が利用者の操作まで止まる）。もう一度並べ替えても、さらには任せ直さない。
     # 利用者が自分で並べ替えた（swap_in_ai_task が無い）ときは任せ直さない。
@@ -1665,6 +1665,7 @@ async def test_reorder_in_a_delegated_task_resumes_the_task_once(env, tmp_path, 
     nominal = _write_stl(tmp_path / "nominal.stl", pos[tris])
     scan = _write_stl(tmp_path / "scan.stl", (pos * [1.01, 1, 1])[tris])
     flag = {"swap_in_ai_task": True} if in_task else {}
+    monkeypatch.setattr(cad_viewer, "_ai_can_close", lambda: True)
 
     async def on_show(props):
         if len(_viewer.shown) <= 2:
@@ -1855,8 +1856,10 @@ async def test_viewer_ai_can_be_disabled(env, tmp_path, monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_delegate_an_instruction_to_the_viewer_ai(env, tmp_path) -> None:
-    # メインの AI が任せた指示は props でビューアへ渡り、ビューアの AI が終えて自動で確定したらその結果として返す。
+async def test_delegate_an_instruction_to_the_viewer_ai(env, tmp_path, monkeypatch) -> None:
+    # メインの AI が任せた指示は props でビューアへ渡り、ビューアの AI が終えて自動で確定したらその結果として返す
+    # （自動確定は [cad_viewer] ai_can_close=true のときだけ）。
+    monkeypatch.setattr(cad_viewer, "_ai_can_close", lambda: True)
     _viewer.response = {
         "submitted": True,
         "selected": [{"kind": "face", "id": 1}],
@@ -1879,6 +1882,16 @@ async def test_delegate_an_instruction_to_the_viewer_ai(env, tmp_path) -> None:
     assert "ai_instruction" not in _viewer.shown[-1]
     err = await _call(file_path=str(_cube_stl(tmp_path)), viewer_ai_auto_confirm=True)
     assert err.startswith("Error: viewer_ai_auto_confirm needs viewer_ai_instruction")
+
+
+@pytest.mark.asyncio
+async def test_auto_confirm_is_ignored_unless_the_ai_can_close(env, tmp_path) -> None:
+    # 既定（[cad_viewer] ai_can_close=false）では、viewer_ai_auto_confirm を付けても自動で閉じない（利用者が閉じる）。
+    assert cad_viewer._ai_can_close() is False
+    _viewer.response = {"submitted": True, "selected": [], "ai_log": [{"role": "user", "text": "x"}]}
+    out = json.loads(await _call(file_path=str(_cube_stl(tmp_path)), viewer_ai_instruction="x", viewer_ai_auto_confirm=True))
+    assert _viewer.shown[-1]["ai_instruction"] == "x" and _viewer.shown[-1]["ai_auto_confirm"] is False
+    assert out["status"] == "confirmed"
 
 
 @pytest.mark.asyncio

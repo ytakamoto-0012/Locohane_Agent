@@ -1621,6 +1621,11 @@ DESCRIPTIONS: dict[str, str] = {
     'cad_viewer.ai_model_role': (
         'The connection that AI uses. main = the [llm] url, sub = the [llm] sub_url (the same as url if not set).'
     ),
+    'cad_viewer.ai_can_close': (
+        'Whether the AI can close the viewer. true enables the viewer AI\'s close operation (it passes a request such as a shape change to the main assistant and closes)\n'
+        'and the main assistant\'s viewer_ai_auto_confirm (close automatically and return the result when the delegated task is done).\n'
+        'false (default): the AI does not close it; only the user closes it with Close (the AI closing it on its own after a task confused users).'
+    ),
     'cad_viewer.max_iterations': (
         'The most rounds the viewer AI runs for one request (1 or more). In one round the AI is called once and either operates the viewer or uses tools (file search, Read, skills ...), and sees the results in the next round, like one round of the ReAct loop of a sub-agent. Long conversations are summarized with [context_compaction.subagent].\n'
         'It is counted like [subagent] max_iterations but kept separate, because that value also sets the batch size in the prompt. When the limit is reached it stops; another request continues from there. To stop it, press Stop in the viewer.'

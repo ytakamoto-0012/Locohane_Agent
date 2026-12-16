@@ -362,6 +362,31 @@ def test_local_axis_needs_the_right_lengths_and_right_angles() -> None:
     assert len(find_local_axes(_lines([0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], lengths=(10, 20, 30)), (10, 20, 30))) == 1
 
 
+def test_local_axis_from_lines_split_where_other_lines_overlap() -> None:
+    # IGES の縫い合わせは重なった線の端点で縁を切るので、X の 100 の線が 50 + 50 に分かれ、Z の 300 の線に長い線が重なる。
+    def line(i, s, e):
+        return {"id": i, "kind": "edge", "geomType": "LINE", "start": s, "end": e, "length": float(np.linalg.norm(np.subtract(e, s)))}
+
+    edges = [
+        line(0, [0, 0, 0], [50, 0, 0]),
+        line(1, [100, 0, 0], [50, 0, 0]),
+        line(2, [0, 0, 0], [0, 200, 0]),
+        line(3, [0, 0, 0], [0, 0, 300]),
+        line(4, [0, 0, -20], [0, 0, 400]),
+        line(5, [0, 0, 0], [30, 0, 0]),
+    ]
+    axes = find_local_axes(edges)
+    assert len(axes) == 1
+    ax = axes[0]
+    assert ax["origin"] == pytest.approx([0, 0, 0]) and ax["x"] == pytest.approx([1, 0, 0]) and ax["z"] == pytest.approx([0, 0, 1])
+    assert ax["edges"] == [0, 1, 2, 3]
+    # 1 本の長い線の途中の位置（端点ではない）は線の端とみなさない。
+    assert find_local_axes([line(0, [0, 0, 0], [150, 0, 0]), line(2, [0, 0, 0], [0, 200, 0]), line(3, [0, 0, 0], [0, 0, 300])]) == []
+    # 一直線でない（折れた）つながりは 1 本にしない。
+    bent = [line(0, [0, 0, 0], [50, 0, 0]), line(1, [50, 0, 0], [99, 10, 0]), line(2, [0, 0, 0], [0, 200, 0]), line(3, [0, 0, 0], [0, 0, 300])]
+    assert find_local_axes(bent) == []
+
+
 def test_package_round_trips_the_holes(tmp_path) -> None:
     data = _stl_data(tmp_path, _plate(20, 100, holes=[(50, 50, 10)]))
     write_package(data, tmp_path / "p.lcvd")
