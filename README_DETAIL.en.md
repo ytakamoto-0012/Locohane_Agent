@@ -2411,6 +2411,19 @@ switch the face display (press again for the normal display). Drawing is done by
   The display normals of an STL average only the connected triangles within 40 degrees of each other (creases such as box corners stay flat).
   `[cad_viewer] surface_analysis = false` turns it off (the buttons are not shown). It takes about 6 seconds for a 1-million-triangle STL, and B-rep
   tessellation becomes 10-20% slower.
+- **CAD makes it when chosen** (`[cad_viewer] surface_analysis_on_open = false`, the default): a CAD file (STEP, IGES, BREP, BIN) opens with the display
+  tessellation (`angular_deflection_deg`) only, without the fine zebra triangles (`analysis_angular_deflection_deg`) and the per-vertex normals and
+  curvatures (`analysisDeferred` in the viewer data). In assemblies with many parts the fine triangles are several to ten times the display ones, and
+  their normals and curvatures, the hole search, and writing and sending the viewer data took most of the opening time (an assembly of 8,800 faces and
+  800 parts: 2.1 million → 0.3 million triangles, conversion subprocess 36 s → 15 s, viewer data 101 MB → 28 MB). When zebra, curvature, 3-point gauge or
+  stoning is first chosen in the viewer (button, viewer AI or restoring the last state), `cad_viewer_analysis` (`surface_analysis_viewer_data` in
+  `src/tools/cad_viewer.py`) makes the viewer data from the file again with the fine tessellation (kept in the cache, so it is quick the next time),
+  replaces the data and package of the open viewer, and the browser fetches the same `data_id` again and rebuilds the scene. The viewer stays usable
+  meanwhile, with a note in the bottom bar (zebra uses the normals of the display triangles until the data arrives). Face, edge, vertex and part IDs
+  do not depend on the tessellation, so selection, colors, hidden items and attribute edits stay, and reversed normals (`edits.normal_flips`) and the
+  sewing tolerance are applied to the new data. Holes and outer boundaries come from the triangles and may get new IDs, so, as with sewing, selected
+  or hidden holes and boundaries are dropped. Views with compared models (`compare_models`) or a previous version (`compare_with`), and STL (computed
+  on the display triangles), make it when opening. `surface_analysis_on_open = true` makes it when opening for all (the earlier behavior).
 
 **Outer panel surface defects (3-point gauge, stoning)** (`frontend/src/components/cad/panelInspection.ts`): reproduces on the display triangles the
 appearance check of car outer panels (doors, hoods, ...) where a pressed part is checked with a 3-point gauge or a stone (the same idea as the Surface
@@ -2663,7 +2676,7 @@ PMI can only be written in AP242; when writing AP203 / AP214, or when OCCT canno
 the file is written without PMI and `notes` says so (the original file keeps its PMI). Saving from other sources (IGES, BREP, CadQuery code) follows the
 same schema setting.
 
-**Settings**: `[cad_viewer]` (`enabled`, `timeout_seconds`, `max_triangles`, `linear_deflection_ratio`, `angular_deflection_deg`, `min_mesh_size`, `analysis_angular_deflection_deg`, `stl_region_angle_deg`, `screenshot_enabled`, `screenshot_long_side_pixels`, `step_write_schema`, `cache_dir`, `cache_max_mb`, `hole_topology_tolerance`, `sew_tolerance`, `sew_on_open`, `hole_normal_angle_deg`, `hole_size_tolerance`, `local_axis_lengths`, `local_axis_length_tolerance`, `local_axis_angle_tolerance_deg`, `surface_analysis`, `reference_deflection_ratio`, `deviation_tolerance`, `datum_pad_radius`, `datum_d_weight`, `datum_hole_edge_fit`, `datum_hole_edge_sigma`, `align_prewarm`, `package_compression`, `parallel_loads`).
+**Settings**: `[cad_viewer]` (`enabled`, `timeout_seconds`, `max_triangles`, `linear_deflection_ratio`, `angular_deflection_deg`, `min_mesh_size`, `analysis_angular_deflection_deg`, `stl_region_angle_deg`, `screenshot_enabled`, `screenshot_long_side_pixels`, `step_write_schema`, `cache_dir`, `cache_max_mb`, `hole_topology_tolerance`, `sew_tolerance`, `sew_on_open`, `hole_normal_angle_deg`, `hole_size_tolerance`, `local_axis_lengths`, `local_axis_length_tolerance`, `local_axis_angle_tolerance_deg`, `surface_analysis`, `surface_analysis_on_open`, `reference_deflection_ratio`, `deviation_tolerance`, `datum_pad_radius`, `datum_d_weight`, `datum_hole_edge_fit`, `datum_hole_edge_sigma`, `align_prewarm`, `package_compression`, `parallel_loads`).
 It is registered in `[main_agent_tool_guard] allow_entries` so the main agent can call it directly.
 
 **Timeout**: the viewer waits for "Close" for `[cad_viewer] timeout_seconds` (a timeout only for the 3D viewer, default 43200 seconds = 12 hours); after it the viewer
@@ -2824,6 +2837,7 @@ The comments in config.ini are written in Japanese (authoritative). The settings
 | `[cad_viewer]` | `linear_deflection_ratio` | Tolerance when splitting curved surfaces into triangles (ratio to the diagonal length of the shape, default 0.005) | `CAD_VIEWER_LINEAR_DEFLECTION_RATIO` |
 | `[cad_viewer]` | `angular_deflection_deg` | Angular tolerance when splitting curved surfaces into triangles (degrees, default 20). It applies regardless of face size, so use it with `min_mesh_size` | `CAD_VIEWER_ANGULAR_DEFLECTION_DEG` |
 | `[cad_viewer]` | `min_mesh_size` | Minimum triangle edge length when splitting a CAD file into triangles (model units, default 1). Keeps a fine angle from multiplying the triangles of small holes and fillets. Capped at 1% of the model diagonal (so a small part keeps its holes). 0 or less does not use it | `CAD_VIEWER_MIN_MESH_SIZE` |
+| `[cad_viewer]` | `surface_analysis_on_open` | With `surface_analysis = true`, whether to make the zebra and curvature data of a CAD file (STEP, IGES, BREP, BIN: the fine triangles of `analysis_angular_deflection_deg` and the per-vertex normals and principal curvatures) when opening (default false). false opens faster with the display tessellation only and makes the data when zebra or curvature is first chosen in the viewer, replacing the viewer data (kept in the cache). Views with compared models make it when opening | `CAD_VIEWER_SURFACE_ANALYSIS_ON_OPEN` |
 | `[cad_viewer]` | `analysis_angular_deflection_deg` | With `surface_analysis = true`, the angular tolerance for splitting the curved surfaces of a CAD file into triangles (degrees, default 0.1), to keep the display `angular_deflection_deg` coarse and still keep zebra stripes from bending at triangle edges. No effect when it is `angular_deflection_deg` or larger. Falls back to `angular_deflection_deg` when it exceeds `max_triangles` | `CAD_VIEWER_ANALYSIS_ANGULAR_DEFLECTION_DEG` |
 | `[cad_viewer]` | `stl_region_angle_deg` | Upper limit of the angle between normals when grouping STL triangles into one face (planar region) (degrees, default 1) | `CAD_VIEWER_STL_REGION_ANGLE_DEG` |
 | `[cad_viewer]` | `screenshot_enabled` | Whether to capture the viewer screen and show it to the LLM when confirming with an instruction (default `true`; `false` for a model that cannot read images or when the numbers are enough) | `CAD_VIEWER_SCREENSHOT_ENABLED` |

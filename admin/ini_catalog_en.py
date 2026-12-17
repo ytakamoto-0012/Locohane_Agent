@@ -1566,6 +1566,13 @@ DESCRIPTIONS: dict[str, str] = {
         'Whether to compute per-vertex normals and principal curvatures for the zebra display and the curvature color map. CAD gets exact values per face; STL estimates them from the triangles.\n'
         'The viewer data grows by 14 bytes per vertex and CAD tessellation takes 10-20% longer. false hides zebra and curvature in the viewer.'
     ),
+    'cad_viewer.surface_analysis_on_open': (
+        'With surface_analysis = true, whether to make the zebra and curvature data of a CAD file (STEP, IGES, BREP, BIN: the fine triangles of '
+        'analysis_angular_deflection_deg and the per-vertex normals and principal curvatures) when the viewer opens. '
+        'false opens faster with the display tessellation (angular_deflection_deg) only, and makes the data when zebra or curvature is first chosen in the viewer '
+        '(kept in the cache, so it is quick the next time).\n'
+        'In assemblies with many parts, the fine triangles, normals and curvatures take most of the opening time. Views with compared models (compare_models) make it when opening, together with the deviations.'
+    ),
     'cad_viewer.analysis_angular_deflection_deg': (
         'With surface_analysis = true, the angular tolerance (degrees) for splitting the curved surfaces of a CAD file (STEP, IGES, ...) into triangles. '
         'Zebra stripes interpolate the normal inside each triangle, so with a coarse angular_deflection_deg the stripes bend at triangle edges and look jagged.\n'

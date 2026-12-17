@@ -2647,3 +2647,52 @@ def test_viewer_ai_gets_the_memory_tools_when_enabled(env, tmp_path, monkeypatch
     assert "delete_memory" not in names
     monkeypatch.setattr(tools._state, "_LLM_CONFIG", SimpleNamespace(cad_viewer_ai_memory_enabled=False))
     assert "search_memory" not in {tl.name for tl in cad_viewer._viewer_ai_tools()}
+
+
+@pytest.mark.asyncio
+async def test_surface_analysis_is_made_when_zebra_is_first_chosen(env, tmp_path) -> None:
+    """CAD は開くときにゼブラ・曲率のデータ（細かい三角形と法線・主曲率）を作らず、ビューアで選んだとき
+    （cad_viewer_analysis）に作ってビューアのデータとパッケージを置き換える。ID はそのままで、法線の反転も引き継ぐ。"""
+    cq = pytest.importorskip("cadquery")
+    src = tmp_path / "shaft.step"
+    cq.exporters.export(cq.Workplane().circle(10).circle(4).extrude(20).edges(">Z").fillet(1), str(src))
+
+    async def choose_zebra(props):
+        before = props["data"]
+        flipped = await cad_viewer.normals_viewer_data({"save_id": props["save_id"], "op": "flip", "models": [0]})
+        loaded = await cad_viewer.surface_analysis_viewer_data({"save_id": props["save_id"]})
+        again = await cad_viewer.surface_analysis_viewer_data({"save_id": props["save_id"]})
+        # ブラウザは同じ data_id で取り直す。
+        after = read_package(cad_viewer.viewer_package(props["data_id"]).path)
+        return before, flipped, loaded, again, after
+
+    _viewer.on_show = choose_zebra
+    _viewer.response = {"submitted": True, "selected": [{"kind": "face", "id": 0}], "normals_changed": True}
+    out = json.loads(await _call(file_path=str(src)))
+    before, flipped, loaded, again, after = _viewer.on_show_result
+    assert before["analysisDeferred"] is True and "analysis" not in before
+    assert flipped["ok"] and loaded == {"ok": True, "reloaded": True} and again == {"ok": True, "reloaded": False}
+    assert "analysisDeferred" not in after and after["analysis"]["k1"]
+    for key in ("faces", "edges", "vertices"):
+        assert after["stats"][key] == before["stats"][key]
+    # ゼブラ用の細かさで三角形に分け直している。
+    assert after["stats"]["triangles"] > before["stats"]["triangles"]
+    # ビューアで反転した面は、新しいデータでも反転している。
+    assert after["edits"]["normal_flips"] == list(range(before["stats"]["faces"]))
+    assert out["selected_by_kind"] == {"face": 1}
+    saved = json.loads(open(out["viewer_data"], encoding="utf-8").read())
+    assert saved["analysis"]["k1"] and saved["edits"]["normal_flips"] == after["edits"]["normal_flips"]
+    # 閉じた後は受け付けない。
+    assert not (await cad_viewer.surface_analysis_viewer_data({"save_id": _viewer.shown[0]["save_id"]}))["ok"]
+
+
+@pytest.mark.asyncio
+async def test_surface_analysis_on_open_makes_it_when_opening(env, monkeypatch, tmp_path) -> None:
+    """[cad_viewer] surface_analysis_on_open = true なら、開くときにゼブラ・曲率のデータを作る（以前と同じ）。"""
+    cq = pytest.importorskip("cadquery")
+    src = tmp_path / "pin.step"
+    cq.exporters.export(cq.Workplane().circle(5).extrude(10), str(src))
+    monkeypatch.setattr(tools._state, "_LLM_CONFIG", SimpleNamespace(cad_viewer_surface_analysis_on_open=True, bin_path=[]))
+    await _call(file_path=str(src))
+    shown = _viewer.shown[0]["data"]
+    assert "analysisDeferred" not in shown and shown["analysis"]["k1"]

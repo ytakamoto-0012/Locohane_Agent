@@ -367,6 +367,11 @@ export interface CadData {
    */
   analysis?: { normals: CadBuffer; k1: CadBuffer; k2: CadBuffer; method?: string; summary?: Record<string, unknown> };
   /**
+   * CAD のゼブラ・曲率のデータ（細かい三角形と analysis）を開くときに作らなかった（[cad_viewer] surface_analysis_on_open = false）。
+   * ゼブラ・曲率等を選んだら app.py の cad_viewer_analysis で作らせ、同じ data_id で取り直したデータに置き換える。
+   */
+  analysisDeferred?: boolean;
+  /**
    * 比較モデル ② ③ ④（show_cad_viewer の compare_models。src/cad/reference.py）。この data（①）が基準で、偏差は
    * それぞれのモデルの頂点から ① の表面までの距離。読めなかったモデルは error だけを持つ（並びの位置は ② ③ ④ のまま）。
    */

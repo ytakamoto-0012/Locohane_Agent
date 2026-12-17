@@ -1071,6 +1071,7 @@ _NON_CHAT_ACTION_NAMES = frozenset(
         "cad_viewer_save",
         "cad_viewer_views",
         "cad_viewer_sew",
+        "cad_viewer_analysis",
         "cad_viewer_normals",
         "cad_viewer_screenshot",
         "cad_viewer_align",
@@ -3809,6 +3810,24 @@ async def on_cad_viewer_sew(action: cl.Action) -> dict:
     from src.tools.cad_viewer import sew_viewer_data
 
     return await sew_viewer_data(dict(action.payload or {}))
+
+
+@cl.action_callback("cad_viewer_analysis")
+async def on_cad_viewer_analysis(action: cl.Action) -> dict:
+    """3D ビューア（CadViewerBar.tsx）でゼブラ・曲率を初めて選んだときに呼ばれる action_callback。
+
+    開くときに後回しにした CAD のゼブラ・曲率のデータ（細かい三角形と法線・主曲率）を作り、ビューアのデータを置き換える
+    （src/tools/cad_viewer.py の surface_analysis_viewer_data）。ビューアは回答待ちのまま（閉じない）。
+
+    Args:
+        action: payload に save_id が入る。
+
+    Returns:
+        {"ok": True, "reloaded": bool} か {"ok": False, "error"}。
+    """
+    from src.tools.cad_viewer import surface_analysis_viewer_data
+
+    return await surface_analysis_viewer_data(dict(action.payload or {}))
 
 
 @cl.action_callback("cad_viewer_normals")

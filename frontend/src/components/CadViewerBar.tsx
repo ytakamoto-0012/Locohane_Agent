@@ -320,6 +320,7 @@ export function CadViewerBar() {
       kinds={props.select?.length ? props.select : ['face']}
       initialKind={props.initial_kind}
       data={data}
+      dataId={props.data_id ?? ''}
       saveId={props.save_id ?? ''}
       screenshotLongSide={props.screenshot_long_side ?? 0}
       holeAngleDefault={props.hole_normal_angle_deg ?? 3}
@@ -431,6 +432,8 @@ interface PanelProps {
   /** 開いたときに選んでおく種類（無ければ kinds の先頭）。 */
   initialKind?: CadKind;
   data: CadData;
+  /** ビューア用データの ID（app.py の GET /locohane/cad/data/{id}）。ゼブラ・曲率のデータを後から作ったら取り直す。 */
+  dataId: string;
   saveId: string;
   screenshotLongSide: number;
   /** 穴にマウスを乗せたとき、同じ向きとしてまとめる法線の角度差の初めの値（度）。 */
@@ -837,7 +840,8 @@ function CadViewerPanel({
   question,
   kinds,
   initialKind,
-  data,
+  data: initialData,
+  dataId,
   saveId,
   screenshotLongSide,
   holeAngleDefault,
@@ -861,6 +865,9 @@ function CadViewerPanel({
   const { t } = useI18n();
   const client = useContext(ChainlitContext);
   const sessionId = useRecoilValue(sessionIdState);
+  // ビューア用データ。CAD のゼブラ・曲率のデータを開くときに作らなかったとき（analysisDeferred）は、ゼブラ・曲率等を選んだら
+  // backend に作らせて取り直したデータに置き換える（面・エッジ・頂点・部品の ID は同じ。loadSurfaceAnalysis）。
+  const [data, setData] = useState(initialData);
   const [saveState, setSaveState] = useState<SaveState>({ kind: 'idle' });
   // 確定・キャンセル・入れ替えを押した後、backend がビューアを閉じるまでの間（二度押しを防ぎ、処理中と分かるようにする）。
   const [closing, setClosing] = useState<'submit' | 'swap' | null>(null);
@@ -947,7 +954,8 @@ function CadViewerPanel({
   const hasDiff = !!(data.diff?.added || data.diff?.removed);
   const [diffVisible, setDiffVisible] = useState(true);
   // 表面の解析表示（ゼブラ・曲率・偏差）。曲率は src/cad/analysis.py の主曲率、偏差は基準モデルとの符号付き距離。
-  const hasCurvature = !!data.analysis?.k1 || (data.comparisons ?? []).some((c) => !c.error && !!c.analysis?.k1);
+  // 後回しにした（analysisDeferred）ときも、選べば作るので出しておく。
+  const hasCurvature = !!data.analysis?.k1 || !!data.analysisDeferred || (data.comparisons ?? []).some((c) => !c.error && !!c.analysis?.k1);
   // ① からの偏差を持つ比較モデルがあるか（偏差の表示・位置合わせ）。
   const hasReference = comparisons.some((c, i) => usable[i] && !!c.deviation?.values);
   const [analysisMode, setAnalysisMode] = useState<AnalysisMode>('normal');
@@ -1780,6 +1788,9 @@ function CadViewerPanel({
     const host = hostRef.current;
     if (!host) return;
     let disposed = false;
+    // データを置き換えたとき（loadSurfaceAnalysis）は作り直したシーンに選択・表示等を当て直すので、いったん準備中に戻す
+    // （status を見る effect がもう一度動く）。
+    setStatus('loading');
     import('./cad/CadScene')
       .then(({ CadScene }) => {
         if (disposed) return;
@@ -2235,6 +2246,72 @@ function CadViewerPanel({
       setSewState({ kind: 'error', message: err instanceof Error ? err.message : t('cad.sewFailed') });
     }
   };
+  // ゼブラ・曲率のデータを後から作る（app.py の cad_viewer_analysis。開くときに作らなかったとき = data.analysisDeferred）。
+  // backend が元の CAD ファイルをゼブラ用の細かさで三角形に分け直し、法線・主曲率を足したデータでパッケージを書き直すので、
+  // 同じ data_id で取り直してデータを置き換える（シーンは作り直す）。穴・外周は三角形から求めるので ID が変わることがあり、
+  // 縫合と同じく選んでいた・隠していた穴・外周を外す。法線の反転・縫合は backend が新しいデータにも当てる。
+  const [analysisLoad, setAnalysisLoad] = useState<{ kind: 'idle' } | { kind: 'busy' } | { kind: 'error'; message: string }>({ kind: 'idle' });
+  const analysisLoading = useRef(false);
+  const loadSurfaceAnalysis = async () => {
+    if (!saveId || !dataId || analysisLoading.current) return;
+    analysisLoading.current = true;
+    setAnalysisLoad({ kind: 'busy' });
+    const action: IAction = {
+      id: '',
+      name: 'cad_viewer_analysis',
+      payload: { save_id: saveId },
+      label: '',
+      tooltip: '',
+      forId: '',
+      onClick: () => {}
+    };
+    try {
+      const res = await client.callAction(action, sessionId);
+      const r = res?.response;
+      if (!r?.ok) {
+        setAnalysisLoad({ kind: 'error', message: String(r?.error ?? t('cad.analysisLoadFailed')) });
+        return;
+      }
+      if (r.reloaded) {
+        const next = await fetchCadPackage(BACKEND_URL, dataId);
+        const cur = history.rewrite(withoutLoops);
+        setSelection(cur.selection);
+        setHiddenItems(cur.hiddenItems);
+        stashedSelection.current = stashedSelection.current.filter((s) => s.kind !== 'hole' && s.kind !== 'outer');
+        setHover(null);
+        setData(next);
+        if ((mode === 'hole' && !next.holeList?.length) || (mode === 'outer' && !next.outerList?.length))
+          setMode(kinds.includes('face') ? 'face' : kinds[0]);
+      } else {
+        // backend ではもう作ってあった（別の画面で作らせた等）。取り直さずに、もう頼まないようにする。
+        setData((d) => ({ ...d, analysisDeferred: false }));
+      }
+      setAnalysisLoad({ kind: 'idle' });
+    } catch (err) {
+      setAnalysisLoad({ kind: 'error', message: err instanceof Error ? err.message : t('cad.analysisLoadFailed') });
+    } finally {
+      analysisLoading.current = false;
+    }
+  };
+  const loadSurfaceAnalysisRef = useRef(loadSurfaceAnalysis);
+  loadSurfaceAnalysisRef.current = loadSurfaceAnalysis;
+  // ゼブラ・曲率・パネルの検査（どれも頂点ごとの正確な法線を使う）を選んだら作らせる（ボタン・ビューアの AI・前回の状態の復元のどれでも）。
+  // 失敗したら、選び直すまでは頼み直さない。
+  useEffect(() => {
+    if (!data.analysisDeferred || analysisMode === 'normal' || analysisMode === 'deviation' || analysisLoad.kind !== 'idle') return;
+    void loadSurfaceAnalysisRef.current();
+  }, [analysisMode, data, analysisLoad.kind]);
+  useEffect(() => {
+    if (analysisLoad.kind === 'error') setAnalysisLoad({ kind: 'idle' });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 選び直したときだけ頼み直せるようにする
+  }, [analysisMode]);
+  const analysisLoadText =
+    analysisLoad.kind === 'busy'
+      ? t('cad.analysisLoading')
+      : analysisLoad.kind === 'error'
+        ? `${t('cad.analysisLoadFailed')} ${analysisLoad.message}`
+        : '';
+
   const sewText =
     sewState.kind === 'sewing'
       ? t('cad.sewing')
@@ -2305,7 +2382,7 @@ function CadViewerPanel({
           : '';
   useEffect(() => {
     sceneRef.current?.setBackFaceTint(backFaces);
-  }, [backFaces]);
+  }, [backFaces, status]);
 
   // スクリーンショット（app.py の cad_viewer_screenshot）: 今の画面を画面の大きさのまま PNG にして保存し、@N に登録する
   // （チャットにダウンロードボタンが出る。確定・閉じたときにメインの AI へ一覧を伝える）。label は何を撮ったかのメモ。
@@ -5350,6 +5427,11 @@ function CadViewerPanel({
         {remaining !== null && !closing && (
           <span className="cad-viewer-timeout" role="status">
             {t('cad.timeoutLeft', { min: Math.floor(remaining / 60), sec: String(remaining % 60).padStart(2, '0') })}
+          </span>
+        )}
+        {analysisLoadText && (
+          <span className="cad-viewer-legend" role="status" title={analysisLoadText}>
+            {analysisLoadText}
           </span>
         )}
         {sewText && (mode === 'hole' || mode === 'outer') && (

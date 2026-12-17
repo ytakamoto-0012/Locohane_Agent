@@ -2507,6 +2507,17 @@ three.js はビューアを開いたときだけ読み込む（`frontend/src/com
   法線の差から推定する（Rusinkiewicz 2004、`method: mesh`）。STL の表示用の法線は、つながる三角形のうち向きの差が 40 度以内のものだけを
   面積で平均する（箱の角のような折れ目は平らなまま）。`[cad_viewer] surface_analysis = false` で求めない（ボタンも出ない）。
   三角形 100 万個の STL で約 6 秒、B-rep は三角形化が 1〜2 割遅くなる。
+- **CAD は選んだときに作る**（`[cad_viewer] surface_analysis_on_open = false`、既定）: CAD（STEP・IGES・BREP・BIN）は、ゼブラ用の細かい三角形
+  （`analysis_angular_deflection_deg`）と頂点ごとの法線・主曲率を開くときに作らず、表示用の細かさ（`angular_deflection_deg`）だけで三角形に分けて開く
+  （ビューア用データに `analysisDeferred`）。部品の多いアセンブリでは、細かい三角形が表示用の数倍〜十倍になり、その分の法線・曲率の計算、
+  穴の検出、ビューア用データの書き出し・ブラウザへの転送が開く時間の大半だったため（面 8,800・部品 800 のアセンブリで、三角形 210 万 → 30 万、
+  変換のサブプロセス 36 秒 → 15 秒、ビューア用データ 101MB → 28MB）。ビューアでゼブラ・曲率・3点ゲージ・砥石を初めて選ぶと（ボタン・ビューアの AI・
+  前回の状態の復元のどれでも）、`cad_viewer_analysis`（`src/tools/cad_viewer.py` の `surface_analysis_viewer_data`）が元のファイルを細かく分け直した
+  ビューア用データを作り（キャッシュに残すので次からはすぐ）、ビューアを出している間のデータとパッケージを置き換え、ブラウザは同じ `data_id` で取り直して
+  シーンを作り直す。その間もビューアは操作でき、下の帯に作成中と出る（ゼブラは届くまで表示用の三角形の法線で描く）。面・エッジ・頂点・部品の ID は
+  三角形の細かさによらず同じなので、選択・色・非表示・属性の変更はそのまま残り、法線の反転（`edits.normal_flips`）と縫合トレランスは新しいデータにも当てる。
+  穴・外周は三角形から求めるので ID が変わることがあり、縫合と同じく選んでいた・隠していた穴・外周は外す。比較モデル（`compare_models`）・前の版との
+  比較（`compare_with`）のある表示と STL（表示用の三角形のまま求める）は、開くときに作る。`surface_analysis_on_open = true` で全部開くときに作る（以前の動き）。
 
 **外板の面ひずみ（3点ゲージ・砥石）**（`frontend/src/components/cad/panelInspection.ts`）: 自動車のドア・フード等の外板で、プレス品を
 3 点ゲージや砥石でなぞる外観検査を、表示用の三角形の上で再現する（ZEISS INSPECT〔旧 GOM Inspect〕の Surface Defect Map、AutoForm・JSTAMP の
@@ -2815,7 +2826,7 @@ PMI を除いて書きその旨を `notes` で伝える（元のファイルの 
   [ZEISS Qualityforum: 半周に満たない円筒のデータム](https://qualityforum.zeiss.com/topic/2819-which-association-criterion-is-used-by-gom-to-find-a-datum-line-for-a-cylinder-which-covers-less-than-180%C2%B0/)・
   [TriMech: ZEISS Inspect](https://video.trimech.com/zeiss-inspect-formerly-gom-inspect)・[ScanRuler のマニュアル（GOM の「使う点」）](https://github.com/CNCKitchen/ScanRuler/blob/main/docs/manual.md)
 
-**設定**: `[cad_viewer]`（`enabled`・`timeout_seconds`・`max_triangles`・`linear_deflection_ratio`・`angular_deflection_deg`・`min_mesh_size`・`analysis_angular_deflection_deg`・`stl_region_angle_deg`・`screenshot_enabled`・`screenshot_long_side_pixels`・`step_write_schema`・`cache_dir`・`cache_max_mb`・`hole_topology_tolerance`・`sew_tolerance`・`sew_on_open`・`hole_normal_angle_deg`・`hole_size_tolerance`・`local_axis_lengths`・`local_axis_length_tolerance`・`local_axis_angle_tolerance_deg`・`surface_analysis`・`reference_deflection_ratio`・`deviation_tolerance`・`datum_pad_radius`・`datum_d_weight`・`datum_hole_edge_fit`・`datum_hole_edge_sigma`・`align_prewarm`・`package_compression`・`parallel_loads`）。
+**設定**: `[cad_viewer]`（`enabled`・`timeout_seconds`・`max_triangles`・`linear_deflection_ratio`・`angular_deflection_deg`・`min_mesh_size`・`analysis_angular_deflection_deg`・`stl_region_angle_deg`・`screenshot_enabled`・`screenshot_long_side_pixels`・`step_write_schema`・`cache_dir`・`cache_max_mb`・`hole_topology_tolerance`・`sew_tolerance`・`sew_on_open`・`hole_normal_angle_deg`・`hole_size_tolerance`・`local_axis_lengths`・`local_axis_length_tolerance`・`local_axis_angle_tolerance_deg`・`surface_analysis`・`surface_analysis_on_open`・`reference_deflection_ratio`・`deviation_tolerance`・`datum_pad_radius`・`datum_d_weight`・`datum_hole_edge_fit`・`datum_hole_edge_sigma`・`align_prewarm`・`package_compression`・`parallel_loads`）。
 メインエージェントから直接呼べるよう `[main_agent_tool_guard] allow_entries` に登録済み。
 
 **タイムアウト**: 3D ビューア専用の `[cad_viewer] timeout_seconds`（既定 43200 秒 = 12 時間）だけ「閉じる」を待ち、過ぎるとビューアを閉じて AI へ時間切れを返す
@@ -2974,6 +2985,7 @@ Claude Code から `/tune-prompt system_prompt` のように実行する。
 | `[cad_viewer]` | `linear_deflection_ratio` | 曲面を三角形に分けるときの許容差（形の対角線の長さに対する割合、既定 0.005） | `CAD_VIEWER_LINEAR_DEFLECTION_RATIO` |
 | `[cad_viewer]` | `angular_deflection_deg` | 曲面を三角形に分けるときの角度の許容差（度、既定 20）。面の大きさによらず効くので `min_mesh_size` と組で使う | `CAD_VIEWER_ANGULAR_DEFLECTION_DEG` |
 | `[cad_viewer]` | `min_mesh_size` | CAD を三角形に分けるときの三角形の辺の最小の長さ（モデルの単位、既定 1）。細かい角度で小さい穴・フィレットの三角形が爆発的に増えるのを防ぐ。モデルの対角の 1% を上限にする（小さい部品の穴がつぶれないように）。0 以下で使わない | `CAD_VIEWER_MIN_MESH_SIZE` |
+| `[cad_viewer]` | `surface_analysis_on_open` | `surface_analysis = true` のとき、CAD（STEP・IGES・BREP・BIN）のゼブラ・曲率のデータ（`analysis_angular_deflection_deg` の細かい三角形と頂点ごとの法線・主曲率）を開くときに作るか（既定 false）。false なら表示用の細かさだけで早く開き、ビューアでゼブラ・曲率を初めて選んだときに作ってビューアのデータを置き換える（キャッシュに残す）。比較モデルのある表示は開くときに作る | `CAD_VIEWER_SURFACE_ANALYSIS_ON_OPEN` |
 | `[cad_viewer]` | `analysis_angular_deflection_deg` | `surface_analysis = true` のとき、CAD の曲面を三角形に分ける角度の許容差（度、既定 0.1）。表示用の `angular_deflection_deg` を粗くしたまま、ゼブラの縞が三角形の辺で折れないよう細かく分ける。`angular_deflection_deg` 以上なら効かない。`max_triangles` を超えるときは `angular_deflection_deg` に戻す | `CAD_VIEWER_ANALYSIS_ANGULAR_DEFLECTION_DEG` |
 | `[cad_viewer]` | `stl_region_angle_deg` | STL の三角形を 1 つの面（平面領域）にまとめる法線の角度差の上限（度、既定 1） | `CAD_VIEWER_STL_REGION_ANGLE_DEG` |
 | `[cad_viewer]` | `screenshot_enabled` | 指示付きで確定したときにビューアの画面を撮って LLM へ見せるか（既定 `true`。画像を読めないモデル・数値だけで足りるときは `false`） | `CAD_VIEWER_SCREENSHOT_ENABLED` |

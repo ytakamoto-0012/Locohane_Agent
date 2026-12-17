@@ -1147,6 +1147,8 @@ class Config:
             0 以下でキャッシュを使わない。
         cad_viewer_surface_analysis: ゼブラ・曲率の表示に使う頂点ごとの法線と主曲率を求めるか
             （[cad_viewer].surface_analysis。src/cad/analysis.py）。
+        cad_viewer_surface_analysis_on_open: CAD（STEP・IGES・BREP・BIN）のゼブラ・曲率のデータ（細かい三角形と法線・主曲率）を
+            開くときに作るか（[cad_viewer].surface_analysis_on_open。false ならビューアでゼブラ・曲率を初めて選んだときに作る）。
         cad_viewer_reference_deflection_ratio: 比較モデル（show_cad_viewer の compare_models）と比べるとき、① 基準モデル・比較モデルが
             CAD なら偏差を測るために三角形に分ける許容差（形の対角線に対する割合。[cad_viewer].reference_deflection_ratio）。
         cad_viewer_deviation_tolerance: 偏差の公差（±、モデルの単位。[cad_viewer].deviation_tolerance）。
@@ -1690,6 +1692,7 @@ class Config:
     cad_viewer_local_axis_length_tolerance: float = 0.1
     cad_viewer_local_axis_angle_tolerance_deg: float = 0.5
     cad_viewer_surface_analysis: bool = True
+    cad_viewer_surface_analysis_on_open: bool = False
     cad_viewer_reference_deflection_ratio: float = 0.0002
     cad_viewer_deviation_tolerance: float = 0.1
     cad_viewer_datum_pad_radius: float = 5.0
@@ -4951,6 +4954,9 @@ def load_config(
             "[cad_viewer].local_axis_angle_tolerance_deg",
         ),
         cad_viewer_surface_analysis=_as_bool(os.getenv("CAD_VIEWER_SURFACE_ANALYSIS", cad_viewer.get("surface_analysis", True))),
+        cad_viewer_surface_analysis_on_open=_as_bool(
+            os.getenv("CAD_VIEWER_SURFACE_ANALYSIS_ON_OPEN", cad_viewer.get("surface_analysis_on_open", False))
+        ),
         cad_viewer_reference_deflection_ratio=_positive_float(
             os.getenv("CAD_VIEWER_REFERENCE_DEFLECTION_RATIO", cad_viewer.get("reference_deflection_ratio", 0.0002)),
             "[cad_viewer].reference_deflection_ratio",

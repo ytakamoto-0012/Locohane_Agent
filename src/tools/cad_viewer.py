@@ -338,7 +338,14 @@ async def _load_models(
         hit = await _cached_compare(cmp_key)
         if hit is not None:
             return hit
-    base = asyncio.ensure_future(limited(_viewer_data_from_code(code, previous) if code.strip() else _viewer_data_from_file(file_path, previous)))
+    base = asyncio.ensure_future(
+        limited(
+            _viewer_data_from_code(code, previous)
+            if code.strip()
+            # 比較モデルの無い表示では、CAD のゼブラ・曲率のデータを開くときに作らない（_defer_analysis）。
+            else _viewer_data_from_file(file_path, previous, defer_analysis=not models)
+        )
+    )
     if not models:
         return await base
     if code.strip():
@@ -778,7 +785,9 @@ async def _show_cad_viewer(
         return f"Error: could not prepare the 3D data for the viewer ({type(e).__name__}: {e})."
     data_id = uuid.uuid4().hex
     _VIEWER_PACKAGES[data_id] = ViewerPackage(path=package_path, thread_id=thread_id)
-    _SAVE_TARGETS[save_id] = _SaveTarget(data=data, out_dir=_resolve_workdir(need_write=True), thread_id=thread_id, data_path=data_path)
+    _SAVE_TARGETS[save_id] = _SaveTarget(
+        data=data, out_dir=_resolve_workdir(need_write=True), thread_id=thread_id, data_path=data_path, package_path=package_path
+    )
     align_state = _new_align_state(data, thread_id)
     if align_state is not None:
         _ALIGN_STATES[save_id] = align_state
@@ -1071,6 +1080,8 @@ class _SaveTarget:
     thread_id: str
     # 開いたときのビューア用データの JSON（「縫合」のサブプロセスが読む。穴・外周は色・表示の変更によらない）。
     data_path: Path | None = None
+    # ブラウザへ送るパッケージ（ゼブラ・曲率のデータを後から作ったときに書き直す。surface_analysis_viewer_data）。
+    package_path: Path | None = None
     saved: Path | None = None
     saved_token: str = ""
     # 書き出したファイル（モデル・形式・位置合わせの組 → (パス, @N)）。同じ組は同じファイルを上書きする。
@@ -1285,6 +1296,96 @@ async def sew_viewer_data(payload: dict[str, Any]) -> dict[str, Any]:
                 data[key] = topo[key]
         stats.update(topo.get("stats") or {})
     return {"ok": True, **{k: topo[k] for k in TOPOLOGY_KEYS if k in topo}, "stats": topo.get("stats") or {}}
+
+
+# ゼブラ・曲率のデータを後から作ったとき、ID が開いたときのデータと同じか確かめる要素の数。
+_ID_COUNT_KEYS = ("faces", "edges", "vertices", "parts")
+
+
+async def surface_analysis_viewer_data(payload: dict[str, Any]) -> dict[str, Any]:
+    """ビューアでゼブラ・曲率を初めて選んだとき（app.py の action_callback "cad_viewer_analysis"）。
+
+    開くときに後回しにした（data["analysisDeferred"]。_defer_analysis）CAD のゼブラ・曲率のデータを作る。元の CAD ファイルを
+    ゼブラ用の細かさで三角形に分け直し、頂点ごとの法線・主曲率を足したビューア用データを作り（[cad_viewer] cache_dir のキャッシュに
+    残るので、次からはすぐ）、ビューアを出している間のデータ（target.data。確定・自動保存・縫合が使う）をそれに置き換え、
+    ブラウザへのパッケージも書き直す（ブラウザは同じ data_id で取り直す）。
+
+    面・エッジ・頂点・部品の ID は三角形の細かさによらず同じなので、選択・色・非表示・属性の変更はそのまま使える。
+    このビューアでした変更のうちデータに入っているもの（法線の反転 edits.normal_flips・縫合トレランス）は新しいデータにも当てる。
+    穴・外周は三角形から求めるので ID が変わることがある（ブラウザは縫合と同じく、選んでいた穴・外周を外す）。
+
+    Returns:
+        {"ok": True, "reloaded": 置き換えたか}（もうデータがあれば reloaded は False）か {"ok": False, "error"}。
+    """
+    from ..cad.normals import flip_viewer_faces, normal_flips
+
+    save_id = str(payload.get("save_id") or "")
+    target = _SAVE_TARGETS.get(save_id)
+    if target is None:
+        return {"ok": False, "error": "This viewer is no longer waiting for an answer."}
+    if (cl.user_session.get("thread_id") or "_no_session") != target.thread_id:
+        return {"ok": False, "error": "This viewer belongs to another conversation."}
+    if not target.data.get("analysisDeferred"):
+        return {"ok": True, "reloaded": False}
+    if target.package_path is None:
+        return {"ok": False, "error": "The viewer data is no longer available."}
+    if target.lock.locked():
+        return {"ok": False, "error": "The model is being saved or sewn. Wait until it finishes."}
+    async with target.lock:
+        data = target.data
+        if not data.get("analysisDeferred"):
+            return {"ok": True, "reloaded": False}
+        src = (data.get("source") or {}).get("path")
+        if not isinstance(src, str) or not src:
+            return {"ok": False, "error": "The model file is not known, so the zebra and curvature data cannot be made."}
+        sew = float((data.get("holes") or {}).get("sewTolerance") or 0.0)
+        started = time.monotonic()
+        made = await _viewer_data_from_file(src, overrides={"surface_analysis": True, "sew_tolerance": sew})
+        if isinstance(made, str):
+            logger.warning("show_cad_viewer: could not make the zebra and curvature data: %s", made)
+            reason = made.split("[stderr]\n", 1)[-1].split("\n[stdout]", 1)[0].strip()
+            return {"ok": False, "error": reason.removeprefix("Error: ")}
+        fine, fine_path, _notes = made
+        old_stats, new_stats = data.get("stats") or {}, fine.get("stats") or {}
+        changed = [k for k in _ID_COUNT_KEYS if old_stats.get(k) != new_stats.get(k)]
+        if changed:
+            # 開いた後でファイルが書き換わった等。ID が合わないデータで置き換えると、選択・色が別の要素を指してしまう。
+            return {"ok": False, "error": f"The model file has changed since the viewer opened ({', '.join(changed)} differ). Open it again."}
+        if not fine.get("analysis"):
+            return {"ok": False, "error": "The model is too large for the zebra and curvature data ([cad_viewer] max_triangles)."}
+        flips = sorted(normal_flips(data))
+        edits = data.get("edits") if isinstance(data.get("edits"), dict) else None
+        compress = bool(_setting("cad_viewer_package_compression", True))
+        package_path = target.package_path
+
+        def replace() -> None:
+            if flips:
+                flip_viewer_faces(fine, flips)
+            if edits:
+                fine["edits"] = {**edits, **(fine.get("edits") or {})}
+            tmp = package_path.with_name(f".tmp_{uuid.uuid4().hex}{package_path.suffix}")
+            try:
+                write_package(fine, tmp, compress=compress)
+                os.replace(tmp, package_path)
+            except BaseException:
+                tmp.unlink(missing_ok=True)
+                raise
+            # 確定・自動保存・縫合は target.data を、確定の後の処理は同じ dict を見るので、中身を入れ替える。
+            data.clear()
+            data.update(fine)
+
+        try:
+            await asyncio.to_thread(replace)
+        except (OSError, ValueError) as e:
+            logger.warning("show_cad_viewer: could not prepare the zebra and curvature data for the viewer", exc_info=True)
+            return {"ok": False, "error": f"could not prepare the 3D data for the viewer ({type(e).__name__}: {e})"}
+        target.data_path = fine_path
+    logger.info(
+        "show_cad_viewer: made the zebra and curvature data (%s triangles) in %.1f s",
+        new_stats.get("triangles"),
+        time.monotonic() - started,
+    )
+    return {"ok": True, "reloaded": True}
 
 
 def _normals_models(data: dict) -> list[tuple[int, dict]]:
@@ -2890,7 +2991,35 @@ def _register_file(path: Path, description: str) -> str:
     return next(iter(_register_path_memory([str(path)], description=description)), str(path))
 
 
-async def _viewer_data_from_file(file_path: str, compare_with: str = "") -> tuple[dict, Path, list[str]] | str:
+# ゼブラ・曲率のデータ（細かい三角形と法線・主曲率）を、開くときではなくビューアで初めて選んだときに作れる形式（B-rep）。
+# STL は表示用の三角形のまま求める（細かく分け直さない）ので、開くときに作る。
+_DEFERRED_ANALYSIS_FORMATS = ("STEP", "IGES", "BREP", "BIN")
+
+
+def _defer_analysis(fmt: str, options: dict[str, Any]) -> bool:
+    """このファイルのゼブラ・曲率のデータを、開くときに作らずにビューアで選んだときに作るか（[cad_viewer] surface_analysis_on_open）。
+
+    部品の多いアセンブリでは、ゼブラ用の細かい三角形（analysis_angular_deflection_deg）と頂点ごとの法線・主曲率が開く時間の
+    大半になる（三角形が表示用の数倍〜十倍になり、穴の検出・ビューア用データの書き出し・ブラウザへの転送もそれに比例する）。
+    前の版と比べる（compare_with）ときは、比べた結果と一緒に作り直す手間を避けて開くときに作る。
+    """
+    return (
+        fmt in _DEFERRED_ANALYSIS_FORMATS
+        and bool(options.get("surface_analysis"))
+        and not options.get("compare_with")
+        and not _setting("cad_viewer_surface_analysis_on_open", False)
+    )
+
+
+async def _viewer_data_from_file(
+    file_path: str, compare_with: str = "", *, defer_analysis: bool = False, overrides: dict[str, Any] | None = None
+) -> tuple[dict, Path, list[str]] | str:
+    """CAD ファイル（またはビューア用データ）をビューア用データにする（キャッシュがあれば使う）。
+
+    defer_analysis: 後回しにできる形式（_defer_analysis）なら、ゼブラ・曲率のデータを作らずに開き、data["analysisDeferred"] を
+        付ける（ビューアで選んだときに surface_analysis_viewer_data が作る）。
+    overrides: 変換の設定（_options）に上書きする値。
+    """
     path, err = _resolve_input_path(file_path)
     if path is None:
         return f"Error: {err}"
@@ -2922,7 +3051,18 @@ async def _viewer_data_from_file(file_path: str, compare_with: str = "") -> tupl
 
     workdir = _resolve_exec_workdir()
     out = _new_data_path(workdir)
-    options = _options(compare_with)
+    options = {**_options(compare_with), **(overrides or {})}
+    deferred = defer_analysis and _defer_analysis(fmt, options)
+    if deferred:
+        options["surface_analysis"] = False
+    made = await _convert_file(path, out, options, workdir)
+    if deferred and not isinstance(made, str):
+        made[0]["analysisDeferred"] = True
+    return made
+
+
+async def _convert_file(path: Path, out: Path, options: dict[str, Any], workdir: Path) -> tuple[dict, Path, list[str]] | str:
+    """CAD ファイルを options の設定でビューア用データ（out）にする。同じファイル・設定のものがキャッシュにあれば写して使う。"""
     cache_dir, cache_bytes = _cache_settings()
     # キーは compare_with のビューア用データ（数十 MB になりうる）を読んで作るので、イベントループを止めないようスレッドで。
     key = await asyncio.to_thread(viewer_cache.cache_key, path, options, _state._SCRIPT_PYTHON) if cache_bytes > 0 else None
