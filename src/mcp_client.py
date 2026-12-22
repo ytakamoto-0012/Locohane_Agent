@@ -9,8 +9,8 @@
 - サーバーごとに専用のバックグラウンドタスクで公式SDK（mcpパッケージ）の
   stdio_client + ClientSession を起動・保持する。stdio_client/ClientSession
   は開いたタスクと同じタスクで閉じる必要がある（cross-task cancel-scope
-  破損を避けるため）ため、chainlit本体のMCP実装（server.py の connect_mcp）
-  と同じ ready_event/stop_event/result_holder パターンを踏襲する。
+  破損を避けるため）ため、ready_event/stop_event/result_holder で
+  呼び出し側とやり取りする。
 - 起動後は src.tools.register_mcp_tools() へ StructuredTool のフラット
   リストを渡すだけで、以降のツール実行は既存の ImageAwareToolNode に委ねる
   （MCP固有のディスパッチ経路は持たない）。
@@ -52,9 +52,8 @@ from typing import Any
 
 import anyio
 from langchain_core.tools import BaseTool, StructuredTool
-from mcp import ClientSession, StdioServerParameters
+from mcp import ClientSession, MCPError, StdioServerParameters
 from mcp.client.stdio import get_default_environment, stdio_client
-from mcp.shared.exceptions import McpError
 from mcp.types import CONNECTION_CLOSED
 
 from . import tools as tools_module
@@ -161,8 +160,8 @@ def get_mcp_status() -> dict[str, Any]:
 
 
 def _is_connection_closed(exc: BaseException) -> bool:
-    if isinstance(exc, McpError):
-        return getattr(exc.error, "code", None) == CONNECTION_CLOSED
+    if isinstance(exc, MCPError):
+        return exc.code == CONNECTION_CLOSED
     return isinstance(exc, (anyio.ClosedResourceError, anyio.BrokenResourceError, anyio.EndOfStream))
 
 
@@ -356,7 +355,7 @@ def _wrap_mcp_tool(
         server_name: 接続元サーバー名（ツール名プレフィックス・エラー文言に使う）。
         session_holder: {"session": ClientSession} を保持する辞書。
             サーバー切断時にも同じ辞書を差し替えられるよう間接参照にしている。
-        mcp_tool: mcp.types.Tool（name/description/inputSchema を持つ）。
+        mcp_tool: mcp.types.Tool（name/description/input_schema を持つ）。
         call_timeout: tools/call 1回あたりのタイムアウト秒数。
 
     Returns:
@@ -379,7 +378,7 @@ def _wrap_mcp_tool(
                 f"Error: the MCP tool call timed out after {call_timeout} seconds "
                 f"(server={server_name}, tool={mcp_tool.name})."
             )
-        except McpError as e:
+        except MCPError as e:
             _record_call(
                 server_name, mcp_tool.name, ok=False, error=_error_text(e), disconnected=_is_connection_closed(e)
             )
@@ -394,7 +393,7 @@ def _wrap_mcp_tool(
             )
         texts = [b.text for b in result.content if getattr(b, "type", None) == "text"]
         text = "\n".join(texts) if texts else "(non-text or empty response)"
-        if result.isError:
+        if result.is_error:
             # ツール側が返したエラー（接続自体は生きている）。
             _record_call(server_name, mcp_tool.name, ok=False, error=text[:_ERROR_TEXT_MAX_CHARS])
             return f"Error (on the MCP tool side): {text}"
@@ -404,7 +403,7 @@ def _wrap_mcp_tool(
     return StructuredTool(
         name=name,
         description=mcp_tool.description or f"(no description: {server_name}/{mcp_tool.name})",
-        args_schema=mcp_tool.inputSchema,
+        args_schema=mcp_tool.input_schema,
         coroutine=_call,
     )
 

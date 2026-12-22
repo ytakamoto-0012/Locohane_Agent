@@ -9,7 +9,7 @@
 
 ## 1. 再ビルド不要（`public/settings/` を編集するだけ）
 
-Chainlitの `/public/{filename:path}` ルートで静的配信される（[app.py:101-104](../app.py#L101-L104)）。
+`src/ui` の `/public/{filename:path}` ルートで静的配信される（[app.py:101-104](../app.py#L101-L104)）。
 SPAの `public/build/` とは別経路なので、フロントエンドの再ビルドは不要。
 
 | 変更したいもの | 編集するファイル | 備考 |
@@ -17,7 +17,7 @@ SPAの `public/build/` とは別経路なので、フロントエンドの再ビ
 | ヘッダーの左アイコン | `public/settings/icon.{png,svg,jpg,jpeg}` | png→svg→jpg→jpegの順で試し、最初に見つかったものを表示。全て無い/失敗時は非表示になるだけ（エラーにはならない）。[Header.tsx](../frontend/src/components/Header.tsx) |
 | ヘッダーのタイトル文言 | `public/settings/header.md` | 1行目（`#`等の見出し記号は除去される）がタイトルとして使われる。[Header.tsx:12-23](../frontend/src/components/Header.tsx#L12-L23) |
 | 起動時のWelcomeメッセージ | `public/settings/welcome.md` | `{skills}` はスキル一覧に置換される。存在しない場合は [app.py:164-167](../app.py#L164-L167) のデフォルト文言にフォールバック |
-| チャット画像のプレビューサイズ等、簡単な見た目調整 | `public/custom.css` | CSS変数を上書きするだけで反映。`.chainlit/config.toml` の `custom_css = "/public/custom.css"` で読み込まれる（Chainlit標準機能） |
+| チャット画像のプレビューサイズ等、簡単な見た目調整 | `public/custom.css` | CSS変数を上書きするだけで反映。`.chainlit/config.toml` の `custom_css = "/public/custom.css"` で読み込まれる |
 
 アイコンを表示したい場合は `public/settings/` に画像ファイルを追加する。
 
@@ -34,7 +34,7 @@ SPAの `public/build/` とは別経路なので、フロントエンドの再ビ
 | `--plan-card-max-height` | `260px` | サイドパネルの実行計画カード（`.plan-card-list`）の最大高さ。項目数がこれを超えるとパネル内スクロールになる |
 | `--ask-form-max-height` | `60vh` | `AskUserQuestion`/`ask_user_choice` の質問フォーム（`.ask-form-bar`）全体の最大高さ。質問・選択肢が多い場合にチャット画面を占有しないよう、入力欄部分（`.ask-form-fields`）がこの高さでスクロールする（質問文・送信ボタンは常に表示） |
 
-編集後はブラウザをリロードするだけで反映される（Chainlitサーバー再起動・`npm run build` は不要）。
+編集後はブラウザをリロードするだけで反映される（サーバーの再起動・`npm run build` は不要）。
 
 ---
 

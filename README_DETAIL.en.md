@@ -111,7 +111,7 @@ whether to reflect them in the official procedures is decided through external e
 
 ```
                  ┌──────────────────────────────────────────────┐
-   Browser ────▶ │  app.py (Chainlit UI)                        │
+   Browser ────▶ │  app.py (chat screen)                        │
                  │   - receives user input with @cl.on_message  │
                  │   - streams tokens with astream_events       │
                  │   - visualizes tool calls with cl.Step       │
@@ -222,7 +222,7 @@ Supplements about `read_skill` in stage 2:
   limits are `skill_reattach_max_chars_per_skill`/`skill_reattach_total_max_chars`).
 
 Skill loading is implemented **entirely as LangGraph tool calls**, so it appears in the graph trace and
-is visualized on the Chainlit side as steps such as "reading this skill now".
+is visualized in the chat screen as steps such as "reading this skill now".
 
 ### List of built-in tools and how they are exposed to the LLM
 
@@ -311,7 +311,7 @@ heavy tools with large token consumption; for details see the comments in `confi
 Locohane/
 ├── config.ini              # all settings (LLM endpoints, storage paths, script execution, graph implementation, sub-agents)
 ├── requirements.txt        # pip dependencies (pinned versions)
-├── app.py                  # Chainlit entry point
+├── app.py                  # app entry point
 ├── app.bat                 # startup batch for Windows (follows the host/port of instances/default/)
 ├── admin.bat               # startup batch for the settings dashboard (admin tool)
 ├── python_env.bat.example  # example of the Python environment setting (copy it to python_env.bat and fix PYTHON_DIR; python_env.bat is not tracked by git)
@@ -346,7 +346,6 @@ Locohane/
 │   └── static/                # frontend (plain HTML/JS, no build needed. The lab screen is skill_lab.js, the knowledge screen knowledge.js, the display language i18n.js, English translations i18n_en.js)
 ├── instances/               # per-instance directories managed by the admin tool (.gitignored, created at run time)
 │   └── <name>/               # per-instance settings folder. By default it also serves as the instance-only extension directory ([skill_lab] instance_locohane_dir: skills/ and agents/ promoted in the lab, evals/ for regression tests)
-├── chainlit.md             # Chainlit welcome screen
 ├── README.en.md            # English version of README.md
 ├── README_DETAIL.en.md     # English version of README_DETAIL.md (this document)
 ├── CLAUDE.md               # project-specific additional instructions (Claude Code format)
@@ -363,8 +362,7 @@ Locohane/
 ├── .gitignore              # Git exclusion settings
 ├── .mcp.json.example        # example connection settings to `mcp_server/`, which distributes our own skills as an MCP server (for MCP clients such as Claude Code, project scope; copy it to `.mcp.json` and fix the path. `.mcp.json` is not tracked by git)
 ├── .chainlit/
-│   ├── config.toml         # Chainlit settings
-│   └── translations/       # translation files
+│   └── config.toml         # settings of the chat screen server (src/ui); the name comes from Chainlit, which was used before
 ├── .claude/
 │   └── skills/             # skills for Claude Code (development support; not used when the app runs)
 │       ├── tune-prompt/           # automatic tuning of prompt assets such as system_prompt.md
@@ -386,7 +384,7 @@ Locohane/
 │   │   ├── i18n/            # display language (Japanese/English texts, LanguageProvider, useI18n)
 │   │   └── utils/           # utilities
 │   └── public/
-├── public/                  # files published by Chainlit
+├── public/                  # files served to the browser
 │   ├── build/               # frontend build output
 │   ├── settings/            # header, icon and welcome text settings
 │   ├── icons/                # UI icon images
@@ -411,9 +409,9 @@ Locohane/
 ├── evals/                   # automatic evaluation and tuning loop for prompt assets
 │   ├── README.md            # how to run, how to write cases
 │   ├── run_all.py           # runs all cases at once
-│   ├── run_case.py          # runs one case (no Chainlit UI needed)
+│   ├── run_case.py          # runs one case (no chat screen server needed)
 │   ├── case_schema.py       # schema of case YAML
-│   ├── headless_chainlit.py # Chainlit stub
+│   ├── headless_ui.py # stub of src/ui
 │   ├── timing_callbacks.py  # callbacks measuring actual timing for config_timeouts
 │   ├── analyze_timing.py    # aggregating and analyzing measured timing results
 │   ├── analyze_investigation_order.py # temporary aggregation script for verifying tuning
@@ -478,7 +476,7 @@ Locohane/
 │   ├── mcp_client.py        # MCP server connection (stdio), tool conversion
 │   ├── chat_log.py          # recording conversation logs in text files
 │   ├── thread_store.py      # conversation thread list (left sidebar), lightweight store for resuming
-│   ├── ui/                  # the gateway to the chat UI; native/ is our own implementation, and [ui].backend goes back to Chainlit (design: ui/DESIGN.md)
+│   ├── ui/                  # the chat screen server (communication, sessions, sign-in; design: ui/DESIGN.md)
 │   ├── plan_persist.py      # persisting plan/plan_approved changes to thread_store immediately without waiting for the turn to finish
 │   ├── ask_relay.py         # state that hands over waiting for responses to approve_plan/AskUserQuestion/ask_user_choice to another session after switching threads
 │   ├── ask_reconnect.py     # patch that resends pending questions (buttons, input box) to the new connection after a WebSocket reconnect of the same session
@@ -592,7 +590,7 @@ and WAL cannot be used). Use "Data backup" (in the settings dashboard section) t
 | Path | Content | When it may be deleted | How to delete |
 |------|------|------------------------|----------|
 | `data/checkpoints.sqlite` | LangGraph conversation state (the history of all threads) | When past conversation history is no longer needed | Delete the file (while the app is stopped) |
-| `data/chat_threads.sqlite` | Metadata for the conversation thread list (left sidebar) and resuming (thread names, owners, Chainlit Step history), and the ledger of monthly token usage per user (generation in `token_usage_monthly`, embeddings in `embedding_usage_monthly`; for "Usage & cost" in the settings dashboard). A separate file from `checkpoints.sqlite` (see `[thread_store]`) | When the list/resume feature is no longer needed | Delete the file (while the app is stopped; `checkpoints.sqlite` itself remains, so conversation state is not lost) |
+| `data/chat_threads.sqlite` | Metadata for the conversation thread list (left sidebar) and resuming (thread names, owners, Step history), and the ledger of monthly token usage per user (generation in `token_usage_monthly`, embeddings in `embedding_usage_monthly`; for "Usage & cost" in the settings dashboard). A separate file from `checkpoints.sqlite` (see `[thread_store]`) | When the list/resume feature is no longer needed | Delete the file (while the app is stopped; `checkpoints.sqlite` itself remains, so conversation state is not lost) |
 | `data/logs/app.log` | App operation log | Any time | Delete the file |
 | `data/memory/` | Persistent memory (common `user`/`feedback`/`project`/`reference` subfolders + the `MEMORY.md` index, per-user `users/<user>/`, and the catalog of what was read `users/_catalog/`) | When the accumulated memories are no longer needed | Delete the folder contents (`MEMORY.md` is regenerated on the next save, `users/_catalog/` on the next use). For one user only, delete `users/<user>/` |
 | `data/<instance name>/memory_sandbox/` | Per-thread copies of memory while referring to another instance's memory (see "Persistent memory") | Normally not needed (removed with the thread and by the retention) | "Delete all thread copies" on the "Memories" screen of the settings dashboard, or stop the app and delete the folder |
@@ -609,7 +607,7 @@ and WAL cannot be used). Use "Data backup" (in the settings dashboard section) t
 | `data/temp/_tmp_<creation time>_<short ID>/` | Intermediate output of `execute_python_code`/`run_script`, and the destination of `write_scratch_note`/`write_thread_note`. Files uploaded in the chat (`uploads/<send time>/`; here even if a working folder is specified). Only for the session itself (see `[default_workdir]`). The creation time at the start of the folder name (`YYMMDDHHMMSS`) is for sorting in creation order in a file manager. The short ID is the first 10 hex digits of the SHA-1 of the thread_id (thread_id is not used as is, to avoid exceeding the 260-character path length limit; folders in the old form `_tmp_<creation time>_<thread_id>` are also used as is when resuming) | When no longer needed after the session ends | Delete the folder contents (also deleted automatically by `[default_workdir] retention_days`/`cleanup_interval_hours`) |
 | `data/elements/<thread_id>/` | Where attachments (`provide_download`, `analyze_image` with `show_in_chat=True`, etc.) and images embedded in answer text are persisted. The actual files are copied here so they can be shown after resuming a thread or restarting the process (see `[elements]`, `src/thread_store.py`) | When attachments are no longer needed | Delete the folder contents |
 | `instances/_assistant_index/` | Cache of embeddings of paragraphs of config.ini, README_DETAIL.md and the API reference, used for search by the admin tool's "Ask AI" (one file per embedding endpoint/model; not under `data/`) | Any time (rebuilt on the next question; the first time takes tens of seconds) | Delete the folder |
-| `.files/` | Chainlit's own session file delivery directory (temporary delivery used only for live display right after sending; at the project root, not under `data/`) | Any time | Delete the folder contents |
+| `.files/` | The chat screen's session file delivery directory (temporary delivery used only for live display right after sending; at the project root, not under `data/`) | Any time | Delete the folder contents |
 | `data/app.lock` | Process exclusive lock preventing multiple launches on the same data directory (`src/instance_lock.py`). It only puts an OS file lock on an empty file; its content is not used | While the app is stopped, deleting it does no harm | Delete the file (cannot be deleted while the app is running) |
 | `data/runtime_status.json` | Snapshot of connected sessions and threads being generated (for the monitor display of the settings dashboard, `src/runtime_status.py`). The main app updates it every few seconds and deletes it on normal exit | When left behind by an abnormal exit | Delete the file (recreated on the next startup) |
 | `instances/<name>/` | Per-instance directories managed by the settings dashboard (admin tool) (`config_overrides.json`, `.env`, `settings/`, `backups/`, `app_stdout.log`, the instance-only skills and sub-agents promoted in the Skill Lab `skills/`/`agents/`, and `evals/` for regression tests. The data itself is in `data/<name>/`) | When the instance itself is no longer needed | Use the admin tool's delete function (not possible while running, or for `default`. Persistent data such as logs, threads and default_workdir is deleted together only for the items selected in the delete dialog; details in the "Settings dashboard" section) |
@@ -622,7 +620,7 @@ The old `data/uploads/` (`[uploads]` was removed) is no longer used, so you may 
 `data/elements/` is also deleted automatically in the same way with `[elements] retention_days` (default 7 days) and
 `cleanup_interval_hours` (default 1 hour). `.files/` is also deleted automatically in the same way with `[chainlit_files]
 retention_days` (default 7 days) and `cleanup_interval_hours` (default 1 hour)
-(it is under Chainlit's own path management, so there is no `dir` key. Unlike the others, it deletes
+(its location is fixed, so there is no `dir` key. Unlike the others, it deletes
 per directory = per session ID).
 
 Manual full deletion (PowerShell / cmd, run while the app is stopped):
@@ -1104,7 +1102,7 @@ The implementation is `src/mcp_client.py` (uses the official Python SDK, PyPI: `
   always refer to them in this `${ENV_VAR_NAME}` form.**
   If there are unresolved environment variables, only that server's connection is skipped (warning log).
 - **How it connects**: at app startup (`@cl.on_app_startup`) it connects automatically to all entries in `mcpServers`.
-  There is no feature to add them from the Chainlit UI each time.
+  There is no feature to add them from the screen each time.
 - **Which AI uses it (`scope`)**: each server can choose the AI that gets its tools with `"scope"`. Omitted or `"main"` = tools of the
   main AI (and sub-agents); `"cad_viewer"` = tools only of the AI in the right panel of the 3D viewer, hidden from the main AI (for
   MCP servers that connect to a CAD system and are used together with the viewer; `get_cad_viewer_mcp_tools` in `src/tools/registry.py`).
@@ -2717,8 +2715,8 @@ Run it from Claude Code, like `/tune-prompt system_prompt`, following the proced
 - `--cases-dir <folder>` runs cases other than `evals/cases/<target>/` (a draft's `evals/`, etc.),
   `--skill-overlay <skill folder>` layers skills on top of the production skill setup with the highest priority,
   and `--results-dir` changes the output location of results.
-- `evals/run_case.py` replaces Chainlit's UI calls with stubs in `evals/headless_chainlit.py`
-  and `ainvoke`s the graph of `src/graph.py` directly (no need to start the Chainlit server).
+- `evals/run_case.py` replaces the chat screen calls with stubs in `evals/headless_ui.py`
+  and `ainvoke`s the graph of `src/graph.py` directly (no need to start the chat screen server).
 - When tuning, snapshots before editing are saved in `evals/history/<target>/`, and
   the changes and reasons are appended to `evals/tuning_log.md`. No commits to git are made.
 - Reusing the same mechanism, there is also a `config_timeouts` target that tunes the timeout settings of `config.ini`
@@ -2758,7 +2756,7 @@ The comments in config.ini are written in Japanese (authoritative). The settings
 | `[llm]` | `reasoning_budget_message` | Message inserted right before the end-of-thinking tag when `reasoning_budget` above is used up (not sent to `provider=vllm`; nothing inserted if empty) | `LLM_REASONING_BUDGET_MESSAGE` |
 | `[llm]` | `reasoning_effort` | Reasoning effort level passed to the chat template (`none`/`default`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`; llama.cpp extension, common to llama.cpp/vLLM. `none` disables thinking (also sends `enable_thinking=false`, taking precedence over `enable_thinking=true`), `default` is the same as not sending. Accepted values depend on the model's template, and unsupported ones give request errors; if empty, not specified and left to the server default) | `LLM_REASONING_EFFORT` |
 | `[llm]` | `reasoning_preserve` | Whether to keep the thinking of past assistant messages in the history sent (sent with `preserve_reasoning`/`preserve_thinking` in `chat_template_kwargs`. When `true`, the thinking of kept past responses is also included in requests (field names: `llama_cpp` = `reasoning_content`, `vllm` = `reasoning`, `openai_compatible` = both); if empty, not specified and left to the llama-server default) | `LLM_REASONING_PRESERVE` |
-| `[llm]` | `track_token_usage` | Enables getting token usage (reflected in the Chainlit UI and eval results) | `LLM_TRACK_TOKEN_USAGE` |
+| `[llm]` | `track_token_usage` | Enables getting token usage (reflected in the chat screen and eval results) | `LLM_TRACK_TOKEN_USAGE` |
 | `[llm]` | `request_timeout_seconds` | Timeout in seconds waiting for responses from the LLM server (read/write/pool) | `LLM_REQUEST_TIMEOUT_SECONDS` |
 | `[llm]` | `stream_chunk_timeout_seconds` | Timeout in seconds when no chunk arrives during streaming | `LLM_STREAM_CHUNK_TIMEOUT_SECONDS` |
 | `[llm]` | `max_concurrent_requests` | Upper limit on concurrent requests to the inference server. 1 or more guards with Semaphore(N) (default 1 = fully serialized); 0 or less is unlimited. Counted across all sessions, occupying a slot only during one generation. Even if `max_parallel` of `[graph]`/`[subagent]` is larger than this value, the excess just waits right before calling the LLM, without errors (waiting time is not counted toward timeouts) | `LLM_MAX_CONCURRENT_REQUESTS` |
@@ -2774,7 +2772,7 @@ The comments in config.ini are written in Japanese (authoritative). The settings
 | `[paths]` | `memory_dir` | Storage root of persistent memory | `MEMORY_DIR` |
 | `[paths]` | `plans_dir` | Where the detailed plan Markdown is saved when `create_plan` is passed `detail_markdown` | `PLANS_DIR` |
 | `[paths]` | `help_path` | Path of the help Markdown returned by the `help` tool | `HELP_PATH` |
-| `[chainlit_files]` | `retention_days` | Retention in days of Chainlit's own session file directory (`.files/<session ID>/`) (0 or less disables automatic deletion). Deleted per directory | `CHAINLIT_FILES_RETENTION_DAYS` |
+| `[chainlit_files]` | `retention_days` | Retention in days of the chat screen's session file directory (`.files/<session ID>/`) (0 or less disables automatic deletion). Deleted per directory | `CHAINLIT_FILES_RETENTION_DAYS` |
 | `[chainlit_files]` | `cleanup_interval_hours` | Interval (hours) of the automatic deletion check | `CHAINLIT_FILES_CLEANUP_INTERVAL_HOURS` |
 | `[elements]` | `dir` | Where attachments and images embedded in answer text are persisted (to show them after resuming a thread or restarting the process) | `ELEMENTS_DIR` |
 | `[elements]` | `retention_days` | Retention in days of the above (0 or less disables automatic deletion) | `ELEMENTS_RETENTION_DAYS` |
@@ -3039,7 +3037,6 @@ The comments in config.ini are written in Japanese (authoritative). The settings
 | `[admin]` | `instances_dir` | Root of the per-instance directories (default `../Locohane_Agent-Settings/instances`). Also used as the location the default instance's `.env` and `config_overrides.json` are read from when started directly with app.bat. When changed, move the existing contents by hand | `INSTANCES_DIR` |
 | `[data_backup]` | `enabled`, `dest_dir`, `times`, `weekdays`, `keep`, `exclude_workdir`, `exclude_logs`, `exclude` | Defaults of the data backup (see "Data backup"). Shared by all instances (cannot be overridden per instance). Values saved on the settings dashboard (`<instances_dir>/data_backup.json`) take precedence | - |
 | `[ui]` | `default_language` | Default display language (`auto` = the browser's language / `ja` / `en`). When a user chooses a language on screen, that takes precedence. The AI also answers in the chosen language (the "Language switching (Japanese / English)" section) | `UI_DEFAULT_LANGUAGE` |
-| `[ui]` | `backend` | Implementation of the chat screen server: `native` (default, our own) or `chainlit` (the previous one, kept for going back if there is a problem; to be removed in a later version). Takes effect after a restart. Common to all instances and cannot be overridden per instance (design: `src/ui/DESIGN.md`) | `UI_BACKEND` |
 | `[ui]` | `max_display_messages` | Maximum number of messages drawn on the chat screen (display-only thinning; `0` is unlimited) | `UI_MAX_DISPLAY_MESSAGES` |
 | `[ui]` | `max_display_side_steps` | Maximum number of steps such as tool calls drawn in the side panel (display-only thinning; `0` is unlimited). Opening a thread from the history also sends only `max_display_messages` and this number of items (`src/thread_display.py`), and the screen thins the steps to the same numbers while generating. Scrolling the conversation to the top loads earlier messages `max_display_messages` at a time (`GET /locohane/threads/{id}/older`; off-screen messages are not rendered) | `UI_MAX_DISPLAY_SIDE_STEPS` |
 | `[ui]` | `max_step_content_chars` | Maximum number of characters of each input / output of a side-panel step; the rest is neither sent to the screen nor saved in the thread history (default `20000`, `0` does not cut; what is passed to the LLM and the conversation logs are not cut) | `UI_MAX_STEP_CONTENT_CHARS` |
@@ -3138,7 +3135,7 @@ the input field cannot be used (for example while the AI is asking for a file).
 
 With `[thread_store] enabled = true` (default), a list of past conversations is shown in a sidebar
 on the left of the screen, and choosing one resumes it together with LangGraph's conversation state
-(like ChatGPT/Claude). The implementation is `src/thread_store.py` (a lightweight in-house store implementing Chainlit's
+(like ChatGPT/Claude). The implementation is `src/thread_store.py` (a lightweight in-house store implementing `src/ui`'s
 `BaseDataLayer`, `data/chat_threads.sqlite`) and
 `frontend/src/components/Sidebar.tsx`.
 
@@ -3147,9 +3144,8 @@ on the left of the screen, and choosing one resumes it together with LangGraph's
   (the same behavior as `[chat_log]`). With `[auth] enabled = true`, each signed-in user
   sees only their own threads.
 - **Listing, renaming, deleting**: uses our own `GET/PUT/DELETE /locohane/threads*`
-  endpoints (`app.py`). Chainlit's official `/project/threads*` always gives 401
-  in anonymous mode and cannot be used, so it was not adopted.
-- **How resuming works**: Chainlit's own thread ID (`cl.context.session.thread_id`)
+  endpoints (`app.py`).
+- **How resuming works**: the thread ID held by the screen's session (`cl.context.session.thread_id`)
   is used as is as LangGraph's checkpoint separation key (`on_chat_start`).
   The same ID is passed when resuming, so the conversation state on the LangGraph side is carried over automatically.
   `@cl.on_chat_resume` is a lightweight version of `on_chat_start` and does not resend the welcome message etc.
@@ -3157,12 +3153,8 @@ on the left of the screen, and choosing one resumes it together with LangGraph's
 - **While loading**: until `resume_thread` arrives for the opened conversation (`?thread=<id>`), the message area shows
   "Loading the conversation…" instead of "No messages yet" (`useResumingThread` in `frontend/src/components/MessageThread.tsx`:
   loading lasts until `frontend/src/chat/connection.ts` sets `currentThreadId` on resume_thread or `resumeThreadError` on failure, at most 60 seconds).
-- **Enabling resume in anonymous mode**: Chainlit's own `resume_thread()`
-  (`chainlit/socket.py`) is designed to return early unconditionally when `session.user` is `None`,
-  so in anonymous mode thread resume does not fire.
-  `_patch_chainlit_anonymous_resume()` in `app.py` replaces
-  `chainlit.socket.resume_thread` at the module function level only in anonymous mode, and on resume
-  fills in a temporary `anonymous` user before calling the original implementation.
+- **Enabling resume in anonymous mode**: in anonymous mode, `resume_thread()` in `src/ui/socket.py`
+  resumes the conversation as one of the shared `anonymous` user.
 - **Persisting attachments and embedded images**: attachments such as `provide_download`/`analyze_image` with
   `show_in_chat=True`, and images embedded directly in answer text,
   are copied to `data/elements/` (see `[elements]`) so they can be shown in resumed threads and
@@ -3260,7 +3252,7 @@ an "Add instruction" button appears next to the stop button instead of the send 
   (including pasted text). Attachments are copied, when accepted, to the same per-thread folder as a normal send
   (`_tmp_<…>/uploads/<send time>/`), and the text for the LLM (saved locations with `@N`, expanded pasted text) is built at
   that point as well (`_build_injection` in `app.py`). The instruction enters the conversation later, but it is not affected
-  even if the uploading session is gone and Chainlit has deleted its temporary files by then. The chat shows the text together
+  even if the uploading session is gone and the temporary files have been deleted by then. The chat shows the text together
   with the attachments. Attachments must have been uploaded in a session of the same owner and the same conversation.
   It can also be sent from a screen that moved to another conversation while generating and came
   back (where the original session is the one generating). Several instructions arriving together are passed to the LLM as one
@@ -3532,7 +3524,7 @@ from "Edit" on the instance card (changes to the host and port take effect after
 
 The priority is **`instances/<name>/.env` > OS environment variables > `.env` at the project root**.
 At the top of `app.py`, the `.env` pointed to by the environment variable `LOCOHANE_INSTANCE_ENV` (set by the admin tool when starting child processes;
-`instances/default/.env` if not set) is loaded with `override=True`, and then Chainlit itself reads `.env` at the project root
+`instances/default/.env` if not set) is loaded with `override=True`, and then `src/ui` reads `.env` at the project root
 with `override=False` (using the behavior of `python-dotenv` where the later read "only fills in keys not set").
 So even when started directly with `app.bat`, the `.env` of the `default` instance is used, behaving the same as
 starting via the admin tool.
@@ -3567,7 +3559,7 @@ and uses the shared settings for missing items (icon and favicon treat different
 and if the instance side has even one, the shared side is not used). Instance-only settings can be deleted with
 "Revert to shared".
 
-`app.py` handles `/public/settings/{file name}` ahead of Chainlit's standard static delivery
+`app.py` handles `/public/settings/{file name}` ahead of the static delivery of `src/ui`
 and returns files in this order of priority. Changes **do not need a restart** and take effect when the browser
 is reloaded (welcome.md at the start of the next chat).
 
@@ -4115,14 +4107,14 @@ This software is under the **MIT License**. For details, see [LICENSE](LICENSE).
 
 ### Dependencies (commercial use OK)
 
-License breakdown of all 203 packages, the runtime transitive dependencies reachable from the direct dependencies in
+License breakdown of all 142 packages, the runtime transitive dependencies reachable from the direct dependencies in
 `requirements.txt` (pip):
 
 | License type | Count | Commercial use |
 |---|---:|---|
-| Apache 2.0 | 89 | ✅ |
-| MIT | 69 | ✅ |
-| BSD | 38 | ✅ |
+| Apache 2.0 | 37 | ✅ |
+| MIT | 64 | ✅ |
+| BSD | 34 | ✅ |
 | PSF | 4 | ✅ |
 | MPL 2.0 | 2 | ✅ (as long as used unmodified) |
 | LGPL | 1 | ✅ (as long as used unmodified, as a separate library) |
@@ -4137,7 +4129,7 @@ built in and distributed commercially.
 |---|---|---|
 | `casadi` | LGPL-3.0+ | dependency of `cadquery` for the 3D viewer (`show_cad_viewer`) |
 | OpenCASCADE Technology (OCCT) DLLs bundled in `cadquery-ocp` | LGPL-2.1 + Open CASCADE Exception | same as above (the package metadata says Apache 2.0, so the table above counts it as Apache 2.0) |
-| `bidict` | MPL 2.0 | dependency of Chainlit (python-socketio) |
+| `bidict` | MPL 2.0 | dependency of python-socketio |
 | `certifi` | MPL 2.0 | dependency of httpx, httpcore and requests |
 | `orjson` | MPL-2.0 AND (Apache-2.0 OR MIT) | dependency of langgraph-sdk and langsmith |
 | `tqdm` | MPL-2.0 AND MIT | dependency of huggingface-hub and openai |
@@ -4162,7 +4154,7 @@ check the licenses in `frontend/package-lock.json` separately.
 
 Note that `frontend/public/favicon.svg` (distributed as `public/build/favicon.svg`) uses as is
 the default favicon bundled with [Chainlit](https://github.com/Chainlit/chainlit) (Apache 2.0).
-`src/ui/native/` is rewritten from parts of Chainlit 2.12.0 (license: `src/ui/native/LICENSE-chainlit.txt`).
+`src/ui/` is rewritten from parts of Chainlit 2.12.0 (license: `src/ui/LICENSE-chainlit.txt`).
 
 The model of the built-in embeddings (CPU) is not in the repository; an administrator downloads it from Hugging Face with `tools/download_embedding_model.py`.
 The default [granite-embedding-97m-multilingual-r2](https://huggingface.co/ibm-granite/granite-embedding-97m-multilingual-r2) and granite-embedding-311m-multilingual-r2 of `--model 311m` are both Apache 2.0 (IBM) and can be used commercially. When using another model with `--model <org>/<name>`, check its license (`README.md` in the downloaded folder).
@@ -4172,7 +4164,6 @@ The default [granite-embedding-97m-multilingual-r2](https://huggingface.co/ibm-g
 All external transmission of this stack is **opt-in** (only when API keys are set) and does not happen by default.
 The following are explicitly disabled at the top of `app.py`:
 
-- Chainlit's Literal AI data layer (nothing is sent unless `LITERAL_API_KEY` is set)
 - LangChain's LangSmith tracing (`LANGCHAIN_TRACING_V2` / `LANGSMITH_TRACING` set to false)
 
 The only external communication is LLM calls to `base_url` in `config.ini` (default `http://localhost:8080` = the local

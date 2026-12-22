@@ -16,7 +16,7 @@ read_skill_file / run_script の既存のパス解決がそのまま使える）
 
 「誰の会話か」は cl.user_session["draft_user"]（app.py がセッション開始・
 再開時に draft_owner_name() の結果を入れる）だけで判定する。このキーが
-無い文脈（evals のヘッドレス実行・Chainlit のセッション文脈外）では
+無い文脈（evals のヘッドレス実行・画面のセッション文脈外）では
 ドラフトは一切見えない・使えない扱いになる（評価の再現性を保つため。
 evals でドラフトを評価する場合は run_case.py の --skill-overlay で明示的に重ねる）。
 """
@@ -112,14 +112,14 @@ def draft_owner_name(identifier: str | None) -> str:
 def current_draft_user() -> str | None:
     """現在の会話のユーザー名（ドラフト所有者判定用）を返す。
 
-    cl.user_session はセッション文脈外で呼ぶと ChainlitContextException を
+    cl.user_session はセッション文脈外で呼ぶと ContextNotFound を
     送出するため、その場合も含めて判定できなければ None（＝ドラフト無し）。
     """
     try:
-        from . import ui as cl  # noqa: PLC0415 (tests 等で chainlit 文脈が無い場合に備えて遅延import)
+        from . import ui as cl  # noqa: PLC0415 (tests 等で src/ui 文脈が無い場合に備えて遅延import)
 
         user = cl.user_session.get(SESSION_USER_KEY)
-    except Exception:  # noqa: BLE001 (ChainlitContextException を含むセッション文脈外の全般)
+    except Exception:  # noqa: BLE001 (ContextNotFound を含むセッション文脈外の全般)
         return None
     return user or None
 

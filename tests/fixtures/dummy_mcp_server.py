@@ -2,9 +2,9 @@
 持つ最小のMCPサーバー（stdioトランスポート）。外部ネットワーク通信は行わない。
 """
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 
-mcp = FastMCP("dummy-server")
+mcp = MCPServer("dummy-server")
 
 
 @mcp.tool()

@@ -143,7 +143,7 @@ read_memory, search_memory, list_memories, save_glossary_term
 `worker.md` が使う `run_script`/`execute_python_code` は、計画未承認だとブロックされる。
 
 - `_prepare_script_execution()`（`src/tools/_script_job.py` 78行〜）内、同ファイル104-105行で `cl.user_session.get("plan_approved")` を判定する（`(skill_name, script_filename)` が `_PLAN_APPROVAL_EXEMPT_SCRIPTS` に含まれる場合のみ免除）。`execute_python_code`（`src/tools/execute_python_code.py` 107行）・`execute_python_code_background`（`src/tools/execute_python_code_background.py` 108行）にもそれぞれ同様の判定がある。
-- `cl.user_session` は Chainlit のセッションスコープ。メインエージェントの `create_plan`（`src/tools/create_plan.py` 101行）/`approve_plan`（`src/tools/approve_plan.py` 41行・67行、いずれも `plan_approved` を `cl.user_session.set`）が更新した値を、サブエージェント内から呼ばれるツールもそのまま参照する。**サブエージェント専用の特別なロジックは無く、セッション状態の共有のみで実現されている。**
+- `cl.user_session` は画面のセッションスコープ。メインエージェントの `create_plan`（`src/tools/create_plan.py` 101行）/`approve_plan`（`src/tools/approve_plan.py` 41行・67行、いずれも `plan_approved` を `cl.user_session.set`）が更新した値を、サブエージェント内から呼ばれるツールもそのまま参照する。**サブエージェント専用の特別なロジックは無く、セッション状態の共有のみで実現されている。**
 - したがって `explore`/`verifier` のように `execute_python_code`/`run_script` を持たない（または読み取り専用スクリプトしか呼ばない前提の）エージェントはこの制約と無関係だが、`worker` のように書き込み系ツールを持つエージェントは、委譲元で計画承認が済んでいないと途中でブロックされる。ブロックされた場合、サブエージェント自身は `approve_plan` を呼ぶ手段を持たないため、`worker.md` はリトライせず「計画未承認のため書き込みができなかった」旨を最終回答に明記するよう指示している。
 
 ## 8. 新しいサブエージェント種別を追加する手順

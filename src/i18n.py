@@ -50,7 +50,7 @@ def current_lang() -> str:
     """このセッションの表示言語を返す（セッション文脈外・未設定なら既定言語）。"""
     try:
         lang = normalize(cl.user_session.get(SESSION_KEY))
-    except Exception:  # noqa: BLE001 (ChainlitContextException を含むセッション文脈外の全般)
+    except Exception:  # noqa: BLE001 (ContextNotFound を含むセッション文脈外の全般)
         lang = None
     return lang or _default_language
 

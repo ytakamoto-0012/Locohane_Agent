@@ -111,7 +111,7 @@ _DEFAULT_TOOL_LOOP_NUDGE = (
 # が1つ漏れるたびに on_message の回復経路（_rebuild_checkpointer/
 # _rebuild_graph）を素通りしてセッションが復旧不能になる再発を繰り返す
 # （本番incident・2026-07-31: httpx.ReadErrorがこのタプルに含まれておらず
-# Chainlit最上位ハンドラまで伝播し、グラフ・checkpointerが再構築されないまま
+# src/ui の最上位ハンドラまで伝播し、グラフ・checkpointerが再構築されないまま
 # セッションが壊れ続けた）。基底クラスにしておけば
 # ConnectError/ReadError/WriteError/WriteTimeout/PoolTimeout/
 # RemoteProtocolError等のトランスポート層例外を将来にわたって網羅できる。

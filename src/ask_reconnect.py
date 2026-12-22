@@ -1,14 +1,13 @@
 """ask系プロンプト（approve_plan/AskUserQuestion/ask_user_choice の
-Ask*Message）を、同じセッションの WebSocket 再接続後も出し直すためのパッチ。
+Ask*Message）を、同じセッションの WebSocket 再接続後も出し直す処理。src/ui が使う。
 
 背景（2026-10-16 ユーザー報告: 質問のボタン・入力欄をしばらく放置すると
 消え、会話履歴を開き直すと表示される）:
-Chainlit の Ask*Message.send() は emitter.send_ask_user() の中で
-`sio.call("ask", ..., to=<その時点のsid>)` を1回だけ送り、そのsidからの
-確認応答を待つ。ブラウザがスリープ・バックグラウンドでの間引き・
+Ask*Message.send() は `sio.call("ask", ..., to=<その時点のsid>)` で送り、
+そのsidからの確認応答を待つ。ブラウザがスリープ・バックグラウンドでの間引き・
 ネットワーク瞬断等で ping_timeout を超えると Socket.IO は同じ
-sessionId のまま自動で繋ぎ直す（chainlit/socket.py の
-restore_existing_session。sid だけが新しくなる）。このとき:
+sessionId のまま自動で繋ぎ直す（src/ui/socket.py の connect。
+sid だけが新しくなる）。1回送って待つだけだと、このとき:
 
 - connection_successful が無条件に clear_ask を送るため、フロントの
   askUser 状態（ボタン・入力欄）が消える。
@@ -20,14 +19,14 @@ src/ask_relay.py の引き継ぎ（on_chat_resume 経由）が拾うが、同じ
 再接続は on_chat_resume を通らないため対象外だった。会話履歴を開き直すと
 表示されるのは、再読み込みで別セッションになりそちらの経路に乗るため。
 
-対策として ChainlitEmitter.emit_call を差し替え、"ask" の呼び出しだけを
-「確認応答」と「そのセッションの再接続通知」の早い方で待つようにする。
+対策として、ask() は「確認応答」と「そのセッションの再接続通知」の
+早い方で待つ。
 再接続が先なら、同じ step・spec のまま新しい sid へ ask を送り直す
 （フロントの ask ハンドラはメッセージを step id で upsert するため、
 質問メッセージは重複しない）。ask が切断中に送られていた場合に備え、
 ボタン（action）・フォーム（カスタム要素）も送り直す。
-再接続の通知は app.py の connection_successful パッチが、Chainlit 標準の
-clear_ask 送信より後に notify_reconnected() を呼んで行う
+再接続の通知は src/ui/socket.py の connection_successful が、clear_ask の
+送信より後に notify_reconnected() を呼んで行う
 （先に送り直すと直後の clear_ask で消されるため）。
 """
 
@@ -48,14 +47,12 @@ _reconnect_events: "weakref.WeakValueDictionary[str, asyncio.Event]" = weakref.W
 
 # 送信済みで、まだ回答待ちの可能性があるボタン（action.id -> action dict）と
 # カスタム要素（element.id -> element dict）。再接続時の送り直し用。
-# ask が終わったら _resilient_ask_call の finally で消す。
+# ask が終わったら ask() の finally で消す。
 _sent_actions: dict[str, dict] = {}
 _sent_custom_elements: dict[str, dict] = {}
 
-_installed = False
-
 # 答えを受け取ったときに、そのセッションのログインがもう使えない（ダッシュボードでユーザーを削除した・
-# パスワードを変えた）かを調べる関数（app.py が install() で渡す）。True なら答えを捨てて「答えなし」にする。
+# パスワードを変えた）かを調べる関数（app.py が set_revoked_check() で渡す）。True なら答えを捨てて「答えなし」にする。
 # ask の答えは既存の WebSocket の確認応答で届き、on_message・HTTP ルートの確認を通らないため。
 _revoked_check: Callable[[Any], bool] | None = None
 
@@ -103,7 +100,31 @@ def _answer_revoked(session) -> bool:
         return False
 
 
-async def _resilient_ask_call(session, data: dict, timeout: float) -> Any:
+def track_action(action: dict) -> None:
+    """画面へ送ったボタンを、再接続時に送り直せるよう覚えておく。"""
+    _sent_actions[action["id"]] = action
+
+
+def untrack_action(action_id: str) -> None:
+    _sent_actions.pop(action_id, None)
+
+
+def track_element(element: dict) -> None:
+    """画面へ送ったフォーム（カスタム要素）を、再接続時に送り直せるよう覚えておく。"""
+    if element.get("type") == "custom" and element.get("id"):
+        _sent_custom_elements[element["id"]] = element
+
+
+def set_revoked_check(check: Callable[[Any], bool]) -> None:
+    """セッションを受け取り、そのログインがもう使えなければ True を返す関数を登録する。
+
+    使えなくなったログインからの答えは捨てる（答えなし = 時間切れと同じ扱い）。
+    """
+    global _revoked_check
+    _revoked_check = check
+
+
+async def ask(session, data: dict, timeout: float) -> Any:
     """session.emit_call("ask", ...) を、再接続のたびに新しい sid へ送り直しながら待つ。
 
     timeout は再接続をまたいだ通算で扱い、超えたら sio.call と同じ
@@ -145,55 +166,3 @@ async def _resilient_ask_call(session, data: dict, timeout: float) -> Any:
         for key in spec.get("keys") or []:
             _sent_actions.pop(key, None)
         _sent_custom_elements.pop(spec.get("element_id") or "", None)
-
-
-def install(revoked_check: Callable[[Any], bool] | None = None) -> None:
-    """ChainlitEmitter.emit_call・send_element と Action.send/remove を差し替える。
-    何度呼んでも1回だけ適用する。
-
-    revoked_check: セッションを受け取り、そのログインがもう使えなければ True を返す関数。
-    渡すと、使えなくなったログインからの ask の答えを捨てる（答えなし = 時間切れと同じ扱い）。
-    """
-    global _installed, _revoked_check
-    if revoked_check is not None:
-        _revoked_check = revoked_check
-    if _installed:
-        return
-    from .ui import Action
-    from .ui.internals import ChainlitEmitter
-
-    original_emit_call = ChainlitEmitter.emit_call
-    original_send_element = ChainlitEmitter.send_element
-    original_action_send = Action.send
-    original_action_remove = Action.remove
-
-    def _emit_call(self):
-        raw = original_emit_call.fget(self)
-        session = self.session
-
-        async def call(event, data, timeout):
-            if event != "ask":
-                return await raw(event, data, timeout)
-            return await _resilient_ask_call(session, data, timeout)
-
-        return call
-
-    async def _send_element(self, element_dict):
-        if element_dict.get("type") == "custom" and element_dict.get("id"):
-            _sent_custom_elements[element_dict["id"]] = element_dict
-        return await original_send_element(self, element_dict)
-
-    async def _action_send(self, for_id: str):
-        await original_action_send(self, for_id)
-        _sent_actions[self.id] = self.to_dict()
-
-    async def _action_remove(self):
-        _sent_actions.pop(self.id, None)
-        await original_action_remove(self)
-
-    ChainlitEmitter.emit_call = property(_emit_call)
-    ChainlitEmitter.send_element = _send_element
-    Action.send = _action_send
-    Action.remove = _action_remove
-    _installed = True
-    logger.info("Applied the patch resending ask prompts after a WebSocket reconnect.")

@@ -114,7 +114,7 @@
 
 ```
                  ┌──────────────────────────────────────────────┐
-   ブラウザ ───▶ │  app.py (Chainlit UI)                        │
+   ブラウザ ───▶ │  app.py（チャット画面）                      │
                  │   - @cl.on_message でユーザー入力を受ける      │
                  │   - astream_events でトークンをストリーム表示  │
                  │   - ツールコールを cl.Step で可視化            │
@@ -223,7 +223,7 @@ model: Qwen3.6-35B-A3B
   上限は `skill_reattach_max_chars_per_skill`/`skill_reattach_total_max_chars`）。
 
 スキル読み込みは **すべて LangGraph のツールコール** として実装しており、グラフのトレースに乗り
-Chainlit 側で「今このスキルを読んでいます」等のステップとして可視化される。
+チャット画面で「今このスキルを読んでいます」等のステップとして可視化される。
 
 ### ビルトインツール一覧とLLMへの公開方法
 
@@ -315,7 +315,7 @@ LLM は `read_skill`/`read_skill_file`/`run_script` という**ビルトイン�
 Locohane/
 ├── config.ini              # 全設定（LLM接続・保存先パス・スクリプト実行・グラフ実装・サブエージェント）
 ├── requirements.txt        # pip 依存（バージョン固定）
-├── app.py                  # Chainlit エントリ
+├── app.py                  # アプリのエントリ
 ├── app.bat                 # Windows用起動バッチ（instances/default/のホスト/ポートに追従）
 ├── admin.bat               # 設定ダッシュボード（管理ツール）起動バッチ
 ├── python_env.bat.example  # Python 環境の指定の例（python_env.bat にコピーして PYTHON_DIR を直す。python_env.bat は git 管理外）
@@ -350,7 +350,6 @@ Locohane/
 │   └── static/                # フロントエンド（ビルド不要の素のHTML/JS。研究室の画面は skill_lab.js、ナレッジ画面は knowledge.js、表示言語は i18n.js・英訳は i18n_en.js）
 ├── instances/               # 管理ツールが管理するインスタンス別ディレクトリ（.gitignore済み、実行時生成）
 │   └── <name>/               # インスタンス別の設定フォルダ。既定ではインスタンス専用の拡張ディレクトリ（[skill_lab] instance_locohane_dir。研究室で昇格した skills/・agents/・回帰テスト用の evals/）も兼ねる
-├── chainlit.md             # Chainlit ウェルカム画面
 ├── README.en.md            # README.md の英語版
 ├── README_DETAIL.en.md     # README_DETAIL.md（本書）の英語版
 ├── CLAUDE.md               # プロジェクト固有の追加指示（Claude Code 形式）
@@ -367,8 +366,7 @@ Locohane/
 ├── .gitignore              # Git除外設定
 ├── .mcp.json.example        # 独自スキル群をMCPサーバーとして配布する`mcp_server/`への接続設定の例（Claude Code等のMCPクライアント向け、project scope。`.mcp.json` にコピーしてパスを直す。`.mcp.json` はgit管理外）
 ├── .chainlit/
-│   ├── config.toml         # Chainlit設定
-│   └── translations/       # 多言語翻訳ファイル
+│   └── config.toml         # チャット画面のサーバー（src/ui）の設定。名前は以前使っていた Chainlit のもの
 ├── .claude/
 │   └── skills/             # Claude Code用スキル（開発支援。アプリ実行時には使わない）
 │       ├── tune-prompt/           # system_prompt.md等のプロンプト資産自動チューニング
@@ -390,7 +388,7 @@ Locohane/
 │   │   ├── i18n/            # 表示言語（日本語/英語の文言・LanguageProvider・useI18n）
 │   │   └── utils/           # ユーティリティ
 │   └── public/
-├── public/                  # Chainlit公開ファイル
+├── public/                  # 画面へ配信するファイル
 │   ├── build/               # フロントエンドビルド成果物
 │   ├── settings/            # ヘッダー・アイコン・ウェルカム文言の設定
 │   ├── icons/                # UIアイコン画像
@@ -420,9 +418,9 @@ Locohane/
 ├── evals/                   # プロンプト資産の自動評価・チューニングループ
 │   ├── README.md            # 実行方法・ケースの書き方
 │   ├── run_all.py           # 全ケース一括実行
-│   ├── run_case.py          # 1ケース実行（Chainlit UI不要）
+│   ├── run_case.py          # 1ケース実行（画面のサーバー不要）
 │   ├── case_schema.py       # ケースYAMLのスキーマ
-│   ├── headless_chainlit.py # Chainlitスタブ
+│   ├── headless_ui.py # src/ui のスタブ
 │   ├── timing_callbacks.py  # config_timeouts用の実測タイミング計測コールバック
 │   ├── analyze_timing.py    # 実測タイミング結果の集計・分析
 │   ├── analyze_investigation_order.py # チューニング検証用の一時的な集計スクリプト
@@ -487,7 +485,7 @@ Locohane/
 │   ├── mcp_client.py        # MCPサーバー接続（stdio）・ツール変換
 │   ├── chat_log.py          # 会話ログのテキストファイル記録
 │   ├── thread_store.py      # 会話スレッド一覧（左サイドバー）・再開用の軽量ストア
-│   ├── ui/                  # 画面とのやり取りの窓口。native/ が自前の実装で、[ui].backend で従来の Chainlit へ戻せる（設計は ui/DESIGN.md）
+│   ├── ui/                  # チャット画面のサーバー（通信・セッション・ログイン。設計は ui/DESIGN.md）
 │   ├── plan_persist.py      # plan/plan_approved変更をターン完了を待たず即座にthread_storeへ永続化
 │   ├── ask_relay.py         # approve_plan/AskUserQuestion/ask_user_choice応答待ちをスレッド切替後の別セッションへ引き継ぐ状態
 │   ├── ask_reconnect.py     # 同じセッションのWebSocket再接続後に、回答待ちの質問（ボタン・入力欄）を新しい接続へ送り直すパッチ
@@ -602,7 +600,7 @@ Locohane/
 | パス | 中身 | 削除してよいタイミング | 削除方法 |
 |------|------|------------------------|----------|
 | `data/checkpoints.sqlite` | LangGraph の会話状態（全スレッドの履歴） | 過去の会話履歴が不要になったとき | ファイルを削除（アプリ停止中に） |
-| `data/chat_threads.sqlite` | 会話スレッド一覧（画面左サイドバー）・再開用のメタデータ（スレッド名・所有者・Chainlitの Step 履歴）と、月別・ユーザー別のトークン使用量の台帳（生成の `token_usage_monthly`・埋め込みの `embedding_usage_monthly`。設定ダッシュボードの「利用量・料金」用）。`checkpoints.sqlite` とは別ファイル（`[thread_store]`参照） | 一覧・再開機能が不要になったとき | ファイルを削除（アプリ停止中に。`checkpoints.sqlite` 自体は消えないため会話状態は失われない） |
+| `data/chat_threads.sqlite` | 会話スレッド一覧（画面左サイドバー）・再開用のメタデータ（スレッド名・所有者・Step 履歴）と、月別・ユーザー別のトークン使用量の台帳（生成の `token_usage_monthly`・埋め込みの `embedding_usage_monthly`。設定ダッシュボードの「利用量・料金」用）。`checkpoints.sqlite` とは別ファイル（`[thread_store]`参照） | 一覧・再開機能が不要になったとき | ファイルを削除（アプリ停止中に。`checkpoints.sqlite` 自体は消えないため会話状態は失われない） |
 | `data/logs/app.log` | アプリの動作ログ | いつでも | ファイルを削除 |
 | `data/memory/` | 永続メモリー（共通の `user`/`feedback`/`project`/`reference` サブフォルダ＋`MEMORY.md`索引、ユーザー別の `users/<ユーザー>/`、読み込み結果のカタログ `users/_catalog/`） | 蓄積した記憶が不要になったとき | フォルダ内を削除（`MEMORY.md`は次回保存時、`users/_catalog/` は次に使うときに再生成される）。特定のユーザーの分だけなら `users/<ユーザー>/` を削除 |
 | `data/<インスタンス名>/memory_sandbox/` | 別のインスタンスのメモリーを参照しているときの、会話スレッドごとのメモリーの写し（「永続メモリー」参照） | 通常は不要（スレッドの削除・保持期間で自動で消える） | 設定ダッシュボードの「メモリー」の「スレッドの写しをすべて削除」、または本体を止めてフォルダごと削除 |
@@ -620,7 +618,7 @@ Locohane/
 | `data/temp/_tmp_<作成時刻>_<短縮ID>/` | `execute_python_code`/`run_script` の中間生成物・`write_scratch_note`/`write_thread_note` の書き出し先。チャットでアップロードしたファイル（`uploads/<送信日時>/`。作業フォルダを指定していてもここ）。自セッション専用（`[default_workdir]` 参照）。フォルダ名先頭の作成時刻（`YYMMDDHHMMSS`）はファイラー上で作成順に並べるためのもの。短縮IDは thread_id の SHA-1 先頭10桁（パス長上限 260文字を超えにくくするため、thread_id をそのまま使わない。旧形式 `_tmp_<作成時刻>_<thread_id>` のフォルダも再開時にそのまま使われる） | セッション終了後、不要になったとき | フォルダ内を削除（`[default_workdir] retention_days`/`cleanup_interval_hours` により自動削除もされる） |
 | `data/elements/<thread_id>/` | 添付ファイル（`provide_download`/`analyze_image`の`show_in_chat=True`等）・回答本文への画像埋め込みの永続化先。スレッド再開・プロセス再起動後も表示できるようここへ実体をコピー保存する（`[elements]`参照、`src/thread_store.py`） | 添付ファイルが不要になったとき | フォルダ内を削除 |
 | `instances/_assistant_index/` | 管理ツールの「AIに相談」が検索に使う、config.ini・README_DETAIL.md・API リファレンスの段落の埋め込みのキャッシュ（埋め込みの接続先・モデルごとに1ファイル。`data/` 配下ではない） | いつでも（次の相談で作り直す。初回は数十秒かかる） | フォルダを削除 |
-| `.files/` | Chainlit自身のセッションファイル配信ディレクトリ（送信直後のライブ表示にのみ使う一時配信。プロジェクト直下、`data/`配下ではない） | いつでも | フォルダ内を削除 |
+| `.files/` | チャット画面のセッションファイル配信ディレクトリ（送信直後のライブ表示にのみ使う一時配信。プロジェクト直下、`data/`配下ではない） | いつでも | フォルダ内を削除 |
 | `data/app.lock` | 同一データディレクトリへの多重起動を防ぐプロセス排他ロック（`src/instance_lock.py`）。空ファイルにOSのファイルロックをかけるだけで中身は使わない | アプリ停止中、削除しても実害はない | ファイルを削除（アプリ起動中は削除不可） |
 | `data/runtime_status.json` | 接続中セッション・生成中スレッドのスナップショット（設定ダッシュボードのモニター表示用、`src/runtime_status.py`）。本体が数秒ごとに更新し、正常終了時に削除する | 異常終了で残った場合 | ファイルを削除（次回起動時に作り直される） |
 | `instances/<name>/` | 設定ダッシュボード（管理ツール）が管理するインスタンス別ディレクトリ（`config_overrides.json`・`.env`・`settings/`・`backups/`・`app_stdout.log`・スキル研究室で昇格したそのインスタンス専用のスキル・サブエージェント `skills/`・`agents/`・回帰テスト用の `evals/`。データ本体は`data/<name>/`） | インスタンス自体が不要になったとき | 管理ツールの削除機能を使う（稼働中・`default`は不可。ログ・スレッド・default_workdir 等の永続データは、削除ダイアログで選択したものだけ一緒に削除される。詳細は「設定ダッシュボード」節） |
@@ -633,7 +631,7 @@ Locohane/
 `data/elements/` も `[elements] retention_days`（既定7日）・
 `cleanup_interval_hours`（既定1時間）で同様に自動削除される。`.files/` も `[chainlit_files]
 retention_days`（既定7日）・`cleanup_interval_hours`（既定1時間）で同様に自動削除される
-（Chainlit自身のパス管理下にあるため `dir` キーは無い。ディレクトリ単位＝セッションIDごとに
+（場所は固定のため `dir` キーは無い。ディレクトリ単位＝セッションIDごとに
 削除する点が他と異なる）。
 
 手動全削除（PowerShell / cmd、アプリ停止中に実行）:
@@ -1120,7 +1118,7 @@ Anthropic公式のModel Context Protocol（[仕様](https://modelcontextprotocol
   人の目に触れることがあるため、APIキー等の機密情報を直接書かず、必ずこの `${ENV_VAR_NAME}` 形式で参照すること。**
   未解決の環境変数がある場合、そのサーバーのみ接続をスキップする（警告ログ）。
 - **接続方式**: アプリ起動時（`@cl.on_app_startup`）に `mcpServers` の全件へ自動
-  接続する。Chainlit UIから都度追加する機能は提供しない。
+  接続する。画面から都度追加する機能は提供しない。
 - **使う AI（`scope`）**: サーバーごとに `"scope"` でツールを持たせる AI を選べる。省略または `"main"` ならメインの AI
   （とサブエージェント）のツール、`"cad_viewer"` なら 3D ビューアの右のパネルの AI だけのツールになり、メインの AI には見せない
   （CAD とつなぐ MCP サーバー等、ビューアの操作と一緒に使うもの向け。`src/tools/registry.py` の `get_cad_viewer_mcp_tools`）。
@@ -2866,8 +2864,8 @@ Claude Code から `/tune-prompt system_prompt` のように実行する。
 - `--cases-dir <フォルダ>` で `evals/cases/<target>/` 以外のケース（ドラフトの `evals/` 等）を、
   `--skill-overlay <スキルフォルダ>` で本番のスキル構成の上にスキルを最優先で重ねて、
   `--results-dir` で結果の出力先を変えて実行できる。
-- `evals/run_case.py` は Chainlit の UI 呼び出しを `evals/headless_chainlit.py` で
-  スタブに差し替え、`src/graph.py` のグラフを直接 `ainvoke` する（Chainlit サーバー起動不要）。
+- `evals/run_case.py` はチャット画面の呼び出しを `evals/headless_ui.py` で
+  スタブに差し替え、`src/graph.py` のグラフを直接 `ainvoke` する（画面のサーバーの起動は不要）。
 - チューニング時は編集前スナップショットを `evals/history/<target>/` に退避し、
   変更内容と理由を `evals/tuning_log.md` に追記する。git へのコミットは行わない。
 - 同じ仕組みを流用し、`config.ini` の timeout系設定（`request_timeout_seconds`
@@ -2905,7 +2903,7 @@ Claude Code から `/tune-prompt system_prompt` のように実行する。
 | `[llm]` | `reasoning_budget_message` | 上記`reasoning_budget`を使い切った際にthinking終了タグ直前へ挿入するメッセージ（`provider=vllm`へは送らない。空欄なら挿入しない） | `LLM_REASONING_BUDGET_MESSAGE` |
 | `[llm]` | `reasoning_effort` | chat templateへ渡す推論努力レベル（`none`/`default`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`。llama.cpp拡張、llama.cpp/vLLM共通、`none`はthinking無効化（`enable_thinking=true`より優先して`enable_thinking=false`も送る）、`default`は送らないのと同じ。受け付ける値はモデルのテンプレート次第で対応外はリクエストエラー。空欄なら未指定でサーバー既定に委ねる） | `LLM_REASONING_EFFORT` |
 | `[llm]` | `reasoning_preserve` | 過去のassistantメッセージのthinkingを履歴に残して送るか（`chat_template_kwargs`の`preserve_reasoning`/`preserve_thinking`で送信。`true`時は保持中の過去応答のthinkingもリクエストに含める（フィールド名は`llama_cpp`=`reasoning_content`、`vllm`=`reasoning`、`openai_compatible`=両方）。空欄なら未指定でllama-server既定に委ねる） | `LLM_REASONING_PRESERVE` |
-| `[llm]` | `track_token_usage` | トークン使用量の取得を有効にする（Chainlit UI表示・eval結果に反映） | `LLM_TRACK_TOKEN_USAGE` |
+| `[llm]` | `track_token_usage` | トークン使用量の取得を有効にする（チャット画面の表示・eval結果に反映） | `LLM_TRACK_TOKEN_USAGE` |
 | `[llm]` | `request_timeout_seconds` | LLMサーバーへの応答待ちタイムアウト秒数（read/write/pool） | `LLM_REQUEST_TIMEOUT_SECONDS` |
 | `[llm]` | `stream_chunk_timeout_seconds` | ストリーミング中にチャンクが届かない場合のタイムアウト秒数 | `LLM_STREAM_CHUNK_TIMEOUT_SECONDS` |
 | `[llm]` | `max_concurrent_requests` | 推論サーバーへの同時リクエスト数上限。1以上でSemaphore(N)ガード（既定1＝完全直列化）、0以下で無制限。全セッション合算で数え、生成1回の間だけ枠を占有する。`[graph]`/`[subagent]` の `max_parallel` がこの値より大きくても、超えた分はLLM呼び出しの直前で待つだけで、エラーにはならない（待ち時間はタイムアウトに数えない） | `LLM_MAX_CONCURRENT_REQUESTS` |
@@ -2921,7 +2919,7 @@ Claude Code から `/tune-prompt system_prompt` のように実行する。
 | `[paths]` | `memory_dir` | 永続メモリーの保存先ルート | `MEMORY_DIR` |
 | `[paths]` | `plans_dir` | `create_plan` が `detail_markdown` を渡した際の詳細計画Markdownの保存先 | `PLANS_DIR` |
 | `[paths]` | `help_path` | `help` ツールが返すヘルプ本文Markdownのパス | `HELP_PATH` |
-| `[chainlit_files]` | `retention_days` | Chainlit自身のセッションファイルディレクトリ（`.files/<セッションID>/`）の保持日数（0以下で自動削除無効）。ディレクトリ単位で削除 | `CHAINLIT_FILES_RETENTION_DAYS` |
+| `[chainlit_files]` | `retention_days` | チャット画面のセッションファイルディレクトリ（`.files/<セッションID>/`）の保持日数（0以下で自動削除無効）。ディレクトリ単位で削除 | `CHAINLIT_FILES_RETENTION_DAYS` |
 | `[chainlit_files]` | `cleanup_interval_hours` | 自動削除チェックの実行間隔（時間） | `CHAINLIT_FILES_CLEANUP_INTERVAL_HOURS` |
 | `[elements]` | `dir` | 添付ファイル・回答本文への画像埋め込みの永続化先（スレッド再開・プロセス再起動後も表示するため） | `ELEMENTS_DIR` |
 | `[elements]` | `retention_days` | 上記の保持日数（0以下で自動削除無効） | `ELEMENTS_RETENTION_DAYS` |
@@ -3195,7 +3193,6 @@ Claude Code から `/tune-prompt system_prompt` のように実行する。
 | `[admin]` | `instances_dir` | インスタンス別ディレクトリのルート（既定 `../Locohane_Agent-Settings/instances`）。app.bat直接起動時のdefaultインスタンスの`.env`・`config_overrides.json`の読み込み先にも使われる。変更時は既存の中身を手動で移動する | `INSTANCES_DIR` |
 | `[data_backup]` | `enabled`・`dest_dir`・`times`・`weekdays`・`keep`・`exclude_workdir`・`exclude_logs`・`exclude` | データのバックアップ（「データバックアップ」節）の既定値。全インスタンス共通（インスタンス別に上書きできない）。設定ダッシュボードで保存した値（`<instances_dir>/data_backup.json`）が優先する | - |
 | `[ui]` | `default_language` | 表示言語の既定値（`auto`＝ブラウザの言語 / `ja` / `en`）。利用者が画面で言語を選ぶとそちらが優先される。AI も選んだ言語で回答する（「言語切り替え（日本語 / 英語）」節） | `UI_DEFAULT_LANGUAGE` |
-| `[ui]` | `backend` | チャット画面のサーバーの実装。`native`（既定、自前の実装）か `chainlit`（従来の Chainlit。不具合時に戻すためのもので、今後の版で無くす）。再起動で反映。全インスタンス共通で、インスタンスごとの上書きはできない（設計は `src/ui/DESIGN.md`） | `UI_BACKEND` |
 | `[ui]` | `max_display_messages` | チャット画面に描画するメッセージの最大件数（表示専用の間引き、`0`で無制限） | `UI_MAX_DISPLAY_MESSAGES` |
 | `[ui]` | `max_display_side_steps` | サイドパネルに描画するツール呼び出し等のStepの最大件数（表示専用の間引き、`0`で無制限）。会話履歴を開いたときも `max_display_messages` とこの件数ぶんだけを送り（`src/thread_display.py`）、生成中も画面側で同じ件数まで間引く。会話欄を一番上までスクロールすると、それより前の会話を `max_display_messages` 件ずつ読み足す（`GET /locohane/threads/{id}/older`。読み足した分は画面の外を描かない） | `UI_MAX_DISPLAY_SIDE_STEPS` |
 | `[ui]` | `max_step_content_chars` | サイドパネルのStepの入力・出力1つあたりの最大文字数。超えた分は画面へ送らず、会話履歴にも保存しない（既定 `20000`、`0`で切らない。LLMへ渡す内容・会話ログは切らない） | `UI_MAX_STEP_CONTENT_CHARS` |
@@ -3295,7 +3292,7 @@ Claude Code から `/tune-prompt system_prompt` のように実行する。
 
 `[thread_store] enabled = true`（既定）にすると、画面左に過去の会話一覧が
 サイドバー表示され、選ぶとLangGraphの会話状態ごとその続きを再開できる
-（ChatGPT/Claude 同様）。実装は `src/thread_store.py`（Chainlit の
+（ChatGPT/Claude 同様）。実装は `src/thread_store.py`（`src/ui` の
 `BaseDataLayer` を実装した軽量な独自ストア、`data/chat_threads.sqlite`）と
 `frontend/src/components/Sidebar.tsx`。
 
@@ -3304,9 +3301,8 @@ Claude Code から `/tune-prompt system_prompt` のように実行する。
   （`[chat_log]` と同じ挙動）。`[auth] enabled = true` ではログインユーザー
   ごとに自分のスレッドのみが見える。
 - **一覧・リネーム・削除**: 独自の `GET/PUT/DELETE /locohane/threads*`
-  エンドポイント（`app.py`）を使う。Chainlit公式の `/project/threads*` は
-  匿名モードで常に401になり使えないため採用していない。
-- **再開の仕組み**: Chainlit自身のスレッドID（`cl.context.session.thread_id`）
+  エンドポイント（`app.py`）を使う。
+- **再開の仕組み**: 画面のセッションが持つスレッドID（`cl.context.session.thread_id`）
   をそのままLangGraphのチェックポイント分離キーとして使う（`on_chat_start`）。
   再開時は同じIDが渡されるため、LangGraph側の会話状態が自動的に引き継がれる。
   `@cl.on_chat_resume` は `on_chat_start` の軽量版で、ウェルカムメッセージ等は
@@ -3314,12 +3310,8 @@ Claude Code から `/tune-prompt system_prompt` のように実行する。
 - **読み込み中の表示**: 開いた会話（`?thread=<id>`）の `resume_thread` が届くまでは、会話欄に「まだメッセージはありません」ではなく
   「会話を読み込んでいます…」を出す（`frontend/src/components/MessageThread.tsx` の `useResumingThread`。
   `frontend/src/chat/connection.ts` が resume_thread で `currentThreadId`、失敗で `resumeThreadError` を入れるまでを読み込み中とし、60 秒で打ち切る）。
-- **匿名モードでの再開有効化**: Chainlit本体の `resume_thread()`
-  （`chainlit/socket.py`）は `session.user` が `None` だと無条件で
-  早期returnする設計のため、匿名モードのままではスレッド再開が発火しない。
-  `app.py` の `_patch_chainlit_anonymous_resume()` が、匿名モード時のみ
-  `chainlit.socket.resume_thread` をモジュール関数単位で差し替え、再開時に
-  一時的な `anonymous` ユーザーを補ってから元の実装を呼ぶ。
+- **匿名モードでの再開有効化**: `src/ui/socket.py` の `resume_thread()` が、匿名モードでは
+  全員共通の `anonymous` ユーザーの会話として再開する。
 - **添付ファイル・埋め込み画像の永続化**: `provide_download`/`analyze_image`の
   `show_in_chat=True` 等の添付ファイル、および回答本文へ直接埋め込まれた画像は、
   `data/elements/`（`[elements]`参照）へ実体をコピー保存し、再開したスレッドや
@@ -3413,7 +3405,7 @@ AI が作業している間も入力欄に入力でき、送信すると作業�
 - **送れるもの**: 本文と添付ファイル（添付だけでもよい）。長さの上限は `[ui] max_input_chars`（貼り付けテキストを含む）。
   添付は受け付けた時点で、通常の送信と同じスレッド専用フォルダ（`_tmp_<…>/uploads/<送信日時>/`）へコピーし、
   LLM へ渡す本文（保存先と `@N`・貼り付けテキストの展開）もその時点で組み立てる（`app.py` の `_build_injection`）。
-  会話へ入るのは後になるが、そのときアップロードしたセッションが無くなって Chainlit の一時ファイルが消えていても
+  会話へ入るのは後になるが、そのときアップロードしたセッションが無くなって一時ファイルが消えていても
   影響しない。チャット欄には本文と添付を一緒に表示する。添付は呼び出し元と同じ所有者・同じ会話のセッションで
   アップロードしたものに限る。
   生成中に別の会話へ移って戻ってきた画面（生成しているのは元のセッション）からも送れる。
@@ -3762,7 +3754,7 @@ header.md・tab_title.md・welcome.md・icon・favicon は、トップの「表�
 インスタンス側に1つでもあれば共通側は使わない）。インスタンス専用の設定は
 「共通に戻す」で削除できる。
 
-`app.py` が `/public/settings/{ファイル名}` を Chainlit 標準の静的配信より
+`app.py` が `/public/settings/{ファイル名}` を `src/ui` の静的配信より
 手前で処理して、この優先順位で返す。変更は **再起動不要** で、ブラウザの
 再読み込み（welcome.md は次のチャット開始）で反映される。
 
@@ -4311,14 +4303,14 @@ Claude Code からは `/release` スキル（`.claude/skills/release/`）でこ�
 
 ### 依存パッケージ（商用利用可）
 
-`requirements.txt`（pip）の直接依存から到達する実行時の推移的依存、全 203 パッケージの
+`requirements.txt`（pip）の直接依存から到達する実行時の推移的依存、全 142 パッケージの
 ライセンス内訳:
 
 | ライセンス種別 | 数 | 商用利用 |
 |---|---:|---|
-| Apache 2.0 | 89 | ✅ |
-| MIT | 69 | ✅ |
-| BSD | 38 | ✅ |
+| Apache 2.0 | 37 | ✅ |
+| MIT | 64 | ✅ |
+| BSD | 34 | ✅ |
 | PSF | 4 | ✅ |
 | MPL 2.0 | 2 | ✅（改変せず利用する限り） |
 | LGPL | 1 | ✅（改変せず、別のライブラリとして利用する限り） |
@@ -4333,7 +4325,7 @@ Claude Code からは `/release` スキル（`.claude/skills/release/`）でこ�
 |---|---|---|
 | `casadi` | LGPL-3.0+ | 3D ビューア（`show_cad_viewer`）の `cadquery` の依存 |
 | `cadquery-ocp` に同梱の OpenCASCADE Technology（OCCT）本体の DLL | LGPL-2.1 + Open CASCADE Exception | 同上（パッケージのメタデータは Apache 2.0 のため、上の表では Apache 2.0 に数えている） |
-| `bidict` | MPL 2.0 | Chainlit（python-socketio）の依存 |
+| `bidict` | MPL 2.0 | python-socketio の依存 |
 | `certifi` | MPL 2.0 | httpx・httpcore・requests の依存 |
 | `orjson` | MPL-2.0 AND (Apache-2.0 OR MIT) | langgraph-sdk・langsmith の依存 |
 | `tqdm` | MPL-2.0 AND MIT | huggingface-hub・openai の依存 |
@@ -4358,8 +4350,8 @@ THIRD_PARTY_LICENSES.md には含まれていません。npm 依存を追加・�
 
 なお `frontend/public/favicon.svg`（`public/build/favicon.svg` に配布）は
 [Chainlit](https://github.com/Chainlit/chainlit)（Apache 2.0）が同梱するデフォルトの
-favicon をそのまま使用しています。`src/ui/native/` は Chainlit 2.12.0 の一部を元に書き直したものです
-（ライセンスは `src/ui/native/LICENSE-chainlit.txt`）。
+favicon をそのまま使用しています。`src/ui/` は Chainlit 2.12.0 の一部を元に書き直したものです
+（ライセンスは `src/ui/LICENSE-chainlit.txt`）。
 
 内蔵の埋め込み（CPU）のモデルはリポジトリに含めず、管理者が `tools/download_embedding_model.py` で Hugging Face から取得する。
 既定の [granite-embedding-97m-multilingual-r2](https://huggingface.co/ibm-granite/granite-embedding-97m-multilingual-r2)・`--model 311m` の granite-embedding-311m-multilingual-r2 はどちらも Apache 2.0（IBM）で商用利用できる。`--model <組織>/<モデル>` でほかのモデルを使うときは、そのモデルのライセンス（取得したフォルダの `README.md`）を確かめること。
@@ -4369,7 +4361,6 @@ favicon をそのまま使用しています。`src/ui/native/` は Chainlit 2.1
 本スタックの外部送信はすべて **opt-in**（API キー設定時のみ）で、既定では発生しません。
 `app.py` 冒頭で以下を明示的に無効化しています:
 
-- Chainlit の Literal AI データ層（`LITERAL_API_KEY` 未設定なら送信なし）
 - LangChain の LangSmith トレーシング（`LANGCHAIN_TRACING_V2` / `LANGSMITH_TRACING` を false 化）
 
 唯一の外部通信は `config.ini` の `base_url`（既定 `http://localhost:8080` = ローカルの

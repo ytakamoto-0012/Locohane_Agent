@@ -13,16 +13,22 @@ import socketio
 from socketio.exceptions import ConnectionRefusedError
 from starlette.requests import cookie_parser
 
-from .auth import get_current_user, get_token_from_cookies, require_login
+from .. import ask_reconnect
+from ..chat_log import ANONYMOUS_USERNAME
+from .auth import SigninRevoked, get_current_user, get_token_from_cookies, require_login
 from .common import logger, spawn
 from .config import config
-from .context import init_ws_context
+from .context import Context, init_ws_context
 from .data import get_data_layer
 from .message import ErrorMessage, Message
 from .session import WebsocketSession, user_sessions
 from .types import PersistedUser, ThreadDict, User
 
-sio = socketio.AsyncServer(cors_allowed_origins=[], async_mode="asgi")
+# 1 回に受け取るメッセージの上限。既定（1MB）では、3D ビューアの確定の答え（選択・色・元に戻す履歴・画面の画像を
+# まとめて返す）で接続ごと切れる。履歴（最大 4,000,000 文字）＋画像（最大 4MB の base64）に余裕を持たせた値。
+MAX_MESSAGE_BYTES = 32 * 1024 * 1024
+
+sio = socketio.AsyncServer(cors_allowed_origins=[], async_mode="asgi", max_http_buffer_size=MAX_MESSAGE_BYTES)
 
 
 def _same_owner(session: WebsocketSession, user: User | PersistedUser | None) -> bool:
@@ -31,16 +37,12 @@ def _same_owner(session: WebsocketSession, user: User | PersistedUser | None) ->
     return session.user.identifier == user.identifier
 
 
-async def persist_user_session(thread_id: str, metadata: dict[str, Any]) -> None:
-    """切断したときの保存。会話の状態は app.py がターンごとに保存しているので、何もしない。
-
-    ここで保存すると、会話を開いて離れただけで updated_at が動き、一覧の先頭に来てしまう。
-    """
-
-
 async def resume_thread(session: WebsocketSession) -> ThreadDict | None:
     """開く会話を読み、セッションの値を戻す。無い・他人の会話なら None。"""
     data_layer = get_data_layer()
+    if session.user is None and not require_login():
+        # ログインを使わない設定では、全員の会話がこの利用者のもの
+        session.user = User(identifier=ANONYMOUS_USERNAME)
     if data_layer is None or session.user is None or not session.thread_id_to_resume:
         return None
     thread = await data_layer.get_thread(thread_id=session.thread_id_to_resume)
@@ -69,6 +71,10 @@ async def _authenticate(environ: dict[str, Any], thread_id: str | None) -> tuple
     try:
         token = get_token_from_cookies(cookie_parser(environ.get("HTTP_COOKIE") or ""))
         user = await get_current_user(token=token) if token else None
+    except SigninRevoked:
+        # 開いたままのタブは断られても繋ぎ直し続ける。想定どおりの拒否なので ERROR にしない
+        logger.info("Refused a WebSocket connection whose sign-in is no longer valid (deleted user or changed password).")
+        raise ConnectionRefusedError("authentication failed") from None
     except Exception as exc:  # noqa: BLE001 - 理由に関わらず接続を断る
         logger.exception("Exception authenticating connection: %s", exc)
     if user is None or token is None:
@@ -101,10 +107,14 @@ async def connect(sid: str, environ: dict[str, Any], auth: dict[str, Any] | None
         if require_login() and not _same_owner(session, user):
             logger.error("Authorization for the session failed.")
             raise ConnectionRefusedError("authorization failed")
+        logger.info(
+            "WebSocket reconnect: sid=%s thread_id=%s turn_in_progress=%s", sid, session.thread_id, _turn_in_progress(session)
+        )
         session.restore(new_socket_id=sid)
         session.emit, session.emit_call, session.environ = emit, emit_call, environ
         return True
 
+    logger.info("WebSocket connected: sid=%s session_id=%s", sid, session_id)
     chat_profile = auth.get("chatProfile")
     WebsocketSession(
         id=session_id,
@@ -122,6 +132,10 @@ async def connect(sid: str, environ: dict[str, Any], auth: dict[str, Any] | None
     return True
 
 
+def _turn_in_progress(session: WebsocketSession) -> bool:
+    return session.current_task is not None and not session.current_task.done()
+
+
 def _start_chat(session: WebsocketSession) -> None:
     if config.code.on_chat_start and not session.chat_started:
         session.chat_started = True
@@ -130,8 +144,27 @@ def _start_chat(session: WebsocketSession) -> None:
 
 @sio.on("connection_successful")
 async def connection_successful(sid: str) -> None:
-    """接続した画面の準備ができた。新しい会話を始めるか、会話を再開する。"""
+    """接続した画面の準備ができた。新しい会話を始めるか、会話を再開し、切れていた間の表示を追いつかせる。"""
     context = init_ws_context(sid)
+    session, emitter = context.session, context.emitter
+    await _open_chat(context)
+
+    # _open_chat は「処理中」を解くので、応答の途中で繋ぎ直したときは戻す（送信ボタンが出てしまうため）
+    if _turn_in_progress(session):
+        await emitter.task_start()
+    # イベントは送りっぱなしで、切れていた間のものは届いていない。更新（update_message）だけを送り直しても、
+    # 切れている間に作られた Step は画面に無いままなので、保存済みの会話を丸ごと送る
+    if session.restored and not session.thread_id_to_resume and (data_layer := get_data_layer()):
+        if thread := await data_layer.get_thread(thread_id=session.thread_id):
+            logger.info("WebSocket reconnect: sent a full resync (resume_thread) for the session thread_id=%s", session.thread_id)
+            await emitter.resume_thread(thread)
+    if config.code.on_connected:
+        await config.code.on_connected()
+    # clear_ask・resume_thread で消えた回答待ちの質問を出し直させるので、最後に呼ぶ
+    ask_reconnect.notify_reconnected(session)
+
+
+async def _open_chat(context: Context) -> None:
     session, emitter = context.session, context.emitter
     await emitter.task_end()
     await emitter.clear("clear_ask")
@@ -172,7 +205,11 @@ async def _delete_later(sid: str) -> None:
 async def disconnect(sid: str) -> None:
     session = WebsocketSession.get(sid)
     if session is None:
+        logger.info("WebSocket disconnected: sid=%s (unknown session)", sid)
         return
+    logger.info(
+        "WebSocket disconnected: sid=%s thread_id=%s turn_in_progress=%s", sid, session.thread_id, _turn_in_progress(session)
+    )
     init_ws_context(session)
     if config.code.on_chat_end:
         await config.code.on_chat_end()

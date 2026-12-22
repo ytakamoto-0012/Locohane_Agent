@@ -1,4 +1,4 @@
-"""Chainlit UI（LangGraph 実行のストリーミング表示 + ステップ可視化）。
+"""チャット画面（LangGraph 実行のストリーミング表示 + ステップ可視化）。
 
 役割:
 - 起動時にスキルを走査（第1段階 Discovery）→ システムプロンプトへ注入 → グラフを構築。
@@ -33,9 +33,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import json
-import contextvars
 import dataclasses
-import functools
 import logging
 import os
 import re
@@ -48,11 +46,9 @@ from pathlib import Path
 
 # 完全オフライン運用を保証するための防御的な無効化（import より前に設定）。
 # 実態: このスタックの外部送信はすべて opt-in。
-#   - Chainlit(2.x) は LITERAL_API_KEY を設定した時のみ Literal AI へ送信する。
 #   - LangChain は LANGSMITH_API_KEY + トレーシング有効時のみ LangSmith へ送信する。
 # いずれのキーも設定しなければ外部通信は発生しないが、事故防止のため明示的に切る。
 # （setdefault なので、意図的に有効化したい場合は環境変数で上書きできる。）
-os.environ.setdefault("CHAINLIT_TELEMETRY_ENABLED", "false")  # 1.x 互換。2.x では no-op
 os.environ.setdefault("LANGCHAIN_TRACING_V2", "false")
 os.environ.setdefault("LANGSMITH_TRACING", "false")
 
@@ -63,7 +59,7 @@ os.environ.setdefault("LANGSMITH_TRACING", "false")
 # （admin/supervisor.py 参照）。未設定（app.bat で直接起動した場合を含む）なら
 # instances/<LOCOHANE_INSTANCE、既定 default>/.env を使うため、app.bat 起動でも管理ツール
 # 経由の起動と同じ挙動になる（README_DETAIL.md「.envとユーザー管理」参照）。
-# 必ず `from src import ui as cl`（直後、src/ui が chainlit を import する。chainlitが自身のモジュール読み込み時に
+# 必ず `from src import ui as cl`（直後。src/ui は import した時点で
 # プロジェクト直下の .env を override=False で読む）より前に、override=True で
 # 読むこと。これにより「インスタンスの.env > OS環境変数 > プロジェクト直下.env」
 # の優先度になる。
@@ -79,13 +75,13 @@ _instance_env_path = os.getenv("LOCOHANE_INSTANCE_ENV") or str(_INSTANCE_DIR / "
 _OS_AUTH_USERS = os.environ.get("AUTH_USERS")
 _load_dotenv(_instance_env_path, override=True)
 
-import uuid
 
 import aiosqlite
 from src import ui as cl
-from src.ui import ChainlitContextException, TextInput
-from src.ui.internals import FILES_DIRECTORY as CHAINLIT_FILES_DIRECTORY
-from src.ui.internals import WebsocketSession, utc_now
+from src.ui import ContextNotFound, TextInput
+from src.ui.config import FILES_DIRECTORY
+from src.ui.session import WebsocketSession
+from src.ui.common import utc_now
 from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage, ToolMessage
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.errors import GraphRecursionError
@@ -221,8 +217,8 @@ def _tool_step_label(event: dict) -> str:
 # グラフ（LLMモデル・httpxクライアントを含む）はここには含まない。
 # セッション（タブ）ごとに個別構築し cl.user_session["graph"] に保持する
 # （理由は本ファイル冒頭のモジュールdocstring参照）。
-# chainlit run はモジュール読み込み直後に ensure_jwt_secret() を呼び、
-# password_auth_callback が登録済みなら CHAINLIT_AUTH_SECRET の有無を検査する。
+# 起動コマンド（src/ui/cli.py）は app.py を読み込んだ直後に、password_auth_callback が登録済みなら
+# CHAINLIT_AUTH_SECRET の有無を検査する。
 # そのため config 読み込みと認証コールバックの登録はモジュールのトップレベル
 # （_setup() 内の遅延初期化より前）で行う必要がある。
 _config = load_config()
@@ -280,7 +276,7 @@ _chat_log_locks: "weakref.WeakValueDictionary[str, asyncio.Lock]" = weakref.Weak
 # 制限する）。on_message側の直前チェックからマーク/解除まで await を挟まない
 # ため、単一プロセスのasyncioイベントループ上で競合なく安全に更新できる。
 _generating_owner_threads: dict[str, str] = {}
-# thread_id -> そのターンを開始した cl.context.session.id（Chainlitのセッション
+# thread_id -> そのターンを開始した cl.context.session.id（画面のセッション
 # ID。sessionIdState としてフロントにも渡っている値と同じ）。
 # /locohane/threads/{id}/status がこれを見て「生成中ではあるが、それは
 # 質問元セッション自身のターンである」場合に isGenerating=false を返すために使う
@@ -324,7 +320,7 @@ def _unmark_thread_generating(thread_id: str, owner: str | None = None) -> None:
 # Sidebar.goToThread()（frontend/src/components/Sidebar.tsx）はスレッド切り替え時に
 # フルページリロードするため、sessionIdState は毎回 uuid4() で新規発行され直す
 # （frontend/src/chat の SessionId atom）。生成中スレッドから離れて
-# 応答待ちの状態のまま戻ってきたセッションは、Chainlit的には元のセッションとは
+# 応答待ちの状態のまま戻ってきたセッションは、src/ui から見ると元のセッションとは
 # 完全な別物であり、二度と元のWebSocket/emitterには紐づかない。素の
 # cl.AskActionMessage/AskUserMessage/AskElementMessage.send() は元セッションの
 # emitterへ送信済みのまま応答不能（相手のWebSocketが既に切断済み）になり、
@@ -338,7 +334,7 @@ def _unmark_thread_generating(thread_id: str, owner: str | None = None) -> None:
 # 登録・解除は src/tools.py 側（各ask系ツール）から行うため、状態そのものは
 # src/ask_relay.py（app.py/src/tools.py どちらにも属さない中立モジュール）に
 # 置く。以前は app.py 側に置いて src/tools.py から `from app import ...` で
-# 遅延importしていたが、chainlit run はapp.pyを "app" という名前で
+# 遅延importしていたが、起動コマンド（python -m src.ui）はapp.pyを "app" という名前で
 # sys.modules に登録しないため、その import がapp.py全体を別モジュールとして
 # 再実行してしまい、@cl.on_message 等のグローバルなハンドラ登録を壊れた状態の
 # ものに上書きしてしまう不具合があった（src/ask_relay.py のdocstring参照）。
@@ -347,7 +343,7 @@ def _unmark_thread_generating(thread_id: str, owner: str | None = None) -> None:
 async def _relay_pending_ask(thread_id: str) -> None:
     """on_chat_resume から起動する。指定スレッドに未解決の応答待ちがあれば、
     今このセッション（＝実際にブラウザと繋がっている生きたWebSocket。
-    Chainlit自体がon_chat_resumeハンドラ実行前にcl.contextをこの新セッション
+    src/ui がon_chat_resumeハンドラ実行前にcl.contextをこの新セッション
     へ束縛済み）で同じAsk*Messageを出し直し、回答を _pending_asks の
     Future 経由で元セッション（approve_plan/ask_user_question/ask_user_choice
     を呼んだ側）へ引き継ぐ。
@@ -377,7 +373,7 @@ def _make_relayed_emit(session, thread_id: str, original_emit):
     経由で送られるため、そもそもこの関数の対象外＝自動的に中継されない
     （閲覧側セッションは常に読み取り専用のまま）。task_start/task_end も
     意図的に中継しない — 中継すると閲覧側の useChatData().loading が真になり
-    Chainlit純正の「停止」ボタンが表示されてしまうが、それは閲覧側の
+    src/ui の「停止」ボタンが表示されてしまうが、それは閲覧側の
     session.current_task（常にNone）しか操作できず実際の生成テスクは
     止められない、見た目だけのボタンになってしまう（停止は
     /locohane/threads/{id}/stop に一本化する。_stop_thread_generating 参照）。
@@ -387,7 +383,7 @@ def _make_relayed_emit(session, thread_id: str, original_emit):
     有無に関わらず従来通り機能する。中継はあくまで「今まさに開いている」
     セッションへのライブ配送のみを担う。
     """
-    from src.ui.internals import ws_sessions_sid
+    from src.ui.session import ws_sessions_sid
 
     def relayed_emit(event, data):
         if event in _RELAYED_EMIT_EVENTS:
@@ -838,76 +834,22 @@ async def _reject_revoked_session() -> bool:
     return True
 
 
-def _patch_chainlit_authenticate_user() -> None:
-    """Chainlit の JWT の確認（chainlit.auth.authenticate_user）に、削除・パスワード変更の確認を足す。
-
-    Chainlit の HTTP ルート（/user・/project/* 等）・このアプリの /locohane/* ルート・WebSocket の接続は、
-    どれも chainlit.auth.get_current_user から同じモジュールの authenticate_user を呼ぶ（呼ぶときに名前で引く）。
-    ここを包めば、使えなくなったログインはどの経路でも 401 になり、画面を再読み込みするとログイン画面に戻る。
-    """
-    from src.ui.internals import auth_module as cl_auth
-    from src.ui.internals import logger as _ui_logger
-    from fastapi import HTTPException
-
-    original = cl_auth.authenticate_user
-    if getattr(original, "_locohane_checks_revoked", False):
-        return
-
-    async def authenticate_user(token: str):
-        user = await original(token)
-        if user is not None and _signin_revoked(getattr(user, "identifier", None), token):
-            raise HTTPException(status_code=401, detail=_REVOKED_DETAIL)
-        return user
-
-    authenticate_user._locohane_checks_revoked = True  # type: ignore[attr-defined]
-    cl_auth.authenticate_user = authenticate_user
-    _ui_logger.addFilter(_RevokedConnectLogFilter())
-
-
-# 使えなくなったログインを断るときの 401 の detail（ログの絞り込みにも使う）。
-_REVOKED_DETAIL = "Sign in again"
-# WebSocket の接続を、使えなくなったログインとして断っている途中か（同じ接続処理の続きのログを見分ける）。
-_revoked_connect: contextvars.ContextVar[bool] = contextvars.ContextVar("locohane_revoked_connect", default=False)
-
-
-class _RevokedConnectLogFilter(logging.Filter):
-    """削除・パスワード変更したユーザーの開いたままのタブが再接続するたびに出る、Chainlit の ERROR（トレースバック付きの
-    "Exception authenticating connection" と続く "Authentication failed in websocket connect."）を INFO に下げる。
-
-    Socket.IO は断られても間隔を空けて繋ぎ直し続けるので、そのままではタブを閉じるまで ERROR が並び、
-    monitor-app-log が issue として起票してしまう。想定どおりの拒否なので、理由が分かる 1 行の INFO にする。
-    """
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        if record.levelno < logging.ERROR:
-            return True
-        exc = record.exc_info[1] if record.exc_info else None
-        if getattr(exc, "status_code", None) == 401 and getattr(exc, "detail", None) == _REVOKED_DETAIL:
-            _revoked_connect.set(True)
-            record.msg, record.args = "Refused a WebSocket connection whose sign-in is no longer valid (deleted user or changed password).", ()
-        elif _revoked_connect.get() and record.getMessage() == "Authentication failed in websocket connect.":
-            _revoked_connect.set(False)
-            return False
-        else:
-            return True
-        record.exc_info, record.exc_text, record.stack_info = None, None, None
-        record.levelno, record.levelname = logging.INFO, logging.getLevelName(logging.INFO)
-        return True
-
-
 if _config.auth_enabled:
-    _patch_chainlit_authenticate_user()
+    cl.signin_revoked_check(_signin_revoked)
+# ask（approve_plan・AskUserQuestion・ask_user_choice・show_cad_viewer）の答えは既存の WebSocket の確認応答で
+# 届き、on_message・HTTP ルートの確認を通らない。答えを受け取ったときにも確かめる。
+ask_reconnect.set_revoked_check(_session_signin_revoked)
 
 
 if _config.thread_store_enabled:
 
     @cl.data_layer
     def _get_thread_data_layer():
-        """会話スレッド一覧・再開用の BaseDataLayer を Chainlit へ登録する。
+        """会話スレッド一覧・再開用の BaseDataLayer を src/ui へ登録する。
 
         config.code.data_layer には関数（ファクトリ）を渡すだけでよく、実際の
-        呼び出し（このファクトリの実行）は Chainlit 側が初回 get_data_layer()
-        時に1回だけ遅延実行する。Chainlit本体は `/project/settings` 等、
+        呼び出し（このファクトリの実行）は src/ui が初回 get_data_layer()
+        時に1回だけ遅延実行する。src/ui は `/project/settings` 等、
         WebSocket接続より前に届くHTTPリクエストの中でも get_data_layer() を
         呼ぶため、_thread_data_layer の実体は @cl.on_app_startup（_on_app_startup）
         で、サーバーがリクエストの受付を開始する前に必ず構築しておく
@@ -917,233 +859,40 @@ if _config.thread_store_enabled:
         return _thread_data_layer
 
 
-def _patch_chainlit_anonymous_resume() -> None:
-    """[auth] enabled=false（匿名モード）でもスレッド再開（on_chat_resume）が
-    発火するようにする、chainlit.socket.resume_thread のモンキーパッチ。
+def _apply_websocket_ping_settings() -> None:
+    """WebSocket（Socket.IO）の ping_interval/ping_timeout を [websocket]（config.ini）の値にする。
 
-    Chainlit本体の resume_thread()（chainlit/socket.py）は
-    `if not data_layer or not session.user or not session.thread_id_to_resume: return`
-    という無条件ガードを持つ。匿名モードでは connect ハンドラが
-    require_login()=False のため session.user を一切設定せず常に None のまま
-    のため、パッチ無しではスレッドが存在してもこのガードで毎回弾かれ
-    on_chat_resume が永久に呼ばれない。
-
-    resume_thread は chainlit/socket.py 内で無条件名参照（同一モジュール内の
-    呼び出し）されるため、chainlit.socket.resume_thread をこの関数で
-    差し替えるだけで確実に効く（_patch_chainlit_connection_successful_task_end
-    のように @sio.on() でイベントハンドラ自体を再登録する必要は無く、
-    登録順を気にしなくてよい）。
-
-    所有者の解決自体（会話ログ・スレッド一覧のバケット分け）はこの関数とは
-    無関係に thread_store._current_owner() が cl.context 経由で毎回独立に
-    行う（session.user が None のままでも "anonymous" に解決される）。
-    ここで補うのは、あくまで resume_thread() 内の truthy性チェックを
-    通すためだけの最小限の処置。
+    既定（25秒・20秒）のままだと、LLM応答待ちでイベントループが混み合う時間帯（dispatch_agent実行中など）に、
+    処理は続いているのに切断と見なされ、再接続まで Step の更新が画面に出ない（2026-08-28 ユーザー報告）。
     """
-    from src.ui.internals import socket_module as _cl_socket
+    from src.ui.socket import sio
 
-    _original_resume_thread = _cl_socket.resume_thread
-
-    async def _resume_thread_anonymous(session):
-        if session.user is None:
-            session.user = cl.User(identifier=thread_store.ANONYMOUS_OWNER)
-        return await _original_resume_thread(session)
-
-    _cl_socket.resume_thread = _resume_thread_anonymous
-    logging.getLogger(__name__).info("Applied the patch enabling thread resume in anonymous mode.")
-
-
-def _patch_chainlit_disable_disconnect_thread_touch() -> None:
-    """会話履歴を開いて（別スレッドへクリックで移動して）閉じるだけで、その
-    スレッドが一覧の先頭にジャンプしてしまう不具合を防ぐ、
-    chainlit.socket.persist_user_session の無効化パッチ（2026-08-19
-    ユーザー報告）。
-
-    chainlit.socket.disconnect()（WebSocket切断時に必ず呼ばれる）は、
-    `if session.thread_id and session.has_first_interaction:` の条件下で
-    無条件に `persist_user_session(thread_id, session.to_persistable())`
-    を呼ぶ。session.has_first_interaction はスレッド再開（resume_thread）
-    でも True になるため、単に会話を開いて（サイドバーの左サイドバーの
-    goToThread() によるハードナビゲーションで）別のスレッドへ移ると、
-    直前まで見ていたスレッドで必ずこれが発火する。
-    persist_user_session() は data_layer.update_thread(thread_id,
-    metadata=...) を呼び、ChatThreadDataLayer.update_thread → save_thread
-    は呼ばれるたびに無条件で updated_at を更新するため、実際の会話進行が
-    一切無くても「見て、離れた」だけでそのスレッドが一覧の先頭に来てしまう
-    （list_threads_summary は updated_at DESC でソートするため）。
-
-    session.to_persistable() が持つ情報（chat_settings/chat_profile/
-    client_type + cl.user_session の中身）は、このアプリでは on_message が
-    ターン完了ごとに thread_store へ明示的にスナップショットする値
-    （work_dir/plan/token使用量。on_chat_resume 参照）と完全に重複して
-    おり、このアプリ自身はこの汎用persist機構に一切依存していない。その
-    ため丸ごと no-op化しても実害が無く、意図した通り「実際に会話が進んだ
-    ときだけ updated_at が動く」に戻せる。
-    """
-    from src.ui.internals import socket_module as _cl_socket
-
-    async def _persist_user_session_disabled(thread_id: str, metadata: dict) -> None:
-        return None
-
-    _cl_socket.persist_user_session = _persist_user_session_disabled
+    sio.eio.ping_interval = _config.websocket_ping_interval_seconds
+    sio.eio.ping_timeout = _config.websocket_ping_timeout_seconds
     logging.getLogger(__name__).info(
-        "Disabled automatic metadata saving on session disconnect, so merely opening and leaving a conversation does not change the list order."
-    )
-
-
-# 履歴（最大 4,000,000 文字）＋画面の画像（最大 4MB を base64 にしたもの）＋選択・色・属性に余裕を持たせた値。
-_WEBSOCKET_MAX_MESSAGE_BYTES = 32 * 1024 * 1024
-
-
-def _patch_uvicorn_ws_max_size() -> None:
-    """uvicorn の WebSocket の 1 フレームの上限（ws_max_size。既定 16MiB）を _WEBSOCKET_MAX_MESSAGE_BYTES まで上げる。
-
-    engineio の max_http_buffer_size だけ上げても、`chainlit run` は ws_max_size を指定せずに uvicorn.Config を
-    作るので、16MiB を超えるフレームは uvicorn が 1009 で切る（3D ビューアの確定が届かない）。chainlit の
-    run_chainlit は app.py を読み込んだ後に uvicorn.Config を作るので、ここで既定を差し替えれば効く。
-    """
-    import uvicorn
-
-    original = uvicorn.Config.__init__
-    if getattr(original, "_locohane_ws_max_size", False):
-        return
-
-    @functools.wraps(original)
-    def __init__(self, *args, **kwargs):  # noqa: N807 - uvicorn.Config.__init__ の差し替え
-        kwargs["ws_max_size"] = max(int(kwargs.get("ws_max_size") or 0), _WEBSOCKET_MAX_MESSAGE_BYTES)
-        original(self, *args, **kwargs)
-
-    __init__._locohane_ws_max_size = True  # type: ignore[attr-defined]
-    uvicorn.Config.__init__ = __init__
-
-
-_patch_uvicorn_ws_max_size()
-
-
-def _patch_chainlit_websocket_ping_timeout() -> None:
-    """WebSocket（Socket.IO）の ping_interval/ping_timeout を [websocket]
-    （config.ini）の値で上書きする。
-
-    chainlit/server.py の `sio = socketio.AsyncServer(...)` は
-    ping_interval/ping_timeout を指定していないため、python-socketio/
-    engineio のデフォルト（ping_interval=25秒, ping_timeout=20秒）がそのまま
-    使われる。LLM応答待ちでイベントループがブロッキング気味になる時間帯
-    （dispatch_agent実行中など）にこの20秒を超えると、バックエンド処理自体は
-    問題なく継続しているにもかかわらずWebSocketが切断され、再接続まで
-    Step更新（サイドパネルのタイムライン）がUIに反映されない不具合が起きる
-    （2026-08-28 ユーザー報告。1ターン中に切断が5回連発し、workerによる
-    修正ステップがタイムラインから丸ごと欠落した実例で確認）。
-
-    socketio.AsyncServer は内部で engineio.AsyncServer を self.eio として
-    保持しており、ping_interval/ping_timeout は単純な数値属性のため
-    インスタンス生成後でも書き換えられる（sio生成はchainlitのモジュール
-    import時点で完了済みなので、on_app_startup時点で確実に上書きできる）。
-    """
-    from src.ui.internals import sio as _sio
-
-    _sio.eio.ping_interval = _config.websocket_ping_interval_seconds
-    _sio.eio.ping_timeout = _config.websocket_ping_timeout_seconds
-    # 1回に受け取るメッセージの上限。engineio の既定（1,000,000 バイト）のままだと、3D ビューアの確定の答え
-    # （選択・色・元に戻す履歴・画面の画像を ack でまとめて返す）が超えて接続ごと切られ、確定が届かない。
-    # backend 側で受け付ける上限（src/tools/cad_viewer.py の履歴・画像の上限）が収まる大きさにする。
-    _sio.eio.max_http_buffer_size = max(int(_sio.eio.max_http_buffer_size or 0), _WEBSOCKET_MAX_MESSAGE_BYTES)
-    logging.getLogger(__name__).info(
-        "Applied WebSocket ping_interval=%ss ping_timeout=%ss max_message=%s bytes.",
+        "Applied WebSocket ping_interval=%ss ping_timeout=%ss.",
         _config.websocket_ping_interval_seconds,
         _config.websocket_ping_timeout_seconds,
-        _sio.eio.max_http_buffer_size,
-    )
-
-
-# チャット送信ではなく独自フロントエンドのUIボタン（ツールバーの各アイコン）から
-# 呼ばれる action_callback。これらのクリックは「最初の発言」ではないが、
-# Chainlit本体側にその区別が無い（_patch_chainlit_ignore_ui_action_first_interaction
-# のdocstring参照）。
-_NON_CHAT_ACTION_NAMES = frozenset(
-    {
-        "pick_work_dir",
-        "suggest_work_dir",
-        "work_dir_server_info",
-        "toggle_plan_mode",
-        "set_language",
-        "reasoning_effort_info",
-        "cad_viewer_save",
-        "cad_viewer_views",
-        "cad_viewer_sew",
-        "cad_viewer_analysis",
-        "cad_viewer_normals",
-        "cad_viewer_screenshot",
-        "cad_viewer_align",
-        "cad_viewer_align_status",
-        "cad_viewer_curvature_ref",
-        "cad_viewer_ai",
-        "cad_viewer_ai_attach",
-    }
-)
-
-
-def _patch_chainlit_ignore_ui_action_first_interaction() -> None:
-    """作業フォルダ選択・Plan Modeバッジ等のUIボタンを、送信前に押しただけで
-    会話履歴（左サイドバー）に "pick_work_dir" 等という名前の会話が作られて
-    しまう不具合を防ぐ、chainlit.emitter.ChainlitEmitter.flush_thread_queues
-    のモンキーパッチ（2026-08-19 ユーザー報告）。
-
-    Chainlit本体の /project/action ハンドラ（chainlit/server.py call_action）は、
-    action_callback を呼ぶ前に無条件で
-    `if not session.has_first_interaction: session.has_first_interaction = True;
-    emitter.init_thread(action.name)` を実行する。これは元々「チャット入力欄に
-    最初の発言をした」ことを検知するための仕組みだが、action_callback（ツール
-    バーのボタン全般）にも同じ判定が働いてしまうため、区別が無い。
-    init_thread() は flush_thread_queues(interaction) を呼び、
-    (1) スレッド名を interaction（= 素の action.name 文字列）に設定し、
-    (2) @queue_until_user_message() で保留されていた create_step 等
-        （on_chat_start のwelcomeメッセージ等）を今すぐ永続化してしまう。
-    結果、ユーザーが1文字も発言していなくても "pick_work_dir" という名前の
-    会話が左サイドバーに現れる。
-
-    対策として、interaction が _NON_CHAT_ACTION_NAMES（UIボタン由来）のときは
-    flush_thread_queues の実処理を丸ごとスキップし、代わりに
-    session.has_first_interaction を False に戻す。これにより
-    「まだ最初の発言をしていない」状態に復元され、キュー済みのステップは
-    保留され続け、実際に最初のチャットメッセージが送られてきた時点で
-    （chainlit/emitter.py process_message の同じ判定により）正しく
-    フラッシュ・命名される。UIボタンだけクリックして一度もチャットしなかった
-    セッションでは、会話は一切永続化されない（元々の望ましい挙動）。
-    """
-    from src.ui.internals import emitter_module as _cl_emitter
-
-    _original_flush_thread_queues = _cl_emitter.ChainlitEmitter.flush_thread_queues
-
-    async def _flush_thread_queues_ignoring_ui_actions(self, interaction: str):
-        if interaction in _NON_CHAT_ACTION_NAMES:
-            self.session.has_first_interaction = False
-            return
-        await _original_flush_thread_queues(self, interaction)
-
-    _cl_emitter.ChainlitEmitter.flush_thread_queues = _flush_thread_queues_ignoring_ui_actions
-    logging.getLogger(__name__).info(
-        "Applied the patch preventing UI button (%s) clicks from wrongly triggering conversation naming and early persistence.",
-        ", ".join(sorted(_NON_CHAT_ACTION_NAMES)),
     )
 
 
 if _config.thread_store_enabled:
-    from src.ui.internals import get_current_user as _cl_get_current_user
-    from src.ui.internals import asgi_app as _chainlit_asgi_app
+    from src.ui.auth import get_current_user as _cl_get_current_user
+    from src.ui.server import app as _ui_app
     from fastapi import Depends, HTTPException
     from fastapi.responses import FileResponse
     from pydantic import BaseModel
 
-    # chainlit/server.py はモジュール読み込み時（import chainlit の時点で確定）に
+    # src/ui/server.py はモジュール読み込み時（import の時点で確定）に
     # `@router.get("/{full_path:path}")`（SPA配信用のcatch-all）を含む router を
     # `app.include_router(router)` で丸ごと登録済み。Starlette は app.router.routes
-    # を登録順に walk して最初にマッチしたものを使うため、この後 @_chainlit_asgi_app.get(...)
+    # を登録順に walk して最初にマッチしたものを使うため、この後 @_ui_app.get(...)
     # で追加するルートは routes リストの末尾に足されるだけでは catch-all より後ろになり、
     # 何を追加しても catch-all（あらゆるパスにマッチする）に先に食われて絶対に呼ばれない
     # （200 OK で index.html が返るだけで例外も出ないため気づきにくい）。
     # このため、登録直後に自分が追加した分だけ catch-all の手前へ並べ替える
     # （_reorder_locohane_routes_before_spa_catchall 参照）。
-    _routes_before_registration = len(_chainlit_asgi_app.router.routes)
+    _routes_before_registration = len(_ui_app.router.routes)
 
     # /locohane/elements/{id} が inline で返す（画面にそのまま出してよい）型。スクリプトを含みうる
     # SVG・HTML 等は入れない。
@@ -1157,10 +906,8 @@ if _config.thread_store_enabled:
     async def _assert_owns_thread(thread_id: str, current_user) -> None:
         """指定スレッドの所有者が current_user（匿名モードでは None）と一致するか確認する。
 
-        Chainlit公式の /project/threads* は匿名モードで current_user が常に
-        None になり無条件401になるため使えない（chainlit.auth.get_current_user
-        は require_login()=False のとき常に None を返す設計）。このアプリ独自の
-        ルートは thread_store.resolve_owner(None) が "anonymous" に解決される
+        current_user は匿名モードで常に None（src/ui/auth.py の get_current_user）。
+        このアプリのルートは thread_store.resolve_owner(None) が "anonymous" に解決される
         ことを利用し、認証あり/なし両方を同じコードパスで扱う。
         """
         if _thread_store_conn is None:
@@ -1182,7 +929,7 @@ if _config.thread_store_enabled:
         identifier = getattr(current_user, "identifier", None)
         return identifier or resolve_log_username(None)
 
-    @_chainlit_asgi_app.get("/locohane/tutorial")
+    @_ui_app.get("/locohane/tutorial")
     async def _locohane_get_tutorial(current_user=Depends(_cl_get_current_user)):
         """チャットのチュートリアルをこのユーザーが終えたか（{done}）。ブラウザ・PC が変わっても同じ答えにするため、サーバーに持つ。
 
@@ -1194,7 +941,7 @@ if _config.thread_store_enabled:
         metadata = await thread_store.get_user_metadata(_thread_store_conn, _tutorial_user_key(current_user))
         return {"done": bool(metadata.get(_CHAT_TUTORIAL_DONE_KEY))}
 
-    @_chainlit_asgi_app.post("/locohane/tutorial/done")
+    @_ui_app.post("/locohane/tutorial/done")
     async def _locohane_tutorial_done(current_user=Depends(_cl_get_current_user)):
         """チャットのチュートリアルを終えた（完了・スキップ）と記録する。"""
         if _thread_store_conn is None:
@@ -1206,7 +953,7 @@ if _config.thread_store_enabled:
         )
         return {"success": True}
 
-    @_chainlit_asgi_app.get("/locohane/threads")
+    @_ui_app.get("/locohane/threads")
     async def _locohane_list_threads(
         limit: int = 30,
         before: str | None = None,
@@ -1215,8 +962,7 @@ if _config.thread_store_enabled:
     ):
         """左サイドバー用の軽量なスレッド一覧（{id,name,updatedAt,isGenerating}[]）。
 
-        Chainlit公式の /project/threads は匿名モードで使えないため独自実装
-        （_assert_owns_thread のdocstring参照）。認証ありモードでは
+        認証ありモードでは
         current_user がログイン中のユーザーに解決され、そのユーザー分だけを返す。
 
         isGenerating は _generating_thread_ids（on_message の薄いラッパーが
@@ -1259,7 +1005,7 @@ if _config.thread_store_enabled:
 
     # /locohane/threads/generating は GET /locohane/threads/{thread_id} より前に登録する（Starlette は登録順に
     # 照合するため、後ろに置くと "generating" が thread_id として扱われ、常に 404 になっていた）。
-    @_chainlit_asgi_app.get("/locohane/threads/generating")
+    @_ui_app.get("/locohane/threads/generating")
     async def _locohane_owner_generating_thread(
         exclude: str | None = None,
         current_user=Depends(_cl_get_current_user),
@@ -1278,7 +1024,7 @@ if _config.thread_store_enabled:
             conflicting_thread_id = None
         return {"threadId": conflicting_thread_id}
 
-    @_chainlit_asgi_app.put("/locohane/threads/{thread_id}")
+    @_ui_app.put("/locohane/threads/{thread_id}")
     async def _locohane_rename_thread(
         thread_id: str,
         payload: _RenameThreadBody,
@@ -1288,7 +1034,7 @@ if _config.thread_store_enabled:
         await thread_store.rename_thread(_thread_store_conn, thread_id, payload.name)
         return {"success": True}
 
-    @_chainlit_asgi_app.delete("/locohane/threads/{thread_id}")
+    @_ui_app.delete("/locohane/threads/{thread_id}")
     async def _locohane_delete_thread(thread_id: str, current_user=Depends(_cl_get_current_user)):
         """生成中のスレッドは削除させない。
 
@@ -1307,7 +1053,7 @@ if _config.thread_store_enabled:
         await _delete_thread_checkpoints([thread_id])
         return {"success": True}
 
-    @_chainlit_asgi_app.get("/locohane/threads/{thread_id}/status")
+    @_ui_app.get("/locohane/threads/{thread_id}/status")
     async def _locohane_thread_status(
         thread_id: str,
         session_id: str | None = None,
@@ -1325,7 +1071,7 @@ if _config.thread_store_enabled:
         別セッションの生成タスクを引き継げないため、真のライブストリーミング
         ではなく「待って自動再読み込み」に倒す）。
 
-        session_id（sessionIdState。呼び出し元自身の Chainlit セッションID）を
+        session_id（sessionIdState。呼び出し元自身の画面のセッションID）を
         渡すと、そのスレッドを生成中なのが呼び出し元自身のセッションである場合
         isGenerating=false を返す。これが無いと、自分自身のターンでも
         Plan Mode承認待ち等で一時的に useChatData().loading が false になる
@@ -1341,18 +1087,14 @@ if _config.thread_store_enabled:
             is_generating = False
         return {"isGenerating": is_generating}
 
-    @_chainlit_asgi_app.get("/locohane/threads/{thread_id}")
+    @_ui_app.get("/locohane/threads/{thread_id}")
     async def _locohane_get_thread(thread_id: str, current_user=Depends(_cl_get_current_user)):
         """離脱→復帰後、生成完了を検知した際にフロントが1回だけ叩く軽量スナップショット取得用。
 
         以前は完了検知後に window.location.reload() でページ全体を作り直して
         最終状態を取り込んでいたが、既に _make_relayed_emit（on_message参照）で
         生成中のライブ中継自体は機能しているため、完了時にもう一度フルリロード
-        する必要は薄い。ここでは Chainlit公式の GET /project/thread/{thread_id}
-        （chainlit/server.py）と同じ形（ThreadDict: steps/elements/metadata等）を
-        匿名モード対応で返すだけの薄いラッパー。公式ルートは current_user が
-        必須で匿名モードでは常に401になるため使えない（_assert_owns_thread の
-        docstring参照）。
+        する必要は薄い。ここでは ThreadDict（steps/elements/metadata等）を返す。
         """
         await _assert_owns_thread(thread_id, current_user)
         thread = await _thread_data_layer.get_thread(thread_id)
@@ -1360,7 +1102,7 @@ if _config.thread_store_enabled:
             raise HTTPException(status_code=404, detail="Thread not found")
         return thread
 
-    @_chainlit_asgi_app.get("/locohane/threads/{thread_id}/older")
+    @_ui_app.get("/locohane/threads/{thread_id}/older")
     async def _locohane_get_older_messages(
         thread_id: str, before: str, limit: int = 0, current_user=Depends(_cl_get_current_user)
     ):
@@ -1383,7 +1125,7 @@ if _config.thread_store_enabled:
         )
         return {"messages": messages, "elements": elements, "hasMore": has_more}
 
-    @_chainlit_asgi_app.get("/locohane/elements/{element_id}")
+    @_ui_app.get("/locohane/elements/{element_id}")
     async def _locohane_get_element_file(element_id: str, current_user=Depends(_cl_get_current_user)):
         """永続化済みの添付ファイル・埋め込み画像の実体を配信する。
 
@@ -1418,11 +1160,11 @@ if _config.thread_store_enabled:
             headers={"X-Content-Type-Options": "nosniff"},
         )
 
-    @_chainlit_asgi_app.post("/locohane/threads/{thread_id}/stop")
+    @_ui_app.post("/locohane/threads/{thread_id}/stop")
     async def _locohane_stop_thread(thread_id: str, current_user=Depends(_cl_get_current_user)):
         """他セッション（このスレッドを開いただけの閲覧側）から生成を停止する。
 
-        Composerは、自分自身がそのターンを開始したセッションでは Chainlit純正の
+        Composerは、自分自身がそのターンを開始したセッションでは src/ui の
         「停止」ボタン（session.current_task.cancel()）を使うが、生成中に別の
         タブ・別スレッドへ移動した後に戻ってきた閲覧側セッションは
         session.current_task を持たない（=純正の停止ボタンは機能しない）ため、
@@ -1434,7 +1176,7 @@ if _config.thread_store_enabled:
         return {"stopped": stopped}
 
     def _reorder_locohane_routes_before_spa_catchall() -> None:
-        """直前に登録した /locohane/threads* ルートを、Chainlit本体のSPA
+        """直前に登録した /locohane/threads* ルートを、src/ui の SPA
         catch-all（GET /{full_path:path}）より前へ移動する（上のコメント参照）。
 
         catch-all自体は app.include_router(router) で丸ごと1個の内部ラッパー
@@ -1444,7 +1186,7 @@ if _config.thread_store_enabled:
         自分が追加した分をリストの先頭へ移す（/locohane/* は他の固定パス
         （/openapi.json 等）と衝突しないため、先頭に置いても副作用は無い）。
         """
-        routes = _chainlit_asgi_app.router.routes
+        routes = _ui_app.router.routes
         added = routes[_routes_before_registration:]
         del routes[_routes_before_registration:]
         routes[0:0] = added
@@ -1475,16 +1217,16 @@ def _register_user_injection_route() -> None:
 
     他の /locohane/threads* ルートは [thread_store].enabled のときだけ登録するが、追加指示は
     スレッドの保存の有無に関わらず使えるよう、常に登録する（所有者の確認も thread_store に
-    依存しない。_locohane_inject_into_thread の docstring 参照）。Chainlit の SPA catch-all より
+    依存しない。_locohane_inject_into_thread の docstring 参照）。src/ui の SPA catch-all より
     前へ並べ替えるのは、他のルートと同じ理由（_reorder_locohane_routes_before_spa_catchall 参照）。
     """
-    from src.ui.internals import get_current_user as _cl_get_current_user
-    from src.ui.internals import asgi_app as _chainlit_asgi_app
+    from src.ui.auth import get_current_user as _cl_get_current_user
+    from src.ui.server import app as _ui_app
     from fastapi import Depends, HTTPException
 
-    routes_before = len(_chainlit_asgi_app.router.routes)
+    routes_before = len(_ui_app.router.routes)
 
-    @_chainlit_asgi_app.post("/locohane/threads/{thread_id}/inject")
+    @_ui_app.post("/locohane/threads/{thread_id}/inject")
     async def _locohane_inject_into_thread(
         thread_id: str,
         payload: _InjectBody,
@@ -1498,10 +1240,10 @@ def _register_user_injection_route() -> None:
         ターンの終了を待って通常のメッセージとして送り直す。
 
         添付ファイル（files: アップロード済みのファイル ID、session_id: アップロードした
-        呼び出し元の Chainlit セッション）は、受け付けたこの時点でスレッド専用フォルダへコピーし、
+        呼び出し元の画面のセッション）は、受け付けたこの時点でスレッド専用フォルダへコピーし、
         LLM へ渡す本文（保存先と `@N`・貼り付けテキストの展開。通常の送信と同じ
         _build_user_llm_text）もここで組み立てる（_build_injection）。指示が会話へ入るのは後に
-        なるが、その時にはアップロードしたセッションが既に無くなり、Chainlit が一時ファイルを
+        なるが、その時にはアップロードしたセッションが既に無くなり、src/ui が一時ファイルを
         消していることがある（生成中に別の会話へ移って戻ってきた画面から送った後、また移った場合など）。
 
         所有者の確認は _assert_owns_thread（thread_store の行）ではなく、「呼び出し元と同じ
@@ -1558,7 +1300,7 @@ def _register_user_injection_route() -> None:
         )
         return {"queued": True, "id": injection.id}
 
-    routes = _chainlit_asgi_app.router.routes
+    routes = _ui_app.router.routes
     added = routes[routes_before:]
     del routes[routes_before:]
     routes[0:0] = added
@@ -1580,16 +1322,16 @@ def _register_cad_viewer_data_route() -> None:
     今そのスレッドを生成中か」で行う（ビューアの答えを待つ間、そのターンは生成中のまま）。
     他の所有者のものでも、無いものと同じ 404 を返す（存在を漏らさない）。
     """
-    from src.ui.internals import get_current_user as _cl_get_current_user
-    from src.ui.internals import asgi_app as _chainlit_asgi_app
+    from src.ui.auth import get_current_user as _cl_get_current_user
+    from src.ui.server import app as _ui_app
     from fastapi import Depends, HTTPException
     from starlette.responses import FileResponse
 
     from src.tools import cad_viewer as _cad_viewer
 
-    routes_before = len(_chainlit_asgi_app.router.routes)
+    routes_before = len(_ui_app.router.routes)
 
-    @_chainlit_asgi_app.get("/locohane/cad/data/{data_id}")
+    @_ui_app.get("/locohane/cad/data/{data_id}")
     async def _locohane_cad_viewer_data(data_id: str, current_user=Depends(_cl_get_current_user)):
         package = _cad_viewer.viewer_package(data_id)
         owner = thread_store.resolve_owner(current_user)
@@ -1597,7 +1339,7 @@ def _register_cad_viewer_data_route() -> None:
             raise HTTPException(status_code=404, detail="The 3D viewer data is not available.")
         return FileResponse(package.path, media_type="application/octet-stream", headers={"Cache-Control": "no-store"})
 
-    routes = _chainlit_asgi_app.router.routes
+    routes = _ui_app.router.routes
     added = routes[routes_before:]
     del routes[routes_before:]
     routes[0:0] = added
@@ -1612,12 +1354,12 @@ _runtime_status_task: "asyncio.Task | None" = None
 def _collect_runtime_status() -> dict:
     """設定ダッシュボード向けに、接続中セッションと生成中スレッドを集める（src/runtime_status.py 参照）。
 
-    Chainlit は切断後もタイムアウト（[project].session_timeout）まで
+    src/ui は切断後もタイムアウト（[project].session_timeout）まで
     WebsocketSession を ws_sessions_id に残すため、Socket.IO の接続状態で
     「今つながっているか」を判定する。
     """
-    from src.ui.internals import sio
-    from src.ui.internals import ws_sessions_id
+    from src.ui.socket import sio
+    from src.ui.session import ws_sessions_id
 
     sessions = []
     for session in list(ws_sessions_id.values()):
@@ -1655,7 +1397,7 @@ async def _on_app_startup() -> None:
     複数回発火しうる）とは独立した、プロセス全体で1回のフック。
 
     会話スレッド一覧（左サイドバー）用の thread_store 初期化もここで行う。
-    Chainlit本体は `/project/settings` 等、WebSocket接続（on_chat_start）より
+    src/ui は `/project/settings` 等、WebSocket接続（on_chat_start）より
     前に届くHTTPリクエストの中で `get_data_layer()`（= `@cl.data_layer` で登録した
     ファクトリ）を呼ぶため、_setup()（on_chat_start 発火時に初めて走る遅延初期化）
     まで構築を待つと、その最初のHTTPリクエストの時点でまだ `_thread_data_layer`
@@ -1670,9 +1412,9 @@ async def _on_app_startup() -> None:
     # （app.py を import するだけのテストコードでは発火しない）ため、
     # 以降のDBファイルオープン処理より前の最初の行でチェックする
     # （詳細は src/instance_lock.py 参照）。
-    # 注意: chainlit の on_app_startup ハンドラは wrap_user_function() 内の
+    # 注意: src/ui の on_app_startup ハンドラは _guard() 内の
     # `except Exception` に必ず捕まりログ出力されるだけで再送出されない
-    # （chainlit/utils.py 参照）ため、ここで例外を投げっぱなしにしても
+    # （src/ui/callbacks.py 参照）ため、ここで例外を投げっぱなしにしても
     # サーバー起動は止まらず、2つ目のプロセスがそのままリクエストを受け付けて
     # しまう。確実に起動を中止させるため、この場でメッセージを表示した上で
     # プロセスを強制終了する。instance_lock.InstanceAlreadyRunningError
@@ -1689,7 +1431,7 @@ async def _on_app_startup() -> None:
         logging.getLogger(__name__).critical(str(exc))
         os._exit(1)
 
-    _patch_chainlit_websocket_ping_timeout()
+    _apply_websocket_ping_settings()
 
     global _runtime_status_task
     _runtime_status_task = asyncio.create_task(
@@ -1730,15 +1472,6 @@ async def _on_app_startup() -> None:
         # 残ったメモリーの写し（参照をやめた後・本体が止まっている間に消えたスレッドの分）を片付け、
         # メモリーの一覧（カタログ）を裏で読み込んでおく（最初の会話を待たせないため）。
         _background_tasks.add(asyncio.create_task(asyncio.to_thread(_prepare_memory_in_background)))
-        # 匿名モードではこのパッチが無いとスレッド再開が発火しない（関数docstring参照）。
-        if not _config.auth_enabled:
-            _patch_chainlit_anonymous_resume()
-        # data_layer登録時のみ意味を持つ不具合（flush_thread_queuesはdata_layer
-        # 未登録時は何もしないため）。関数docstring参照。
-        _patch_chainlit_ignore_ui_action_first_interaction()
-        # 同上（persist_user_session内のget_data_layer()がNoneなら何もしない
-        # ため、data_layer未登録時は無害だがガードして明示する）。関数docstring参照。
-        _patch_chainlit_disable_disconnect_thread_touch()
 
     if not _config.mcp_enabled:
         logging.getLogger(__name__).info("MCP is disabled ([mcp].enabled=false)")
@@ -1807,7 +1540,7 @@ async def _close_checkpointer_gracefully() -> None:
         )
 
 
-# public/settings/ 配下は Chainlit の /public/{filename:path} ルートで静的配信される
+# public/settings/ 配下は src/ui の /public/{filename:path} ルートで静的配信される
 # （custom_build の SPA とは別経路）ため、ここに置いたテキストファイルを編集すれば
 # フロントエンド/バックエンドの再ビルド無しで Welcome メッセージ・ヘッダー文言を変更できる。
 SETTINGS_DIR = Path(__file__).resolve().parent / "public" / "settings"
@@ -1885,11 +1618,11 @@ def _register_instance_settings_route() -> None:
     """/public/settings/{filename} をインスタンス専用ファイル優先で配信するルートを登録する。
 
     フロントエンド（Header.tsx/App.tsx/index.html）は /public/settings/ を直接
-    fetch するため、Chainlit 標準の /public/{filename:path} より手前（routes の
+    fetch するため、src/ui の /public/{filename:path} より手前（routes の
     先頭）に差し込んで横取りする（catch-all との順序問題は
     _reorder_locohane_routes_before_spa_catchall のコメント参照）。
     """
-    from src.ui.internals import asgi_app as _asgi_app
+    from src.ui.server import app as _asgi_app
     from fastapi import HTTPException
     from fastapi.responses import FileResponse, PlainTextResponse
 
@@ -2286,10 +2019,11 @@ def _build_work_dir_notice() -> str:
     )
 
 
+@cl.on_connected
 async def _resync_live_steps() -> None:
     """再接続時、進行中ターンのStepツリーを現在の状態でフロントへ再送する。
 
-    chainlit/socket.py の emit_fn は `sio.emit(event, data, to=sid)` という
+    画面へのイベントは `sio.emit(event, data, to=sid)`（src/ui/socket.py）という
     特定sid宛のfire-and-forgetで、確認応答も再送も無い。そのため、進行中
     ターンの最中に切断が起きると、その切断ウィンドウ中に発行されたStep完了
     更新（on_tool_end のstep.update()等）は再接続後も届かず、StepItem.tsx側は
@@ -2316,163 +2050,6 @@ async def _resync_live_steps() -> None:
         await step.update()
 
 
-def _patch_chainlit_connection_successful_task_end() -> None:
-    """Chainlit本体の connection_successful ハンドラが誤って task_end を
-    発行してしまう不具合を、site-packages 無改変のまま上書き修正する。
-
-    chainlit/socket.py の connection_successful は session.current_task の
-    状態を一切見ずに無条件で task_end() を送る。フロント（frontend/src/chat）
-    は WebSocket が再接続するたびに connection_successful を送るため、
-    dispatch_agent の無期限待ち（[subagent].background_inline_wait_max_seconds=0）
-    のような分単位の長時間ターンの最中にネットワーク瞬断・スリープ復帰等で
-    再接続が起きると、バックエンドはターンを継続しているのにフロントの
-    送信ボタンだけが復活してしまう（ユーザーが実行中のターンへ新規メッセージを
-    送れてしまう不具合の原因）。あわせて _resync_live_steps() を呼び、
-    切断中に失われたStep完了更新をフロントへ再送する。
-
-    python-socketio の AsyncServer.on() はイベントハンドラを
-    self.handlers[namespace][event] = handler として単純に上書きするだけ
-    （socketio/base_server.py 参照）なので、chainlit.socket インポート後に
-    ここで再登録すれば安全に差し替えられる。元のハンドラ（resume_thread・
-    on_chat_start 起動等）はそのまま呼び出し、その直後に
-    session.current_task がまだ終わっていなければ task_start() を送り直して
-    フロントの表示（停止ボタン）を実態に合わせて復元する。
-
-    重要: _resync_live_steps() は task_start() の if ブロックの外で、
-    task の完了有無に関わらず必ず呼ぶ。切断中にターンが完了してから
-    再接続した場合（実例確認済み: 06:42:34切断→dispatch_agent完了→
-    06:42:55再接続）、再接続時点で task.done() が True になっており、
-    if ブロックの中に置くと _resync_live_steps() 自体が呼ばれず、切断
-    ウィンドウ中に発行されたStep完了更新が永久にフロントへ届かない
-    （StepItem.tsx側が「実行中」のまま固まる）。_resync_live_steps() は
-    冪等（既に届いている場合は同じ状態で上書きするだけ）なので、
-    task完了後に呼んでも害はない。
-
-    _resync_live_steps() では救えないケースがもう一つある: 切断ウィンドウ
-    中に「新規作成」されたStep（例: create_plan/approve_planのツール呼び出し）
-    そのもの。_resync_live_steps() は cl.Step.update() を呼ぶだけで、これは
-    フロント（frontend/src/chat）の update_message ハンドラ側で「既存
-    messages配列内でid一致するものを探して書き換える」実装になっており、
-    まだ一度も受け取っていない未知のIDに対しては何もしない（新規追加＝upsert
-    はしない）。つまり作成イベント自体が切断済みソケットへ送られて消えた場合、
-    その後どれだけ update() を再送してもフロントには永久に復元されない
-    （2026-08-30 ユーザー報告。verifier完了直後の320秒経過表示で画面が固まり、
-    その後のcreate_plan/approve_planのStepが一度も表示されなかった実例で確認。
-    ログ上はバックエンドが正常に進行し続けていたにもかかわらず、フロントは
-    停止ボタン押下時の最終メッセージ以外一切更新されなかった）。
-
-    これを解消するため、chainlit標準の resume_thread イベント（フロントの
-    メッセージ配列を丸ごとDBの最新状態で置き換える。thread.get_thread_detail
-    の docstring 参照）を、進行中セッションへの再接続時にも明示的に送る。
-    chainlit標準の connection_successful は context.session.thread_id_to_resume
-    が立っている場合（＝/thread/{id}ページを新規に開いた場合）にしかこれを
-    送らないため、単なる裏側での切断→再接続ではこの経路を通らない。
-    """
-    from src.ui.internals import get_data_layer
-    from src.ui.internals import connection_successful as _original_connection_successful
-    from src.ui.internals import init_ws_context as _init_ws_context
-    from src.ui.internals import sio as _sio
-
-    @_sio.on("connection_successful")  # pyright: ignore [reportOptionalCall]
-    async def _connection_successful_fixed(sid: str) -> None:
-        await _original_connection_successful(sid)
-        context = _init_ws_context(sid)
-        task = getattr(context.session, "current_task", None)
-        if task is not None and not task.done():
-            await context.emitter.task_start()
-
-        # context.session.restored は WebsocketSession.restore()（既存セッションへの
-        # 再接続時のみ）で立つフラグ。thread_id_to_resume が立っていれば
-        # _original_connection_successful 側で既に resume_thread 送信済みなので、
-        # ここでは進行中セッションへの「裏側の」再接続（＝標準経路が発火しない
-        # ケース）に限定してフル再同期を行う。
-        if (
-            context.session.restored
-            and not context.session.thread_id_to_resume
-            and context.session.thread_id
-        ):
-            data_layer = get_data_layer()
-            if data_layer:
-                thread = await data_layer.get_thread(thread_id=context.session.thread_id)
-                if thread:
-                    logging.getLogger(__name__).info(
-                        "WebSocket reconnect: sent a full resync (resume_thread) for the in-progress session thread_id=%s",
-                        context.session.thread_id,
-                    )
-                    await context.emitter.resume_thread(thread)
-
-        await _resync_live_steps()
-
-        # 標準の clear_ask で消えた回答待ちの質問を、新しい接続へ送り直させる
-        # （src/ask_reconnect.py 参照）。clear_ask・resume_thread より後に呼ぶこと。
-        ask_reconnect.notify_reconnected(context.session)
-
-    # ask（approve_plan・AskUserQuestion・ask_user_choice・show_cad_viewer）の答えは既存の WebSocket の確認応答で
-    # 届き、on_message・HTTP ルートの確認を通らない。削除・パスワード変更されたユーザーの開いたままのタブから
-    # 答えられないよう、答えを受け取ったときにも確かめる。
-    ask_reconnect.install(revoked_check=_session_signin_revoked)
-    logging.getLogger(__name__).info(
-        "Applied the patch preventing a spurious task_end on Chainlit connection_successful."
-    )
-
-
-def _register_socket_lifecycle_logging() -> None:
-    """WebSocketの接続・切断・再接続をINFOログに記録する（診断目的、動作変更なし）。
-
-    StepItem.tsx（フロント）の「完了」バッジは、そのStepに対する update_step
-    イベント（step.end 付き）を受信して初めて表示が切り替わる。ところが
-    chainlit/socket.py の emit_fn は `sio.emit(event, data, to=sid)` という
-    特定sid宛のfire-and-forgetで、確認応答も再送も無い。そのため、進行中
-    ターンの最中に切断が起きると、その切断中に発行されたStep完了更新
-    （on_tool_end等）は再接続まで届かない。この再送は現在
-    connection_successful（_patch_chainlit_connection_successful_task_end参照）
-    側で _resync_live_steps() により対応済み（taskの完了有無に関わらず
-    再接続のたびに呼ぶ）。ここではその相関確認・診断のため、接続イベント
-    自体をログするに留める（動作への影響は無い）。
-    """
-    from src.ui.internals import WebsocketSession as _WebsocketSession
-    from src.ui.internals import connect as _original_connect
-    from src.ui.internals import disconnect as _original_disconnect
-    from src.ui.internals import sio as _sio
-
-    logger = logging.getLogger(__name__)
-
-    @_sio.on("connect")  # pyright: ignore [reportOptionalCall]
-    async def _connect_logged(sid, environ, auth):
-        session_id = auth.get("sessionId") if isinstance(auth, dict) else None
-        existing = _WebsocketSession.get_by_id(session_id) if session_id else None
-        if existing is not None:
-            task = existing.current_task
-            task_active = task is not None and not task.done()
-            logger.info(
-                "WebSocket reconnect: sid=%s thread_id=%s turn_in_progress=%s (reconnecting mid-turn may leave steps stuck as running if updates completed while disconnected never reached the frontend)",
-                sid,
-                existing.thread_id,
-                task_active,
-            )
-        else:
-            logger.info("WebSocket connected: sid=%s session_id=%s", sid, session_id)
-        return await _original_connect(sid, environ, auth)
-
-    @_sio.on("disconnect")  # pyright: ignore [reportOptionalCall]
-    async def _disconnect_logged(sid):
-        session = _WebsocketSession.get(sid)
-        if session is not None:
-            task = session.current_task
-            task_active = task is not None and not task.done()
-            logger.info(
-                "WebSocket disconnected: sid=%s thread_id=%s turn_in_progress=%s (disconnecting mid-turn may lose step completion updates until reconnect)",
-                sid,
-                session.thread_id,
-                task_active,
-            )
-        else:
-            logger.info("WebSocket disconnected: sid=%s (unknown session)", sid)
-        return await _original_disconnect(sid)
-
-    logger.info("Enabled WebSocket connect/disconnect lifecycle logging.")
-
-
 class _ThreadIdLogFilter(logging.Filter):
     """全ログレコードへ会話の thread_id を付与する logging.Filter。
 
@@ -2481,7 +2058,7 @@ class _ThreadIdLogFilter(logging.Filter):
     既存の logging 呼び出しを一切変更せずに、全ログ行へ thread_id を
     反映できる。dispatch_agent のサブエージェントも同じ contextvars を
     引き継ぐ子タスクとして動くため、そのログにも同じ thread_id が付く。
-    未設定（起動時ログ・evals/ハーネス等 Chainlit セッションを持たない
+    未設定（起動時ログ・evals/ハーネス等、画面のセッションを持たない
     呼び出し元）の場合は "-" にする。
     """
 
@@ -2530,7 +2107,7 @@ async def _setup() -> None:
         return
 
     # ログをファイルへ（何がどこに溜まるかを追えるように log_dir に出す）。
-    # 注意: chainlit run はモジュール読み込み前に自前で logging.basicConfig() を
+    # 注意: 起動コマンド（python -m src.ui）は app.py の読み込み前に自前で logging.basicConfig() を
     # 呼び root logger にハンドラを付けてしまうため、basicConfig() は仕様上
     # no-op になり FileHandler が root に付かない。そのため root logger へ
     # 明示的に addHandler する。
@@ -2570,7 +2147,7 @@ async def _setup() -> None:
         )
         file_handler.setFormatter(formatter)
         file_handler.addFilter(_ThreadIdLogFilter())
-        # chainlit run が basicConfig() で仕込んだコンソール用ハンドラを全て除去。
+        # 起動コマンド（python -m src.ui）が basicConfig() で仕込んだコンソール用ハンドラを全て除去。
         # root logger が DEBUG レベルのとき、openai/httpx/httpcore/aiosqlite などの
         # サードパーティ製ロガーが DEBUG ログ（HTTP リクエスト/レスポンス本文を含む）
         # をコンソールへ直接出力すると、Windows コンソール（QuickEdit Mode 有効時に
@@ -2712,15 +2289,15 @@ async def _setup() -> None:
     logging.getLogger(__name__).info("Shared resources initialized. skills=%d", len(skills))
 
     # analyze_image(show_in_chat=True)・回答本文への画像埋め込み（_embed_local_images_as_session_urls）が
-    # 使う Chainlit 自身のセッションファイルディレクトリ（.files/<セッションID>/）も
-    # 同様に日数ベースで自動削除する。Chainlit自身にもブラウザ切断時の削除処理は
+    # 使う src/ui のセッションファイルディレクトリ（.files/<セッションID>/）も
+    # 同様に日数ベースで自動削除する。src/ui にもブラウザ切断時の削除処理は
     # あるが、プロセス再起動等では確実に働くとは限らないための保険（ファイルでは
     # なくセッションID単位のディレクトリを削除するため cleanup_old_dirs を使う）。
-    cleanup_old_dirs(CHAINLIT_FILES_DIRECTORY, _config.chainlit_files_retention_days)
+    cleanup_old_dirs(FILES_DIRECTORY, _config.chainlit_files_retention_days)
     if _config.chainlit_files_retention_days > 0:
         asyncio.create_task(
             cleanup_run_cleanup_dirs_loop(
-                CHAINLIT_FILES_DIRECTORY,
+                FILES_DIRECTORY,
                 _config.chainlit_files_retention_days,
                 _config.chainlit_files_cleanup_interval_hours,
             )
@@ -2827,12 +2404,6 @@ async def _setup() -> None:
     # P0-3: httpcore の cancel scope breakage 検知フィルタを登録する。
     # _setup() は一度だけ呼ばれるため、ここで登録すれば十分（冪等処理あり）。
     _register_cancel_scope_watcher()
-
-    # 長時間ターン中の再接続で送信ボタンが誤って復活する不具合を防ぐ。
-    _patch_chainlit_connection_successful_task_end()
-
-    # Stepの完了表示漏れ調査用: WebSocket接続/切断/再接続をログに残す。
-    _register_socket_lifecycle_logging()
 
     # LLM 同時実行数ガードを初期化する。
     init_llm_concurrency(_config.llm_max_concurrent_requests)
@@ -3025,7 +2596,7 @@ async def on_stop() -> None:
     """停止ボタン押下時、【このセッション自身の】LLMサーバーへの根底のHTTP接続を
     強制的に切断する。
 
-    Chainlit本体（session.current_task.cancel()）は実行中タスクへ
+    src/ui（session.current_task.cancel()）は実行中タスクへ
     asyncio.CancelledError を投げ込むのみで、LLMサーバーへのHTTP接続を
     切断する処理は持たない。ChatLlamaCpp._astream の finally 節にある
     agen.aclose() はキャンセル済みコンテキストでは正しく完了しない
@@ -3037,7 +2608,7 @@ async def on_stop() -> None:
     その直後に自セッションのグラフを再構築し、新しいLLMクライアントに
     差し替える。
 
-    Chainlit本体が cancel() するのはメイングラフのタスク
+    src/ui が cancel() するのはメイングラフのタスク
     （session.current_task）のみで、dispatch_agent・run_script_background/
     execute_python_code_background それぞれの job.runner_task
     （いずれも asyncio.shield() で保護されている）には届かない。放置すると、
@@ -3148,7 +2719,7 @@ async def _send_starter_prompts() -> None:
 
 @cl.on_chat_start
 async def on_chat_start() -> None:
-    """Chainlit のチャットセッション開始時に呼ばれるフック。
+    """画面のチャットセッション開始時に呼ばれるフック。
 
     アプリ全体で共有する資源の初期化（_setup、未実施なら）を行った上で、
     このセッション専用の thread_id を発行して LangGraph の
@@ -3160,7 +2731,7 @@ async def on_chat_start() -> None:
     として送信する。
 
     Args:
-        なし（Chainlit のフック規約により引数なし）。
+        なし。
 
     Returns:
         None。副作用として cl.user_session への書き込みと
@@ -3168,11 +2739,11 @@ async def on_chat_start() -> None:
     """
     await _setup()
     # LangGraphチェックポイントの分離キー（かつLLMクライアントのセッション
-    # スコープ分離キーにも流用する）は、Chainlit自身のスレッドID
+    # スコープ分離キーにも流用する）は、src/ui のスレッドID
     # （cl.context.session.thread_id）をそのまま使う。新規接続時はこれも
-    # 結局 uuid4() で新規発行される（chainlit/session.py 参照）ため従来と
+    # 結局 uuid4() で新規発行される（src/ui/session.py 参照）ため従来と
     # 挙動は変わらないが、再開時（on_chat_resume）は要求されたIDがそのまま
-    # 入るため、LangGraph側のチェックポイントとChainlit側のスレッドが
+    # 入るため、LangGraph側のチェックポイントと画面側のスレッドが
     # 自動的に一致し、同じ会話状態を引き継げる（[thread_store] 参照）。
     thread_id = cl.context.session.thread_id
     cl.user_session.set("thread_id", thread_id)
@@ -3316,7 +2887,7 @@ if _config.thread_store_enabled:
             # 固着する。
             #
             # ここでは send()/update() で新規にDBへ書き込まない（2026-09-04
-            # レビュー指摘で判明: chainlit/socket.py の connection_successful は
+            # レビュー指摘で判明: src/ui/socket.py の connection_successful は
             # on_chat_resume 完了後に thread（on_chat_resume 呼び出し*前*に
             # 確定したDBスナップショット）で emitter.resume_thread() を呼び、
             # フロント側の resume_thread ハンドラは新しい配列をそのスナップ
@@ -3397,7 +2968,7 @@ async def on_chat_end() -> None:
     以前はここで execute_python_code が作る `_tmp_<thread_id>`
     （src/tools.py の _resolve_exec_workdir() 参照）も即座に rmtree して
     いたが、廃止した。サイドバーで別スレッドへ切り替えるとソケットが
-    切断されこのフックが発火する（chainlit/socket.py の disconnect
+    切断されこのフックが発火する（src/ui/socket.py の disconnect
     ハンドラ）が、バックグラウンド処理自体は current_task がキャンセル
     されないため続行する。そのため生成中に別スレッドへ切り替えると、
     execute_python_code が使用中の `_tmp_<thread_id>` が処理の途中で
@@ -3532,8 +3103,8 @@ async def _persist_work_dir(resolved: str | None) -> None:
     新規セッションで、歯車アイコン/作業フォルダアイコンだけ操作した状態）の
     間は保存しない。save_thread は無条件で threads 行をINSERT OR IGNOREする
     ため、ここでガード無しに呼ぶと「1文字も発言していないのに左サイドバーへ
-    空の会話が現れる」不具合（_patch_chainlit_ignore_ui_action_first_interaction
-    docstring参照、2026-08-19ユーザー報告）をthread_store経路で再発させて
+    空の会話が現れる」不具合（src/ui/server.py の call_action
+    参照、2026-08-19ユーザー報告）をthread_store経路で再発させて
     しまう。最初のチャット発言後（has_first_interaction=True）に変更した
     場合のみ、その場で保存する。
     """
@@ -3646,8 +3217,8 @@ async def _on_compaction_usage(kind: str, role: str, usage: dict) -> None:
     """
     try:
         cumulative = cl.user_session.get("token_usage_cumulative") or _new_usage_totals()
-    except ChainlitContextException:
-        # Chainlit のセッション文脈外（テスト・evals 等）では集計しない（ログには残っている）。
+    except ContextNotFound:
+        # 画面のセッション文脈外（テスト・evals 等）では集計しない（ログには残っている）。
         return
     _accumulate_usage(cumulative, usage)
     cl.user_session.set("token_usage_cumulative", cumulative)
@@ -3944,7 +3515,7 @@ async def on_cad_viewer_ai_attach(action: cl.Action) -> dict:
     ものに限る（session.files にあるもの）。
 
     Args:
-        action: payload の files にアップロード済みのファイル ID（Chainlit の uploadFile が返したもの）の並び。
+        action: payload の files にアップロード済みのファイル ID（src/ui の uploadFile が返したもの）の並び。
 
     Returns:
         {"ok": True, "text", "names"} か {"ok": False, "error"}。
@@ -4035,7 +3606,7 @@ def _save_uploads(message: cl.Message) -> list[str]:
     """アップロードファイルをこのスレッド専用の作業フォルダへ保存し、保存先パスの一覧を返す。
 
     message.elements に含まれる各添付要素について、element.path
-    （Chainlit が保持する一時保存先）から、default_workdir 配下のスレッド
+    （src/ui が保持する一時保存先）から、default_workdir 配下のスレッド
     専用フォルダ（_resolve_exec_workdir()、`_tmp_<thread_id>`）の
     `uploads/<送信日時>/` へコピーする。
 
@@ -4056,7 +3627,7 @@ def _save_uploads(message: cl.Message) -> list[str]:
     ファイル名は src/thread_store.py の添付の永続化と同じ規則で無害化する。
 
     Args:
-        message: on_message で受け取った Chainlit のメッセージオブジェクト。
+        message: on_message で受け取った src/ui のメッセージオブジェクト。
             elements にアップロードファイルの情報が含まれる。
 
     Returns:
@@ -4106,12 +3677,12 @@ def _build_injection(thread_id: str, text: str, sources: list[tuple[str, str | N
 
     添付は通常の送信（_save_uploads）と同じくスレッド専用フォルダの `uploads/<送信日時>/` へコピーし、
     本文は _build_user_llm_text で同じ形にする（貼り付けテキストの展開・保存先と `@N`・UNC パスの `@N` 化）。
-    Chainlit のセッション文脈の無い HTTP の処理から呼ぶため、thread_id を明示して使う。
+    画面のセッション文脈の無い HTTP の処理から呼ぶため、thread_id を明示して使う。
 
     Args:
         thread_id: 対象スレッド。
         text: ユーザーが入力した本文。
-        sources: (Chainlit が保持する一時保存先, 元のファイル名) の列。
+        sources: (src/ui が保持する一時保存先, 元のファイル名) の列。
 
     Returns:
         (LLM へ渡す本文, 画面表示用の添付 {"name", "path"} の列)。
@@ -4130,7 +3701,7 @@ def _copy_uploads(sources: list[tuple[str, str | None]], exec_dir: Path) -> list
     _save_uploads と、生成中の追加指示（/locohane/threads/{id}/inject）で共通。
 
     Args:
-        sources: (Chainlit が保持する一時保存先, 元のファイル名) の列。
+        sources: (src/ui が保持する一時保存先, 元のファイル名) の列。
         exec_dir: スレッド専用の作業フォルダ（_resolve_exec_workdir）。
 
     Returns:
@@ -4182,7 +3753,7 @@ def _check_input_length(message: cl.Message) -> str | None:
     止めるが、古いフロントエンドや直接のSocket.IO送信を想定した最終防衛線。
 
     Args:
-        message: on_message で受け取った Chainlit のメッセージ。
+        message: on_message で受け取った src/ui のメッセージ。
 
     Returns:
         上限以内（または max_input_chars が0以下=無制限）なら None。
@@ -4249,7 +3820,7 @@ def _build_user_llm_text(
 
     Args:
         user_text / saved_paths / work_dir_notice: _build_human_message と同じ。
-        thread_id: パスメモリーへ登録するスレッド。省略時は今の Chainlit セッションの thread_id
+        thread_id: パスメモリーへ登録するスレッド。省略時は今の画面のセッションの thread_id
             （セッション文脈の無い HTTP の処理から呼ぶ場合は明示する）。
     """
     pasted_paths = [p for p in saved_paths if _is_pasted_text_file(p)]
@@ -4309,7 +3880,7 @@ async def _embed_local_images_as_session_urls(text: str) -> str:
 
     `data/elements/` への永続化配信（`/locohane/elements/{id}`、
     `src/thread_store.py` の `persist_element_file` 参照）に統一している
-    （以前は Chainlit のセッションファイル配信 `/project/file/<id>?session_id=...`
+    （以前はセッションファイルの配信 `/project/file/<id>?session_id=...`
     を使っていたが、プロセスメモリ上の一時マッピング依存でプロセス再起動後に
     リンク切れになっていた）。`[thread_store] enabled = false` で
     `_thread_store_conn` が無い場合のみ、従来の `session.persist_file()` 経路へ
@@ -4322,7 +3893,7 @@ async def _embed_local_images_as_session_urls(text: str) -> str:
     （表の直前に空行が無いと表ごと `<li>` に飲み込まれ `<img src="">` に
     なる等）ため採用していない。
 
-    `http(s)://`・`data:`・`/`（Chainlitの `/public` 配下等）で始まる href、
+    `http(s)://`・`data:`・`/`（`/public` 配下等）で始まる href、
     相対パス、実在しないパス、画像以外の拡張子はいずれもそのまま残す
     （＝該当箇所だけ画像が表示されない自然な失敗になる）。
     """
@@ -4821,7 +4392,7 @@ def _dispatch_agent_rescue_note_hint(tc: dict) -> str:
     （_tmp_<thread_id>配下）を見つけられない問題があった。
 
     _scratch_notes_path_for_run() は内部で cl.user_session から thread_id を
-    読むため、Chainlitセッション文脈が解決できない状況（cross-session停止で
+    読むため、画面のセッション文脈が解決できない状況（cross-session停止で
     タスク生成元のタブが既に閉じられている場合等）では例外を送出しうる。
     その場合、またはファイルが実際に存在しない場合は「退避を確認できな
     かった」ことを明示し、通常運用へのフォールバックを促す。
@@ -4988,7 +4559,7 @@ async def _remove_message_ids_if_present(graph, config: dict, ids: list[str]) ->
     にもう存在しない「幽霊id」になる。存在しないidを RemoveMessage(id=...) で
     渡すと langgraph の add_messages リデューサが ValueError を送出し、
     on_message のこの経路はどの except 節にも保護されていないため、そのまま
-    Chainlitの外側まで伝播して未処理エラーになっていた
+    src/ui の外側まで伝播して未処理エラーになっていた
     （本番ログ: app.py:2103 のトレースバック）。ここで現在のstateに実在する
     idだけへ絞り込み、安全に無視できるようにする。
     """
@@ -5371,7 +4942,7 @@ def _start_memory_review_in_background(turn: list) -> None:
 
 
 async def _on_message_impl(message: cl.Message) -> None:
-    """Chainlit がユーザーからのメッセージを受け取るたびに呼ばれるフック。
+    """src/ui がユーザーからのメッセージを受け取るたびに呼ばれるフック。
 
     セッションの thread_id を使って LangGraph のグラフを astream_events
     で実行し、以下をリアルタイムに UI へ反映する:
@@ -5387,7 +4958,7 @@ async def _on_message_impl(message: cl.Message) -> None:
     事前登録し `@N` へ置換してからグラフへ渡す（ISSUE-002対策）。
 
     Args:
-        message: ユーザーが送信した Chainlit のメッセージ
+        message: ユーザーが送信した src/ui のメッセージ
             （本文 content と添付ファイル elements を含む）。
 
     Returns:
@@ -6172,7 +5743,7 @@ async def _on_message_impl(message: cl.Message) -> None:
         except Exception as exc:  # noqa: BLE001
             # 上のどの except 節にも一致しない未分類の例外に対する保険。
             # 個別に列挙した例外型（LLM_CONNECTION_ERRORS等）から1つ漏れて
-            # いた場合、従来はここで捕捉されずChainlit最上位ハンドラまで
+            # いた場合、従来はここで捕捉されず src/ui の最上位ハンドラまで
             # 伝播し、turn_broken_exc が一切セットされないままターンが
             # 終わってしまっていた（_rebuild_checkpointer/_rebuild_graphが
             # 一度も呼ばれず、壊れたLLMクライアント/checkpointerを抱えた
@@ -6489,7 +6060,7 @@ async def on_message(message: cl.Message) -> None:
     停止ボタンによる CancelledError のいずれの経路でも取りこぼさない。
     """
     # 開いたままの画面のログインが、ダッシュボードでのユーザーの削除・パスワードの変更で使えなくなっていれば実行しない
-    # （新しい接続は _patch_chainlit_authenticate_user が拒む。接続済みのセッションはここで止める）。
+    # （新しい接続は src/ui/auth.py の authenticate_user が拒む。接続済みのセッションはここで止める）。
     if await _reject_revoked_session():
         return
     # ユーザーのランクが設定ダッシュボードで変わっていれば読み直す（config_overrides.json が変わったときだけ読む）。

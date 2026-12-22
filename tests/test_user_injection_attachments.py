@@ -13,9 +13,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from src.ui.internals import get_current_user
-from src.ui.internals import asgi_app as chainlit_app
-from src.ui.internals import ws_sessions_id
+from src.ui.auth import get_current_user
+from src.ui.server import app as ui_app
+from src.ui.session import ws_sessions_id
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import tool
@@ -33,7 +33,7 @@ def _reset(monkeypatch, tmp_path):
     app._generating_owner_threads.clear()
     ws_sessions_id.pop("sid-1", None)
     ws_sessions_id.pop("sid-other", None)
-    chainlit_app.dependency_overrides[get_current_user] = lambda: None  # 匿名（所有者 "anonymous"）
+    ui_app.dependency_overrides[get_current_user] = lambda: None  # 匿名（所有者 "anonymous"）
     workdir = tmp_path / "work"
     monkeypatch.setattr(app, "_resolve_exec_workdir", lambda thread_id=None: workdir)
     registered: dict[str, list[str]] = {}
@@ -45,7 +45,7 @@ def _reset(monkeypatch, tmp_path):
     monkeypatch.setattr(app, "_register_path_memory", fake_register)
     monkeypatch.setattr(app, "register_raw_unc_paths_in_text", lambda text, thread_id=None: text)
     yield SimpleNamespace(workdir=workdir, registered=registered)
-    chainlit_app.dependency_overrides.pop(get_current_user, None)
+    ui_app.dependency_overrides.pop(get_current_user, None)
     ws_sessions_id.pop("sid-1", None)
     ws_sessions_id.pop("sid-other", None)
     user_injection._queues.clear()
@@ -53,7 +53,7 @@ def _reset(monkeypatch, tmp_path):
 
 
 def _client():
-    return TestClient(chainlit_app)
+    return TestClient(ui_app)
 
 
 def _upload(tmp_path: Path, name: str, content: str = "data") -> dict:
@@ -205,10 +205,10 @@ def test_closed_queue_does_not_copy_attachments(_reset, tmp_path):
 
 def test_inject_route_is_registered_even_without_thread_store():
     """[thread_store] が無効でも受付窓口がある（他の /locohane/threads* と違い常に登録する）。"""
-    paths = [getattr(r, "path", None) for r in chainlit_app.router.routes]
+    paths = [getattr(r, "path", None) for r in ui_app.router.routes]
     assert "/locohane/threads/{thread_id}/inject" in paths
     # SPA の catch-all より前にある（後ろだと index.html が返って呼ばれない）。
-    catch_all = next((i for i, r in enumerate(chainlit_app.router.routes) if getattr(r, "path", "") == "/{full_path:path}"), None)
+    catch_all = next((i for i, r in enumerate(ui_app.router.routes) if getattr(r, "path", "") == "/{full_path:path}"), None)
     if catch_all is not None:
         assert paths.index("/locohane/threads/{thread_id}/inject") < catch_all
 

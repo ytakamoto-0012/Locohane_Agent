@@ -1,4 +1,4 @@
-This package (src/ui/native/) is a modified work based on parts of Chainlit 2.12.0
+This package (src/ui/) is a modified work based on parts of Chainlit 2.12.0
 (https://github.com/Chainlit/chainlit), which is licensed under the Apache License 2.0 below.
 
                                  Apache License

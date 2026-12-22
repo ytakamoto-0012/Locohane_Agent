@@ -13,6 +13,7 @@ import filetype
 from pydantic import Field
 from pydantic.dataclasses import dataclass
 
+from .. import ask_reconnect
 from .common import spawn
 from .context import context
 from .data import get_data_layer
@@ -37,8 +38,10 @@ class Action:
     async def send(self, for_id: str) -> None:
         self.forId = for_id
         await context.emitter.emit("action", self.to_dict())
+        ask_reconnect.track_action(self.to_dict())
 
     async def remove(self) -> None:
+        ask_reconnect.untrack_action(self.id)
         await context.emitter.emit("remove_action", self.to_dict())
 
 

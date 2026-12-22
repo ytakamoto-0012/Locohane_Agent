@@ -25,7 +25,7 @@ from src import llm, tools
 
 class _FakeUserSession:
     """dispatch_agent の finally が main_agent_tool_guard カウンタをリセットする際に
-    触れる cl.user_session を、Chainlit実行コンテキスト無しでも動くよう差し替える。
+    触れる cl.user_session を、画面のセッション無しでも動くよう差し替える。
     """
 
     def __init__(self):
@@ -41,7 +41,7 @@ class _FakeUserSession:
 class _FakeMessage:
     """tools.cl.Message の差し替え。dispatch_agent が内部で起動する進捗push
     タスク（_push_dispatch_agent_progress）が cl.Message(...).send() を呼ぶため、
-    Chainlit実行コンテキスト無しでも動くよう差し替える
+    画面のセッション無しでも動くよう差し替える
     （test_tools_dispatch_agent.py の _FakeMessage と同じパターン）。
     """
 

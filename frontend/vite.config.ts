@@ -2,7 +2,7 @@ import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import { resolve } from 'node:path'
 
-// Chainlitの custom_css は、ビルド後 index.html 内の
+// src/uiの custom_css は、ビルド後 index.html 内の
 // `<!-- CSS INJECTION PLACEHOLDER -->` を <link> タグへ置換する仕組み。
 // Vite はビルド後 CSS の <link> を transformIndexHtml で head 末尾に追加するため、
 // プレースホルダーを head 内のどこに置いても Vite 生成 CSS より先に読み込まれてしまい、

@@ -139,7 +139,7 @@ def test_other_users_entries_are_not_changed(as_user):
 
 def test_source_file_is_fingerprinted(as_user, tmp_path, monkeypatch):
     root, _ = as_user
-    # パス解決（@N・作業ディレクトリ）は Chainlit のセッションを使うため、テストでは絶対パスをそのまま返す。
+    # パス解決（@N・作業ディレクトリ）は画面のセッションを使うため、テストでは絶対パスをそのまま返す。
     monkeypatch.setattr(glossary_tools, "_resolve_file_tools_path", lambda raw: (Path(raw), None))
     f = tmp_path / "terms.csv"
     f.write_text("受注残,未出荷の注文の残高\n", encoding="utf-8")

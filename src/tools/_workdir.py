@@ -143,7 +143,7 @@ def _search_excluded_tmp_dir_names(base: Path) -> frozenset[str]:
 def _resolve_workdir(need_write: bool = False) -> Path:
     """run_script/Glob/Read等が使う「現在の作業ディレクトリ」を決定する。
 
-    Chainlit の ChatSettings（独自フロントエンドには表示されないが
+    src/ui の ChatSettings（独自フロントエンドには表示されないが
     on_settings_update の経路自体は残っている）でユーザーがセッションに
     作業ディレクトリを設定していればそれを使う（app.py の
     on_settings_update が cl.user_session["work_dir"] に絶対パス文字列を
@@ -275,8 +275,8 @@ def _short_thread_id(thread_id: str) -> str:
 def _exec_tmp_name(thread_id: str | None = None) -> str:
     """`_tmp_<name>` の `<name>` 部分を返す（`<作成時刻>_<thread_id の短縮ID>`）。
 
-    thread_id を省略すると、今の Chainlit セッションの thread_id を使う
-    （Chainlit のセッション文脈が無い HTTP の処理から呼ぶ場合は明示する。
+    thread_id を省略すると、今の画面のセッションの thread_id を使う
+    （画面のセッション文脈が無い HTTP の処理から呼ぶ場合は明示する。
     app.py の /locohane/threads/{id}/inject 参照）。
 
     以前は thread_id（UUID等）をそのまま使っていたため、default_workdir
@@ -377,7 +377,7 @@ def _seed_exec_workdir(dest: Path) -> None:
 def _resolve_exec_workdir(thread_id: str | None = None) -> Path:
     """execute_python_code / run_script が中間生成物を書く実行用ディレクトリ。
 
-    thread_id は _exec_tmp_name と同じ（省略時は今の Chainlit セッションの thread_id）。
+    thread_id は _exec_tmp_name と同じ（省略時は今の画面のセッションの thread_id）。
 
     常に default_workdir 配下に `_tmp_<thread_id>` を作って返す（無ければ
     作成する）。`_resolve_workdir()` がwork_dir未設定・アクセス不可時の

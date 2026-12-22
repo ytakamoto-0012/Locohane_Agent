@@ -408,7 +408,7 @@ async def ainvoke_ensuring_final_text(
     1ターンの中でLLM呼び出しが数十〜数百回に及ぶ長時間タスクでは、序盤と終盤の
     失敗は独立した事象なので、予算も独立させる。
 
-    app.py（Chainlit UI）・evals/run_case.py の両方から共通で使うことを想定する。
+    app.py（チャット画面）・evals/run_case.py の両方から共通で使うことを想定する。
 
     Args:
         graph: build_graph() が返すコンパイル済みグラフ。

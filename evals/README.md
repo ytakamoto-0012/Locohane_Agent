@@ -11,8 +11,8 @@ docstring といった「LLM に渡すプロンプト資産」を、実際のロ
   起動していること（複数接続先・時間帯切替の設定もあり得るため、実際に
   使われる `base_url` は既定値を仮定せず `config.ini` を直接確認する）。
   起動していない場合、各ケースは `error: llm_unreachable` を返す。
-- Chainlit サーバーは起動しない。`run_case.py` が `evals/headless_chainlit.py`
-  で `chainlit` の UI 呼び出し（`cl.user_session` / `cl.Message` /
+- チャット画面のサーバーは起動しない。`run_case.py` が `evals/headless_ui.py`
+  で `src/ui` の UI 呼び出し（`cl.user_session` / `cl.Message` /
   `cl.AskActionMessage` / `cl.AskUserMessage`）をスタブに差し替え、
   グラフ（`src/graph.py`）を直接 `ainvoke` する。
 - `recursion_limit`（`config.ini` の `[graph].recursion_limit`、既定50）・

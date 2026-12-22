@@ -322,7 +322,7 @@ async def test_make_relayed_emit_relays_allowlisted_events_to_same_thread_only()
     のため中継されず、閲覧側で二重の承認UIが出ることはない。task_start/task_end
     も意図的に対象外（Composerのremote停止導線と競合させないため）。
     """
-    from src.ui.internals import ws_sessions_sid
+    from src.ui.session import ws_sessions_sid
 
     async def _noop_coro():
         return None

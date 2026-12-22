@@ -8,6 +8,7 @@ from typing import Any, Optional
 
 from socketio.exceptions import TimeoutError as SocketTimeoutError
 
+from .. import ask_reconnect
 from .common import logger, spawn, utc_now
 from .data import get_data_layer
 from .element import element_from_upload
@@ -24,11 +25,6 @@ class Emitter:
     def emit(self):
         return self.session.emit
 
-    @property
-    def emit_call(self):
-        """送って、画面の返事を待つ。"""
-        return self.session.emit_call
-
     async def resume_thread(self, thread: ThreadDict) -> None:
         await self.emit("resume_thread", thread)
 
@@ -36,6 +32,7 @@ class Emitter:
         await self.emit("resume_thread_error", error)
 
     async def send_element(self, element: ElementDict) -> None:
+        ask_reconnect.track_element(element)
         await self.emit("element", element)
 
     async def send_step(self, step: StepDict) -> None:
@@ -111,7 +108,7 @@ class Emitter:
     async def send_ask_user(self, step_dict: StepDict, spec: AskSpec, raise_on_timeout: bool = False) -> Optional[Any]:
         """質問を送り、答えを待つ。答えを待つ間、画面は入力できる状態になる。"""
         try:
-            answer = await self.emit_call("ask", {"msg": step_dict, "spec": spec.to_dict()}, spec.timeout)
+            answer = await ask_reconnect.ask(self.session, {"msg": step_dict, "spec": spec.to_dict()}, spec.timeout)
             await self.task_end()
             if answer:
                 if spec.type == "text":
@@ -133,7 +130,3 @@ class Emitter:
             return None
         finally:
             await self.task_start()
-
-
-# app.py のパッチとテストが使う、Chainlit での名前（段階 4 でパッチと一緒に無くす）
-ChainlitEmitter = Emitter

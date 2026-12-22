@@ -23,7 +23,7 @@ POST /locohane/threads/{id}/inject（app.py）へ送り、ここでスレッド�
 同じスレッドで次のターンが始まっても、古いターンが新しいターンの受付を閉じないようにするため。
 
 チャット画面への表示は、取り出した側（グラフなら custom event
-INJECTION_APPLIED_EVENT 経由で app.py）が行う。グラフ側は Chainlit に依存しない
+INJECTION_APPLIED_EVENT 経由で app.py）が行う。グラフ側は src/ui に依存しない
 （evals/ のヘッドレス実行でも同じグラフを使うため。キューが空なら何もしない）。
 """
 

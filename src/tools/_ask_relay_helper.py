@@ -16,7 +16,7 @@ async def _ask_with_cross_session_relay(thread_id: str, factory, timeout: int):
     左サイドバーでの会話切り替え（frontend/src/components/Sidebar.tsx の
     goToThread）はフルページリロードのため、生成中スレッドから離れて
     ask系ツール（approve_plan/ask_user_question/ask_user_choice）の応答待ちの
-    まま戻ってくると、Chainlit的には元セッションとは別物の新セッションになる
+    まま戻ってくると、src/ui から見ると元セッションとは別物の新セッションになる
     （sessionIdState が毎回新規発行されるため）。素の
     cl.AskActionMessage/AskUserMessage/AskElementMessage.send() だけだと、
     その回答は誰にも届かなくなりボタン・入力フォームも二度と表示されない
@@ -56,7 +56,7 @@ async def _ask_with_cross_session_relay(thread_id: str, factory, timeout: int):
 
     登録・解除の状態は app.py 側ではなく src/ask_relay.py（app.py/このモジュール
     どちらにも属さない中立モジュール）に置いてある。以前は app.py 側の状態を
-    `from app import ...` で遅延importして参照していたが、chainlit run は
+    `from app import ...` で遅延importして参照していたが、起動コマンド（python -m src.ui）は
     app.pyを "app" という名前では sys.modules に登録しないため、その import が
     app.py全体を未初期化の別モジュールとして再実行し、稼働中の
     @cl.on_message 等のハンドラを壊してしまう不具合があった

@@ -550,7 +550,7 @@ class ImageAwareToolNode(ToolNode):
         )
         if blocked is None:
             # 大量のファイルを読む委譲は、何も読む前にユーザーへ確認する（src/tools/_read_volume_guard.py）。
-            # ユーザーへの質問を待つため非同期版だけで行う（同期版 invoke は Chainlit の経路では使われない）。
+            # ユーザーへの質問を待つため非同期版だけで行う（同期版 invoke は src/ui の経路では使われない）。
             blocked = await guard_read_volume(input)
         if blocked is not None:
             _log_tool_results_debug(blocked, call_args)

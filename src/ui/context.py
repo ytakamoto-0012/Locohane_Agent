@@ -79,6 +79,3 @@ class UserSession:
 
 
 user_session = UserSession()
-
-# app.py のパッチの対象とテストが使う、Chainlit での名前（段階 4 で無くす）
-ChainlitContext = Context

@@ -200,12 +200,12 @@ async def test_status_reports_settings_syntax_error(tmp_path) -> None:
 
 
 def test_record_call_marks_connection_closed_as_disconnected(monkeypatch) -> None:
-    from mcp.shared.exceptions import McpError
-    from mcp.types import CONNECTION_CLOSED, ErrorData
+    from mcp import MCPError
+    from mcp.types import CONNECTION_CLOSED
 
     monkeypatch.setattr(mcp_client, "_STATUS", {})
     mcp_client._set_status("s", state="connected", tools=["t"])
-    err = McpError(ErrorData(code=CONNECTION_CLOSED, message="Connection closed"))
+    err = MCPError(CONNECTION_CLOSED, "Connection closed")
     assert mcp_client._is_connection_closed(err)
     mcp_client._record_call("s", "t", ok=False, error=mcp_client._error_text(err), disconnected=True)
     s = mcp_client._STATUS["s"]

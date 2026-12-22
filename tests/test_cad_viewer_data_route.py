@@ -7,8 +7,8 @@
 from __future__ import annotations
 
 import pytest
-from src.ui.internals import get_current_user
-from src.ui.internals import asgi_app as chainlit_app
+from src.ui.auth import get_current_user
+from src.ui.server import app as ui_app
 from fastapi.testclient import TestClient
 
 import app
@@ -19,18 +19,18 @@ from src.tools import cad_viewer
 def _reset(tmp_path):
     cad_viewer._VIEWER_PACKAGES.clear()
     app._generating_owner_threads.clear()
-    chainlit_app.dependency_overrides[get_current_user] = lambda: None  # 匿名（所有者 "anonymous"）
+    ui_app.dependency_overrides[get_current_user] = lambda: None  # 匿名（所有者 "anonymous"）
     path = tmp_path / "cad_package.lcvd"
     path.write_bytes(b"LCVD-test-bytes")
     cad_viewer._VIEWER_PACKAGES["d1"] = cad_viewer.ViewerPackage(path=path, thread_id="t1")
     yield path
-    chainlit_app.dependency_overrides.pop(get_current_user, None)
+    ui_app.dependency_overrides.pop(get_current_user, None)
     cad_viewer._VIEWER_PACKAGES.clear()
     app._generating_owner_threads.clear()
 
 
 def _get(data_id: str = "d1"):
-    return TestClient(chainlit_app).get(f"/locohane/cad/data/{data_id}")
+    return TestClient(ui_app).get(f"/locohane/cad/data/{data_id}")
 
 
 def test_returns_the_package_while_the_thread_is_generating():

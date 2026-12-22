@@ -7,8 +7,8 @@
 --instance で設定ダッシュボードのインスタンス（instances/<name>/ の
 config_overrides.json と .env）を適用してから実行する（evals/instance.py 参照）。
 
-Chainlit サーバーは起動しない。src.tools が依存する cl.* は
-evals.headless_chainlit.install() でスタブに差し替えてから
+チャット画面のサーバーは起動しない。src.tools が依存する cl.* は
+evals.headless_ui.install() でスタブに差し替えてから
 src.* をインポート・実行する。ログ・進捗はすべて stderr へ出し、
 stdout は run_all.py が json.loads する1行専用にする。
 
@@ -52,8 +52,8 @@ if sys.platform == "win32":
     sys.stderr.reconfigure(encoding="utf-8")
 
 from evals.case_schema import EvalCase, Expect, load_case  # noqa: E402
-from evals.headless_chainlit import install as install_headless_chainlit  # noqa: E402
-from evals.headless_chainlit import patch_ask_relay  # noqa: E402
+from evals.headless_ui import install as install_headless_ui  # noqa: E402
+from evals.headless_ui import patch_ask_relay  # noqa: E402
 from evals.instance import apply_instance, llm_env_from_instance, resolve_instance_name  # noqa: E402
 from evals import output_inspect, temp_dirs  # noqa: E402
 from src.memory_recall import is_recall_message  # noqa: E402
@@ -502,7 +502,7 @@ async def _run(
     Returns:
         run_all.py 向けの結果 dict（1件分）。
     """
-    # headless_chainlit.install() 適用後にインポートする
+    # headless_ui.install() 適用後にインポートする
     # （src.tools 内の cl.xxx 参照が呼び出し時に解決されるため順序自体は問わないが、
     #  意図を明確にするためここでインポートする）。
     from src import i18n
@@ -600,7 +600,7 @@ async def _run(
             config = _with_overlay_guard_exemptions(config, overlay_roots[0])
 
         # app.py の _setup() と同様、config.log_level に従いログをファイルへ出す。
-        # eval実行中はChainlitのUIが無く進捗を外部から確認する手段が無いため
+        # eval実行中は画面が無く進捗を外部から確認する手段が無いため
         # （PC再起動後の022番ケース再実行が実際に長時間応答なしとなり、フリーズか
         # ループかを判別できなかった経緯がある）、ツール呼び出し等のINFOログを
         # 本番のapp.logとは別ファイル（evals.log）へ出す。run_all.pyから複数ケースが
@@ -701,11 +701,11 @@ async def _run(
             skill_names=[s.name for s in skills],
             skill_dirs={s.name: s.dir_path for s in skills},
         )
-        # install_headless_chainlit() 単体では approve_plan/ask_user_choice/
+        # install_headless_ui() 単体では approve_plan/ask_user_choice/
         # AskUserQuestion の _ask_with_cross_session_relay 差し替えが
         # init_tools() 実行後に失われることがあるため、get_all_tools() が
         # 返す実際のツールオブジェクトに対して改めてパッチする
-        # （evals/headless_chainlit.py の patch_ask_relay() docstring参照）。
+        # （evals/headless_ui.py の patch_ask_relay() docstring参照）。
         patch_ask_relay(get_all_tools())
 
         thread_id = str(uuid.uuid4())
@@ -941,7 +941,7 @@ def main() -> int:
         _apply_config_patch(args.config_patch.resolve())
 
     case = load_case(args.case_path)
-    install_headless_chainlit(case.auto_approve, case.scripted_text_answers, case.scripted_choice_answers)
+    install_headless_ui(case.auto_approve, case.scripted_text_answers, case.scripted_choice_answers)
 
     try:
         result = asyncio.run(

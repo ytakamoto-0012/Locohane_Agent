@@ -29,7 +29,7 @@ def _is_text_ask_cancelled(res: dict) -> bool:
 async def _echo_ask_answer(ask_message, question: str, answer: str) -> None:
     """ask 系メッセージへの回答を、ユーザー発言としてチャット窓に表示する。
 
-    Chainlit の AskActionMessage / AskElementMessage は回答を受け取ると、
+    src/ui の AskActionMessage / AskElementMessage は回答を受け取ると、
     質問の吹き出しを「**Selected:** ラベル」「Thanks for submitting」等へ
     書き換えるだけで、何を送信したかがチャットに残らない（AskUserMessage は
     AskTextBar の replyMessage が user_message として表示・永続化するため対象外）。

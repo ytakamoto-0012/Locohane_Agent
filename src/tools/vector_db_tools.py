@@ -39,7 +39,7 @@ def _chat_owner() -> str:
         from ..ui import context as cl_context  # noqa: PLC0415 - evals・テストでは文脈が無い
 
         user = cl_context.session.user
-    except Exception:  # noqa: BLE001 - ChainlitContextException を含むセッション文脈外
+    except Exception:  # noqa: BLE001 - ContextNotFound を含むセッション文脈外
         user = None
     return chat_log.resolve_log_username(user.identifier if user else None)
 

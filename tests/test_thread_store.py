@@ -7,8 +7,8 @@ import os
 import time
 
 import pytest
-from src.ui.internals import ChainlitContext, context_var
-from src.ui.internals import WebsocketSession
+from src.ui.context import Context, context_var
+from src.ui.session import WebsocketSession
 from src.ui import User
 
 from src import chat_log, thread_store
@@ -16,7 +16,7 @@ from src import chat_log, thread_store
 
 def _activate_fake_session(*, has_first_interaction: bool) -> WebsocketSession:
     """create_step等（@queue_until_user_message()でガードされる）のテスト用に、
-    実際のChainlitリクエスト文脈を模倣する。本番ではこれらのメソッドは常に
+    実際の画面からのリクエスト文脈を模倣する。本番ではこれらのメソッドは常に
     アクティブなセッション文脈内からしか呼ばれない。
     """
     session = WebsocketSession(
@@ -33,7 +33,7 @@ def _activate_fake_session(*, has_first_interaction: bool) -> WebsocketSession:
         environ={},
     )
     session.has_first_interaction = has_first_interaction
-    context_var.set(ChainlitContext(session))
+    context_var.set(Context(session))
     return session
 
 
@@ -76,8 +76,8 @@ async def test_save_thread_upsert_and_metadata_merge(tmp_path) -> None:
 @pytest.mark.asyncio
 async def test_save_thread_and_upsert_thread_stub_race_safely_on_new_thread(tmp_path) -> None:
     """新規スレッドの最初のメッセージでは、create_step（upsert_thread_stub）と
-    Chainlit本体のinit_thread()（→save_thread、スレッド命名）がほぼ同時に
-    呼ばれる（chainlit/emitter.py process_message が両方を asyncio.create_task
+    src/ui のinit_thread()（→save_thread、スレッド命名）がほぼ同時に
+    呼ばれる（src/ui/emitter.py process_message が両方を asyncio.create_task
     で同時起動するため）。以前の実装は「SELECTして行が無ければINSERT」という
     非原子的な分岐だったため、両者がほぼ同時に呼ばれると片方のINSERTが
     `UNIQUE constraint failed: threads.id` で失敗し、スレッド名が永久に
@@ -264,7 +264,7 @@ async def test_data_layer_create_step_creates_thread_stub_and_no_op_stubs_are_sa
         _activate_fake_session(has_first_interaction=True)
 
         # create_step より前に update_thread が走らなくても、FK制約を満たす
-        # スレッド行が自動的に用意されること（Chainlit側の実行順序は保証されない）。
+        # スレッド行が自動的に用意されること（画面側の実行順序は保証されない）。
         await dl.create_step({"id": "s1", "threadId": "th1", "createdAt": "2024-01-01T00:00:00"})
         thread = await dl.get_thread("th1")
         assert thread is not None
@@ -340,11 +340,11 @@ async def test_create_step_before_first_user_message_is_not_persisted(tmp_path) 
     「新規チャット」を押すたびに無題のスレッドがサイドバーへ溜まり続けるバグの
     回帰テスト（2026-08-19 実機で確認）。
 
-    `chainlit.data.base.BaseDataLayer` は create_step 等を
+    `src.ui.data.BaseDataLayer` は create_step 等を
     `@queue_until_user_message()` で装飾した**抽象**メソッドとして定義しているが、
     このデコレータは抽象メソッド自体にしか付いておらず、オーバーライドした
     サブクラス（ChatThreadDataLayer）の実装には自動的には引き継がれない。
-    ChatThreadDataLayer側で明示的に再度デコレートし直すことで、Chainlit本体が
+    ChatThreadDataLayer側で明示的に再度デコレートし直すことで、src/ui が
     意図する「最初のユーザー発言まで永続化を保留する」動作を回復している。
     """
     conn = await thread_store.init_db(tmp_path / "chat_threads.sqlite")

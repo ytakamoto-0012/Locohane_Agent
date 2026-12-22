@@ -20,15 +20,13 @@ evals/fixtures/memory_seed_phone_charges/
 evals/fixtures/answer/system_prompt_scale/generate_memory_seed_phone_charges.py
 
 
-# Chainlit の実行時生成物
-# .chainlit/
-# chainlit.md
+# アップロード・表示用の一時ファイル（src/ui）
 .files/
 
 
 # 独自Reactフロントエンド（frontend/）のビルド生成物・依存パッケージ。
 # ビルド出力自体は public/build/ にコピーされそちらはgit管理下に置く
-# （ロールバック用に旧Chainlit標準UIの履歴を残すため）。
+# （Node.js の無い環境でも画面を使えるようにするため）。
 frontend/node_modules/
 frontend/dist/
 

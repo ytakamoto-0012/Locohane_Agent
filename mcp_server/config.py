@@ -1,7 +1,7 @@
 """mcp_server/ 配下で共有する設定値の集約。
 
 configparser 等の外部依存は使わず、Python 定数として完結させる
-（`mcp_server/` は Locohane 本体の Chainlit アプリとは独立した
+（`mcp_server/` は Locohane 本体の チャットアプリとは独立した
 standalone プロセスとして動くため、`config.ini` の読み込み機構
 （`src/config.py`）には依存させない）。
 """

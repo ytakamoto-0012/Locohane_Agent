@@ -16,14 +16,25 @@
 
 - チャット画面のサーバーを、開発が終了した Chainlit から自前の実装に替えました。画面・会話履歴・ログインはそのまま使えます。
   長い応答を表示している間の画面の処理も軽くなりました。
-  不具合があるときは、`config.ini` の `[ui] backend = chainlit` にして再起動すると従来の実装に戻せます。
 - 起動コマンドが `chainlit run app.py` から `python -m src.ui app.py` に、ログインの署名鍵を作るコマンドが `chainlit create-secret` から
   `python -m src.ui create-secret` に変わりました。`app.bat` と設定ダッシュボードからの起動は今までどおりです。
+- MCP の公式 SDK を 2.x（`mcp` 2.4.0）に、スキルの配布サーバーで使う `fastmcp` を 4.x（4.2.11）に上げました。以前は Chainlit が 1.x までしか
+  許していませんでした。配布サーバーは、Agent Skills の仕様に合わないスキルを警告して飛ばします。
+
+### 削除
+
+- Chainlit への依存をなくしました。使われていなかった `chainlit.md` と `.chainlit/translations/` も削除しました。
+
+### 移行時の注意
+
+- 依存パッケージの入れ直しが要ります。Locohane と MCP サーバーを止め、`python -m pip uninstall chainlit`、`python -m pip install -r requirements.txt` の順に
+  実行してから起動してください（Chainlit が残っていると、`mcp` 2.x と版が合わないという警告が出ます）。
+- `.chainlit/config.toml`・`CHAINLIT_AUTH_SECRET`・`[chainlit_files]` は、名前を変えずに今までどおり使います。
 
 ### セキュリティ
 
 - 画面の Markdown 表示で使っている `parse5` を、サービス妨害の脆弱性（GHSA-wp8c-jm64-5g84）が直った版に上げました。
-- 細工したセッション ID で接続すると、アップロードの置き場の外のフォルダを消せる問題を直しました（Chainlit に由来するもの。従来の実装に戻した場合は残ります）。
+- 細工したセッション ID で接続すると、アップロードの置き場の外のフォルダを消せる問題を直しました（Chainlit に由来するもの）。
 
 ## [0.16.3] - 2026-12-17
 

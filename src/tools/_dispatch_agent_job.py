@@ -64,9 +64,9 @@ def _make_rescue_on_cancelled(job: "_DispatchAgentJob"):
 
     書き込み失敗（OSError）に加え、パス解決自体の失敗も送出せずログに留める。
     _scratch_notes_path_for_run は内部で _resolve_exec_workdir() 経由
-    cl.user_session からthread_idを読むため、Chainlitセッション文脈が
+    cl.user_session からthread_idを読むため、画面のセッション文脈が
     解決できない状況（cross-session停止でタスク生成元のタブが既に
-    閉じられている場合等）では ChainlitContextException 等、OSError以外の
+    閉じられている場合等）では ContextNotFound 等、OSError以外の
     例外を送出しうる。run_subagent 側は on_cancelled の例外を最終的に
     捕捉して握りつぶす設計だが、CancelledError の伝播をここでも確実に
     妨げないようにするため、パス解決から書き込みまでを1つのtryで囲み
@@ -255,7 +255,7 @@ async def _push_dispatch_agent_progress(job: "_DispatchAgentJob", job_id: str) -
     参照）。その間も人間が「動いているか」を確認できるよう、この関数が
     代わりに進捗を伝える。
 
-    contextvarベースのChainlitセッションコンテキストは asyncio.create_task
+    contextvarベースの画面のセッションコンテキストは asyncio.create_task
     生成時点でコピーされる。このタスクは dispatch_agent の
     ツール呼び出しがまだ生きている（＝元のセッションコンテキストの中にいる）
     間に生成されるため、cl.Message(...).send() が正しいセッションへ届く。

@@ -13,16 +13,9 @@ def main() -> None:
     if argv == ["create-secret"]:
         print(f'CHAINLIT_AUTH_SECRET="{secrets.token_urlsafe(48)}"')
         return
-    from .backend import NATIVE
+    from .cli import main as run
 
-    if NATIVE:
-        from .native.cli import main as run
-
-        run(argv)
-    else:
-        from chainlit.cli import cli
-
-        cli(["run", *argv], prog_name="python -m src.ui")
+    run(argv)
 
 
 if __name__ == "__main__":

@@ -157,7 +157,7 @@ async def run_cleanup_dirs_loop(
 ) -> None:
     """interval_hours 間隔で cleanup_old_dirs を回し続ける常駐タスク。
 
-    run_cleanup_loop のディレクトリ単位版（Chainlitのセッションファイル
+    run_cleanup_loop のディレクトリ単位版（src/uiのセッションファイル
     配信ディレクトリ `.files/<session_id>/` のように、ファイルではなく
     サブディレクトリ単位で溜まっていくものを対象にする場合に使う）。
 

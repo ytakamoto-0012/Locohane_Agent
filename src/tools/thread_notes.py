@@ -185,8 +185,8 @@ def thread_note_status_text() -> str:
     しており、含め忘れると圧縮後にthread noteの存在自体が失われる）で、
     要約LLMの出力とは無関係に summary へ無条件で追記するために使う。
 
-    thread note が無い、またはchainlitセッション文脈外（テスト・evals等で
-    cl.user_session.get() が ChainlitContextException を送出する場合）は
+    thread note が無い、または画面のセッション文脈外（テスト・evals等で
+    cl.user_session.get() が ContextNotFound を送出する場合）は
     空文字列を返す。
     """
     try:

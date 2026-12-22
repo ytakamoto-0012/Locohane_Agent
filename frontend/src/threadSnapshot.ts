@@ -2,9 +2,7 @@ import { addMessage, BACKEND_URL, type IMessageElement, type IStep, type ITaskli
 
 // 生成完了検知後、window.location.reload() の代わりにこのスレッドの最新
 // 永続化済み状態を1回だけ取り直すための軽量スナップショット取得。
-// app.py の GET /locohane/threads/{thread_id} は Chainlit公式の
-// GET /project/thread/{thread_id} と同じ形（IThread: steps/elements/metadata）を
-// 匿名モード対応で返すだけの薄いラッパー。
+// app.py の GET /locohane/threads/{thread_id} は IThread（steps/elements/metadata）を返す。
 export async function fetchThreadSnapshot(threadId: string): Promise<IThread> {
   const res = await fetch(`${BACKEND_URL}/locohane/threads/${threadId}`, { credentials: 'include' });
   if (!res.ok) throw new Error(`failed to fetch thread snapshot (status=${res.status})`);

@@ -9,38 +9,17 @@
 
 resume_thread() 自体（→ app.on_chat_resume()）は書き込みを行わない
 （test_resuming_a_thread_does_not_change_its_sort_position で確認）。
-真犯人は disconnect: goToThread() は window.location.href によるハード
-ナビゲーションのため、スレッドを切り替えるたびに直前のセッションが
-切断される。chainlit.socket.disconnect() は
-`if session.thread_id and session.has_first_interaction:
- persist_user_session(thread_id, session.to_persistable())` を無条件で
-実行し、persist_user_session() は data_layer.update_thread(thread_id,
-metadata=...) を呼ぶ。ChatThreadDataLayer.update_thread → save_thread は
-呼ばれるたびに無条件で updated_at を今の時刻に更新するため、「会話を見て
-別のスレッドへ移動しただけ」でその直前に見ていたスレッドが一覧の先頭に
-ジャンプしてしまう（手動の再現スクリプトで複数回確認済み。ただし
-disconnect() 内の非同期タスクのスケジューリングに依存するタイミングが
-絡み、pytest内で安定して再現させるテストコードを書くのは不安定だった
-ため、ここでは「パッチ適用後は並び順が変わらないこと」
-（test_patch_prevents_disconnect_from_bumping_thread_order）のみを
-回帰テストとして残す）。
-
-session.to_persistable() が持つ情報（chat_settings/chat_profile/
-client_type + cl.user_session の中身）は、本アプリでは on_message が
-ターン完了ごとに thread_store へ明示的にスナップショットする値
-（work_dir/plan/token使用量。on_chat_resume 参照）と完全に重複しており、
-このアプリ自身はこの汎用persist機構に一切依存していない。そのため
-app._patch_chainlit_disable_disconnect_thread_touch（app.py）で
-persist_user_session を no-op化し、実際の会話進行が無い限り
-updated_at が動かないようにする。
+真犯人は disconnect だった: 別のスレッドを開くと直前のセッションが切断され、
+以前の実装（Chainlit）はそのとき data_layer.update_thread() でセッションの値を
+保存して updated_at を動かしていた。会話の状態は on_message がターンごとに
+保存しているので、いまの src/ui/socket.py の disconnect() は何も保存しない。
 """
 
-from src.ui.internals import data_module as cl_data
-from src.ui.internals import socket_module as cl_socket
+from src.ui import data as cl_data
+from src.ui import socket as cl_socket
 import pytest
-from src.ui.internals import ChainlitContext, context_var
-from src.ui.internals import WebsocketSession
-from src.ui import User
+from src.ui.context import Context, context_var
+from src.ui.session import WebsocketSession
 
 import app
 from src import thread_store
@@ -81,9 +60,7 @@ async def test_resuming_a_thread_does_not_change_its_sort_position(tmp_path, mon
             thread_id="t1",  # 古い方(=一覧の下側)を開く
             environ={},
         )
-        # 匿名モード用パッチ（app._patch_chainlit_anonymous_resume）相当。
-        session.user = User(identifier=thread_store.ANONYMOUS_OWNER)
-        context_var.set(ChainlitContext(session))
+        context_var.set(Context(session))
 
         thread = await cl_socket.resume_thread(session)
         assert thread is not None, "resume_thread が None を返した（前提が崩れている）"
@@ -115,12 +92,11 @@ async def _resume_and_disconnect(conn, thread_id: str, socket_id: str) -> None:
         thread_id=thread_id,
         environ={},
     )
-    session.user = User(identifier=thread_store.ANONYMOUS_OWNER)
-    context_var.set(ChainlitContext(session))
+    context_var.set(Context(session))
 
     thread = await cl_socket.resume_thread(session)
     assert thread is not None
-    # connection_successful()（chainlit/socket.py）が resume_thread() 成功後に
+    # connection_successful()（src/ui/socket.py）が resume_thread() 成功後に
     # 行う処理そのもの（このテストは on_message 等のsocketイベント配線を
     # 経由せず直接呼んでいるため、ここで明示的に再現する）。
     session.has_first_interaction = True
@@ -130,10 +106,8 @@ async def _resume_and_disconnect(conn, thread_id: str, socket_id: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_patch_prevents_disconnect_from_bumping_thread_order(tmp_path, monkeypatch) -> None:
-    """_patch_chainlit_disable_disconnect_thread_touch 適用後は、開いて離れる
-    だけでは並び順が変わらないことの確認（修正の効果そのもの）。
-    """
+async def test_disconnect_does_not_bump_thread_order(tmp_path, monkeypatch) -> None:
+    """開いて離れるだけでは並び順が変わらないこと。"""
     conn = await thread_store.init_db(tmp_path / "chat_threads.sqlite")
     try:
         await thread_store.save_thread(conn, "t1", owner="anonymous", name="first")
@@ -150,19 +124,12 @@ async def test_patch_prevents_disconnect_from_bumping_thread_order(tmp_path, mon
         monkeypatch.setattr(app, "_rebuild_graph", _noop_rebuild_graph)
         monkeypatch.setattr(app, "_setup", _noop_setup)
 
-        app._patch_chainlit_disable_disconnect_thread_touch()
-        try:
-            await _resume_and_disconnect(conn, "t1", "disconnect-test-sid-2")
+        await _resume_and_disconnect(conn, "t1", "disconnect-test-sid-2")
 
-            items_after, _ = await thread_store.list_threads_summary(conn, "anonymous", limit=10)
-            assert [i["id"] for i in items_after] == ["t2", "t1"]
-        finally:
-            cl_socket.persist_user_session = _original_persist_user_session
+        items_after, _ = await thread_store.list_threads_summary(conn, "anonymous", limit=10)
+        assert [i["id"] for i in items_after] == ["t2", "t1"]
     finally:
         await conn.close()
-
-
-_original_persist_user_session = cl_socket.persist_user_session
 
 
 async def _noop_setup() -> None:

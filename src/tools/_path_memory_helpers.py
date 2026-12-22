@@ -153,7 +153,7 @@ def register_raw_unc_paths_in_text(text: str, thread_id: str | None = None) -> s
         検出したUNCパスを `@N` に置換したテキスト。path_memory機能が
         利用できない場合やUNCパスを含まない場合は text をそのまま返す。
 
-    thread_id を省略すると今の Chainlit セッションの thread_id を使う（セッション文脈の
+    thread_id を省略すると今の画面のセッションの thread_id を使う（セッション文脈の
     無い HTTP の処理から呼ぶ場合は明示する。app.py の /locohane/threads/{id}/inject 参照）。
     """
     if _state._PATH_MEMORY_DIR is None:
@@ -241,7 +241,7 @@ def _register_path_memory(
         {"@N": path, ...} の辞書。path_memory が利用できない環境でも
         例外を投げず空辞書を返す。
 
-    thread_id を省略すると今の Chainlit セッションの thread_id を使う。
+    thread_id を省略すると今の画面のセッションの thread_id を使う。
     """
     if _state._PATH_MEMORY_DIR is None:
         return {}

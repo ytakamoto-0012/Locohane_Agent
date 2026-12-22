@@ -73,8 +73,6 @@ def is_instance_overridable(section: str, key: str) -> bool:
     _OVERRIDE_EXEMPT_SECTIONS・ADMIN_SETTING_KEYS は _apply_config_overrides が無視するため、設定ダッシュボードの
     インスタンス別の設定画面にも出さない（admin/instances.py の config_key_applies 参照）。
     """
-    if (section, key) == ("ui", "backend"):
-        return False  # インスタンスの設定を読む前に決まる（resolve_ui_backend）
     return section not in _OVERRIDE_EXEMPT_SECTIONS and (section, key) not in ADMIN_SETTING_KEYS
 
 
@@ -506,7 +504,7 @@ class Config:
             実際には <chat_log_dir>/<ユーザー名>/<日付>_<thread_id>.log の
             構成で書き出す（src/chat_log.py 参照）。
         thread_store_enabled: 会話スレッド一覧（左サイドバー）・再開機能の
-            有効/無効（[thread_store].enabled）。Chainlit の BaseDataLayer
+            有効/無効（[thread_store].enabled）。src/ui の BaseDataLayer
             実装（src/thread_store.py）を登録するかどうかを決める。
         thread_store_db: スレッド一覧・Step 履歴を保存する SQLite ファイルの
             絶対パス（data/checkpoints.sqlite とは別ファイル。LangGraph の
@@ -525,7 +523,7 @@ class Config:
         chat_starter_max_buttons: 定型文をボタンで並べる上限（[chat_starters].max_buttons）。
             件数がこれを超えたら一覧から選ぶ形にする。0 以下なら常にボタンで並べる。
         default_workdir: エージェントの既定の作業ディレクトリ（run_script の
-            cwd、スクリプトが生成するファイルの出力先の基準）。Chainlit の
+            cwd、スクリプトが生成するファイルの出力先の基準）。画面の
             ChatSettings でセッション単位の作業ディレクトリが指定されな
             かった場合に使われる。run_script 専用ではなくエージェント全体の
             作業拠点という位置づけのため、他の run_script 実行設定とは
@@ -553,7 +551,7 @@ class Config:
             （src/memory.py 参照）。
         help_path: help ツールが読み込んで返すヘルプ本文（ユーザー向け、
             Markdown）ファイルの絶対パス。
-        chainlit_files_retention_days: Chainlit自身のセッションファイル
+        chainlit_files_retention_days: src/ui のセッションファイル
             ディレクトリ（`.files/<セッションID>/`。analyze_image の
             show_in_chat=True・回答本文への画像埋め込みのライブ表示中のみが
             使う）の保持日数。ディレクトリ
@@ -1326,7 +1324,7 @@ class Config:
     skill_lab_verify_timeout_seconds: int
     skill_lab_copy_memory_types: tuple[str, ...]
 
-    # --- Chainlitセッションファイルディレクトリ（.files/）の自動削除 ---
+    # --- 画面のセッションファイルディレクトリ（.files/）の自動削除 ---
     chainlit_files_retention_days: int
     chainlit_files_cleanup_interval_hours: float
 
@@ -1505,7 +1503,7 @@ class Config:
     subagent_batch_stop_after_unreachable_groups: int
     subagent_lookup_files_per_agent: int
 
-    # --- ユーザー応答待ちタイムアウト（Chainlit の Ask*Message） ---
+    # --- ユーザー応答待ちタイムアウト（src/ui の Ask*Message） ---
     approval_timeout_seconds: int
     ask_user_question_timeout_seconds: int
     ask_user_choice_timeout_seconds: int
@@ -1637,10 +1635,8 @@ class Config:
     # 言語（ブラウザの localStorage）が無いときの初期値で、"auto" はブラウザの
     # 言語に従う（src/i18n.py・frontend/src/i18n.tsx 参照）。
     ui_default_language: str
-    # WebSocket（Socket.IO）のping間隔・タイムアウト秒数。chainlit本体は
-    # これらを指定せずAsyncServerを生成しているため、未設定時は
-    # python-socketio/engineioのデフォルト（25秒/20秒）が使われる
-    # （app.py の _patch_chainlit_websocket_ping_timeout 参照）。
+    # WebSocket（Socket.IO）のping間隔・タイムアウト秒数
+    # （app.py の _apply_websocket_ping_settings 参照）。
     websocket_ping_interval_seconds: int
     websocket_ping_timeout_seconds: int
 
@@ -1821,7 +1817,7 @@ def resolve_instances_root(config_path: Path | None = None) -> Path:
     環境変数 INSTANCES_DIR > config.ini の [admin].instances_dir >
     DEFAULT_INSTANCES_DIR の順で決める。config_overrides.json 自体がこの
     ディレクトリ配下にあるため、load_config() を経由せず（上書き差分を適用せず）
-    config.ini だけを読む。app.py が chainlit の import 前にインスタンス別 .env を
+    config.ini だけを読む。app.py が src/ui の import 前にインスタンス別 .env を
     探すのにも使うため、軽量に呼べるようにしてある。
 
     Args:
@@ -1867,23 +1863,6 @@ def resolve_ssl_files(config_path: Path | None = None) -> tuple[Path, Path] | No
         if not p.is_file():
             raise ValueError(f"[admin].{label} file not found: {p}")
     return cert_path, key_path
-
-
-def resolve_ui_backend(config_path: Path | None = None) -> str:
-    """チャット画面のサーバーの実装（[ui].backend）を返す。"native"（自前。既定）か "chainlit"（従来）。
-
-    環境変数 UI_BACKEND > config.ini の [ui] の順で決める。UI の import（src/ui）より先に決まっている必要が
-    あるため、load_config() には含めない。インスタンスごとの上書き設定の対象にもならない。
-
-    Raises:
-        ValueError: 値が native・chainlit のどちらでもない場合。
-    """
-    parser = configparser.ConfigParser(interpolation=None)
-    parser.read(config_path or DEFAULT_CONFIG_PATH, encoding="utf-8")
-    value = (os.getenv("UI_BACKEND") or parser.get("ui", "backend", fallback="native")).strip().lower() or "native"
-    if value not in ("native", "chainlit"):
-        raise ValueError(f"[ui].backend must be native or chainlit: {value!r}")
-    return value
 
 
 def admin_settings_path(config_path: Path | None = None) -> Path:

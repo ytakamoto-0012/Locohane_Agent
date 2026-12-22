@@ -1,23 +1,22 @@
-"""WebSocket の 1 フレームの上限の回帰テスト（app.py の _patch_uvicorn_ws_max_size）。
+"""WebSocket の 1 回のメッセージの上限の回帰テスト。
 
-engineio の max_http_buffer_size だけ上げても、`chainlit run` が作る uvicorn.Config の ws_max_size（既定 16MiB）で
-大きな 3D ビューアの確定の答えが切られていた。
+3D ビューアの確定の答え（履歴と画像を含む）は大きく、Socket.IO（既定 1MB）と uvicorn（既定 16MiB）の
+どちらかの上限が低いままだと接続ごと切れて、確定が届かない。
 """
 
 from __future__ import annotations
 
 import uvicorn
 
-import app
+from src.ui import cli, config, socket
 
 
-def test_uvicorn_config_accepts_the_websocket_message_limit() -> None:
-    config = uvicorn.Config(app=lambda scope, receive, send: None)
-    assert config.ws_max_size >= app._WEBSOCKET_MAX_MESSAGE_BYTES
-    # 呼ぶ側がもっと大きな値を指定したら、そちらを使う。
-    bigger = app._WEBSOCKET_MAX_MESSAGE_BYTES * 2
-    assert uvicorn.Config(app=lambda scope, receive, send: None, ws_max_size=bigger).ws_max_size == bigger
-    # 2 回当てても重ねて包まない。
-    before = uvicorn.Config.__init__
-    app._patch_uvicorn_ws_max_size()
-    assert uvicorn.Config.__init__ is before
+def test_both_limits_allow_large_messages(monkeypatch, tmp_path) -> None:
+    started: dict = {}
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kwargs: started.update(kwargs))
+    monkeypatch.setattr(config, "load_module", lambda target: None)
+    monkeypatch.setattr(config.config, "run", config.config.run)
+    monkeypatch.setattr(config.config.code, "password_auth_callback", None)
+    cli.main(["app.py", "--headless"])
+    assert started["ws_max_size"] == socket.MAX_MESSAGE_BYTES >= 32 * 1024 * 1024
+    assert socket.sio.eio.max_http_buffer_size == socket.MAX_MESSAGE_BYTES

@@ -61,6 +61,7 @@ class CodeSettings:
     action_callbacks: dict[str, Callable] = field(default_factory=dict)
     on_app_startup: Callable | None = None
     on_app_shutdown: Callable | None = None
+    on_connected: Callable | None = None
     on_chat_start: Callable | None = None
     on_chat_end: Callable | None = None
     on_chat_resume: Callable | None = None
@@ -68,6 +69,7 @@ class CodeSettings:
     on_stop: Callable | None = None
     on_settings_update: Callable | None = None
     password_auth_callback: Callable | None = None
+    signin_revoked_check: Callable | None = None
     data_layer: Callable | None = None
 
 
@@ -106,7 +108,7 @@ def load_module(target: str, *, reload: bool = False) -> None:
             packages = tuple(p for p in sys.path if "site-packages" in p)
             for name, module in list(sys.modules.items()):
                 path = getattr(module, "__file__", None) or ""
-                if name in ("__main__", "src") or name == "src.ui" or name.startswith("src.ui."):
+                if name in ("__main__", "src", "src.ui", "src.ask_reconnect") or name.startswith("src.ui."):
                     continue
                 if path.startswith(target_dir) and not path.startswith(packages):
                     sys.modules.pop(name, None)

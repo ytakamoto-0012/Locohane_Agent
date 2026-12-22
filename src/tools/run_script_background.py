@@ -23,7 +23,7 @@ async def run_script_background(skill_name: str, script_filename: str, script_ar
     """Start a script under the skill's scripts/ folder in the background.
 
     For scripts expected to take a long time. Unlike run_script, this turn itself blocks until
-    completion (unless the safety limit below is reached) (the Chainlit UI keeps showing
+    completion (unless the safety limit below is reached) (the chat screen keeps showing
     "running"). While waiting, progress (elapsed seconds, the tail of stdout/stderr) is
     automatically posted to the chat for humans, so you do not need to poll by calling
     check_script_job repeatedly (the code posts progress to the chat directly, so the number of

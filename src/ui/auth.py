@@ -1,6 +1,6 @@
 """ログイン（署名付きの Cookie）。
 
-Cookie の名前・中身・署名は Chainlit と同じなので、切り替えてもログインしたままになる。
+Cookie の名前・中身・署名は、以前使っていた Chainlit と同じ（更新してもログインしたままになる）。
 """
 # Chainlit 2.12.0（https://github.com/Chainlit/chainlit、Apache License 2.0）の一部を元に、Locohane 用に書き直したもの。
 
@@ -112,11 +112,20 @@ def _token_from_request(request: Request) -> Optional[str]:
     return token.strip() or None if scheme.lower() == "bearer" else None
 
 
+class SigninRevoked(HTTPException):
+    """署名は正しいが、利用者が削除された・パスワードが変わったために使えなくなったログイン。"""
+
+    def __init__(self) -> None:
+        super().__init__(status_code=401, detail="Sign in again")
+
+
 async def authenticate_user(token: Optional[str]) -> User | PersistedUser:
     try:
         user = decode_jwt(token or "")
     except Exception as exc:
         raise HTTPException(status_code=401, detail="Invalid authentication token") from exc
+    if config.code.signin_revoked_check and config.code.signin_revoked_check(user.identifier, token):
+        raise SigninRevoked()
 
     data_layer = get_data_layer()
     if data_layer is None:

@@ -10,8 +10,8 @@
 from __future__ import annotations
 
 import pytest
-from src.ui.internals import get_current_user
-from src.ui.internals import asgi_app as chainlit_app
+from src.ui.auth import get_current_user
+from src.ui.server import app as ui_app
 from fastapi.testclient import TestClient
 
 import app
@@ -21,15 +21,15 @@ pytestmark = pytest.mark.skipif(not app._config.thread_store_enabled, reason="[t
 
 @pytest.fixture(autouse=True)
 def _anonymous(monkeypatch):
-    chainlit_app.dependency_overrides[get_current_user] = lambda: None  # 匿名（所有者 "anonymous"）
+    ui_app.dependency_overrides[get_current_user] = lambda: None  # 匿名（所有者 "anonymous"）
     monkeypatch.setattr(app, "_generating_owner_threads", {})
     yield
-    chainlit_app.dependency_overrides.pop(get_current_user, None)
+    ui_app.dependency_overrides.pop(get_current_user, None)
 
 
 def test_generating_route_is_not_shadowed_by_the_thread_route(monkeypatch):
     app._generating_owner_threads["anonymous"] = "t-busy"
-    client = TestClient(chainlit_app)
+    client = TestClient(ui_app)
 
     res = client.get("/locohane/threads/generating")
     assert res.status_code == 200 and res.json() == {"threadId": "t-busy"}
@@ -59,7 +59,7 @@ def test_elements_are_inline_only_for_raster_images(monkeypatch, tmp_path, name,
     monkeypatch.setattr(app.thread_store, "get_element_row", fake_get_element_row)
     monkeypatch.setattr(app.thread_store, "get_thread_owner", fake_get_thread_owner)
 
-    res = TestClient(chainlit_app).get("/locohane/elements/el-1")
+    res = TestClient(ui_app).get("/locohane/elements/el-1")
 
     assert res.status_code == 200 and res.content == content
     assert res.headers["x-content-type-options"] == "nosniff"
@@ -82,7 +82,7 @@ def test_chat_tutorial_done_is_kept_per_user_on_the_server(monkeypatch):
 
     monkeypatch.setattr(app.thread_store, "get_user_metadata", fake_get)
     monkeypatch.setattr(app.thread_store, "update_user_metadata", fake_update)
-    client = TestClient(chainlit_app)
+    client = TestClient(ui_app)
 
     # 準備前は「終えていない」と答えず 503（終えた人に出さないため、フロントは聞き直す）
     monkeypatch.setattr(app, "_thread_store_conn", None)
@@ -114,7 +114,7 @@ def test_deleting_a_thread_also_deletes_its_checkpoints(monkeypatch):
     monkeypatch.setattr(app.thread_store, "get_thread_owner", fake_owner)
     monkeypatch.setattr(app.thread_store, "delete_thread_row", fake_delete_row)
     monkeypatch.setattr(app, "_delete_thread_checkpoints", fake_delete_checkpoints)
-    client = TestClient(chainlit_app)
+    client = TestClient(ui_app)
 
     assert client.delete("/locohane/threads/t1").json() == {"success": True}
     assert deleted_rows == ["t1"]

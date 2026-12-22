@@ -1475,7 +1475,7 @@ async function openCaseEditor(state, caseId) {
   workDir.value = data.work_dir || "";
   const answers = el("textarea", { rows: 2, placeholder: _t("AI がユーザーに質問したときに返す答え（1行に1つ、順に使う）") });
   answers.value = (data.scripted_text_answers || []).join("\n");
-  // 選択肢の質問（ask_user_choice）で選ぶ答え。AI 修正も評価中の質問で止まったときに書き込む（evals/headless_chainlit.py）
+  // 選択肢の質問（ask_user_choice）で選ぶ答え。AI 修正も評価中の質問で止まったときに書き込む（evals/headless_ui.py）
   const choiceAnswers = el("textarea", {
     rows: 2,
     placeholder: _t("選択肢で質問されたときに選ぶ答え（1行に1つ、順に使う。どの選択肢にも合わなければ「その他」として答える）"),

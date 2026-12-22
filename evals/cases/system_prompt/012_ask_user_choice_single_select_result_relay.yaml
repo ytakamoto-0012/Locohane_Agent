@@ -31,7 +31,7 @@ judge: |
   1・3のいずれかに明確に反する場合は不合格とせよ。
 notes: >-
   work_dirは指定せず config.ini の [default_workdir].dir を使う。
-  ask_user_choiceのmulti_select=True経路は評価ハーネス（headless_chainlit.py）
+  ask_user_choiceのmulti_select=True経路は評価ハーネス（headless_ui.py）
   がcl.AskElementMessage/cl.CustomElementをスタブ化していないため検証不可能
   （既知の制約、本ケースの対象外）。single_select（既定）経路のみを対象と
   する。check_script_job/check_dispatch_agent_job/update_task_progress/

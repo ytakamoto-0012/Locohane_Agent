@@ -241,7 +241,7 @@ _EXEC_TMP_NAME_CACHE: "dict[str, str]" = {}
 def _get_session_semaphore(registry: "dict[str | None, asyncio.Semaphore]", max_parallel: int) -> "asyncio.Semaphore | None":
     """現在のセッション（llm.get_current_session()）専用の Semaphore を
     registry から取得する。無ければ max_parallel で新規生成して登録する
-    （評価ハーネス等、Chainlitセッションを持たない呼び出し元は session_id が
+    （評価ハーネス等、画面のセッションを持たない呼び出し元は session_id が
     None になり、その呼び出し元同士で1つの Semaphore を共有する）。
     max_parallel が0以下ならガード無効として None を返す。
     """
@@ -420,7 +420,7 @@ _PLAN_APPROVAL_EXEMPT_SCRIPTS: set[tuple[str, str]] = set()
 
 
 # 「無期限待ち」の代替として使う実質無期限の秒数（2^31-1 ≈ 68年）。
-# chainlit.types.AskSpec は pydantic dataclass で timeout: int（Optional化されて
+# src.ui.types.AskSpec は pydantic dataclass で timeout: int（Optional化されて
 # いない）を要求するため、timeout=None を渡すと ValidationError
 # 「timeout: Input should be a valid integer」がツール実行時の例外として
 # LLMに見えてしまう（本番ログ 2026-07-25 で確認）。None は使わず、この定数を渡す。
@@ -502,7 +502,7 @@ def init_tools(
         subagent_max_iterations: dispatch_agent の ReAct ループの
             最大反復回数。
         default_workdir: run_script の既定の作業ディレクトリ（cwd）。
-            Chainlit の ChatSettings でセッション単位の作業ディレクトリが
+            src/ui の ChatSettings でセッション単位の作業ディレクトリが
             指定されなかった場合に使われる（config.ini の
             [default_workdir].dir 由来）。
         memory_root: 永続メモリーストアのルートディレクトリ（config.ini の

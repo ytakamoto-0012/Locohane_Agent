@@ -68,7 +68,7 @@ class UsageCostError(ValueError):
 def _usage_month(when: datetime) -> str:
     """src/thread_store.py の usage_month と同じ（ローカル時刻の "YYYY-MM"）。
 
-    管理ツールから src.thread_store（chainlit に依存）を読み込まないよう複製している。
+    管理ツールから src.thread_store（src/ui に依存）を読み込まないよう複製している。
     """
     if when.tzinfo is not None:
         when = when.astimezone()

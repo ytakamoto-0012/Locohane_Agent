@@ -558,7 +558,7 @@ async def test_cancelling_caller_task_directly_still_rescues_before_propagating(
     """メイングラフのタスク自体がキャンセルされる経路（session.current_task.cancel()）
     でも、緊急退避が完了してからCancelledErrorが呼び出し元へ伝播することを検証する。
 
-    実運用のレース: 停止ボタン押下時、Chainlitのstop()ハンドラは
+    実運用のレース: 停止ボタン押下時、src/uiのstop()ハンドラは
     session.current_task.cancel()（メイングラフのタスク＝dispatch_agentを
     呼び出しているタスクそのもの）を呼んだ"後"にon_stop()経由で
     cancel_dispatch_agent_jobs_for_thread()（job.runner_task自身を個別に

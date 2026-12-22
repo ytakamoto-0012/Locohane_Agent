@@ -5,8 +5,9 @@
 
     python tools/ui_wire_compare.py <旧版のフォルダ>[@実装] <新版のフォルダ>[@実装] <作業フォルダ>
 
-実装は native か chainlit（[ui].backend。省略時は native）。src/ui/__main__.py が無い版は `chainlit run` で起動する。
-自前の実装でわざと変えた応答（EXPECTED）は、違っていても DIFF に数えない。
+src/ui/__main__.py が無い版（v0.16.3 以前）は `chainlit run` で起動する。その版と段階 4 より前の版を動かすには、
+その版の依存を入れた Python を OLD_PYTHON・NEW_PYTHON で指定する。@実装 は、[ui].backend があった版で native か chainlit を選ぶ。
+わざと変えた応答（EXPECTED）は、違っていても DIFF に数えない。
 
 旧版・新版のフォルダには .env を置かない（git archive で取り出したものなど）。作業フォルダに両版の記録
 （old.json・new.json）・ログ・データができる。終わったら手で消してよい。違いがあれば終了コード 1。
@@ -174,7 +175,7 @@ async def run(label,side,port,scenario,login=False):
     if login: env.update(AUTH_REQUIRE_PASSWORD='true',AUTH_USERS='[["user_a","pw-a"],["user_b","pw-b"]]',CHAINLIT_AUTH_SECRET='k'*48)
     entry=['src.ui'] if (cwd/'src/ui/__main__.py').exists() else ['chainlit','run']
     log=open(ROOT/f'{name}.log','wb')
-    p=subprocess.Popen([sys.executable,'-m',*entry,'app.py','--host','127.0.0.1','--port',str(port),'--headless'],cwd=cwd,env=env,stdout=log,stderr=log)
+    p=subprocess.Popen([os.getenv(label.upper()+'_PYTHON') or sys.executable,'-m',*entry,'app.py','--host','127.0.0.1','--port',str(port),'--headless'],cwd=cwd,env=env,stdout=log,stderr=log)
     res={}
     try:
         async with aiohttp.ClientSession() as h:

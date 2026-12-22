@@ -34,7 +34,7 @@ def test_read_memory_without_sources_has_no_section(tmp_path, monkeypatch):
 def test_create_memory_tool_returns_error_for_missing_source(tmp_path, monkeypatch):
     root = tmp_path / "mem"
     monkeypatch.setattr(_state, "_MEMORY_ROOT", root)
-    # パス解決（@N・作業ディレクトリ）は Chainlit のセッションを使うため、テストでは絶対パスをそのまま返す。
+    # パス解決（@N・作業ディレクトリ）は画面のセッションを使うため、テストでは絶対パスをそのまま返す。
     monkeypatch.setattr(memory_tools, "_resolve_file_tools_path", lambda raw: (Path(raw), None))
     out = memory_tools.create_memory.invoke(
         {

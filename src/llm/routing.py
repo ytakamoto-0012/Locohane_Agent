@@ -39,14 +39,14 @@ logger = logging.getLogger(__name__)
 _active_async_clients: "dict[str, weakref.WeakSet[httpx.AsyncClient]]" = {}
 
 # build_model() が生成する httpx.AsyncClient を、どのセッションに紐づけて
-# _active_async_clients へ登録するかを示す。Chainlit は @cl.on_chat_start /
+# _active_async_clients へ登録するかを示す。src/ui は @cl.on_chat_start /
 # @cl.on_message / @cl.on_stop のたびに asyncio.create_task() で新しい
 # タスクを起こし、各タスクは呼び出し時点の contextvars のコピーを持つ
 # （他タブ＝他タスクへ値が漏れることはない）。dispatch_agent 経由の
 # サブエージェント（src/subagent.py の run_subagent が asyncio.gather() で
 # 並列実行する）にも、子タスク生成時に値がコピーされるため、src/tools.py の
 # _IN_SUBAGENT と同様、サブエージェント側のコード変更なしに自動で正しい
-# セッションIDへ伝播する。デフォルト None は Chainlit セッションを持たない
+# セッションIDへ伝播する。デフォルト None は画面のセッションを持たない
 # 呼び出し元（evals/ の評価ハーネス等）向け。
 _CURRENT_SESSION_ID: contextvars.ContextVar[str | None] = contextvars.ContextVar("_current_session_id", default=None)
 
@@ -164,7 +164,7 @@ def get_current_session() -> str | None:
 
     src/tools.py がセッション毎の並列数ガード（_TOOL_CALL_SEMAPHORES /
     _DISPATCH_AGENT_SEMAPHORES）のキーとして流用する。未設定（evals/ の
-    評価ハーネス等、Chainlitセッションを持たない呼び出し元）なら None。
+    評価ハーネス等、画面のセッションを持たない呼び出し元）なら None。
     """
     return _CURRENT_SESSION_ID.get()
 
@@ -189,7 +189,7 @@ def forget_session(session_id: str) -> None:
 async def aclose_active_llm_clients(session_id: str) -> None:
     """指定セッションに紐づく httpx.AsyncClient のみを強制的にクローズする。
 
-    Chainlit の停止ボタンは `session.current_task.cancel()` で実行中タスクへ
+    src/ui の停止ボタンは `session.current_task.cancel()` で実行中タスクへ
     `asyncio.CancelledError` を投げ込むだけで、LLMサーバーへの根底のHTTP接続を
     切断する処理は持たない。`ChatLlamaCpp._astream` の `finally` 節にある
     `agen.aclose()` は、タスクが既にキャンセル済みのコンテキストでは正しく

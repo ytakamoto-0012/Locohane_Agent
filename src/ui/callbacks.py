@@ -60,6 +60,18 @@ def password_auth_callback(func: Callable) -> Callable:
     return func
 
 
+def signin_revoked_check(func: Callable[[str, str | None], bool]) -> Callable:
+    """ログイン済みの利用者（identifier・token）が、もう使えなければ True を返す関数。HTTP でも接続でも確かめる。"""
+    config.code.signin_revoked_check = func
+    return func
+
+
+def on_connected(func: Callable) -> Callable:
+    """画面が接続・再接続し、会話の開始・再開を済ませた後の処理。"""
+    config.code.on_connected = _guard(func)
+    return func
+
+
 def on_message(func: Callable) -> Callable:
     @wraps(func)
     async def in_step(message: Message) -> None:

@@ -1,6 +1,6 @@
 """skills/ の配布用コピー作成（Resources方式向け、機密ファイル除外）。
 
-SkillsDirectoryProvider（PyPI: fastmcp）はスキルフォルダ配下を再帰的に
+fastmcp の Skill.from_directory はスキルフォルダ配下を再帰的に
 無条件でスキャンするため（除外パターンの指定機能なし）、`web-search` スキルの
 `scripts/.env`（TAVILY_API_KEY）のような機密ファイルがそのまま配布されて
 しまう。これを避けるため、配布用のコピーを作る際に EXCLUDE_NAMES に

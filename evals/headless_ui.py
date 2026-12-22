@@ -1,4 +1,4 @@
-"""Chainlit の UI 呼び出しをスタブ化し、Chainlit サーバー無しで
+"""チャット画面の呼び出し（src/ui）をスタブ化し、チャット画面のサーバー無しで
 src.tools のツール群（run_script / execute_python_code / AskUserQuestion /
 ask_user_choice / create_plan / approve_plan / update_task_progress）を
 そのまま ainvoke できるようにする。

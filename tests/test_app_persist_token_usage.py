@@ -127,7 +127,7 @@ async def test_compaction_usage_is_added_to_conversation_total_only(monkeypatch)
 async def test_compaction_usage_outside_chainlit_context_is_ignored(monkeypatch) -> None:
     class _NoContext:
         def get(self, *args, **kwargs):
-            raise app.ChainlitContextException()
+            raise app.ContextNotFound()
 
     monkeypatch.setattr(app.cl, "user_session", _NoContext())
     await app._on_compaction_usage("summary", "main", {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2})

@@ -4,7 +4,7 @@
 背景（2026-08-21 ユーザー報告、2026-08-22 一般化）: 左サイドバーでの会話切り替え
 （frontend/src/components/Sidebar.tsx の goToThread）はフルページリロードの
 ため、ask系ツールの応答待ち（cl.AskActionMessage/AskUserMessage/AskElementMessage
-.send()）を出したまま別スレッドへ移動して戻ってくると、Chainlit的には
+.send()）を出したまま別スレッドへ移動して戻ってくると、src/ui から見ると
 元セッションとは完全な別セッションになり（sessionIdState が毎回 uuid4() で
 新規発行され直すため）、ボタン・入力フォームがどこにも表示されなくなる。
 
@@ -289,14 +289,11 @@ async def test_already_connected_viewer_receives_ask_without_reconnect(monkeypat
     """
     import importlib
 
-    from src.ui.internals import context_module, ws_sessions_sid
+    from src.ui.session import ws_sessions_sid
 
-    # `import chainlit.context as X` は `chainlit/__init__.py` の
-    # `from .context import context`（LazyProxyインスタンスをパッケージ属性
-    # `chainlit.context` として再バインドする）に引きずられ、属性アクセス経由で
-    # サブモジュールではなくそのインスタンスを掴んでしまう。
-    # importlib.import_module で sys.modules から直接サブモジュールを取る。
-    chainlit_context_module = importlib.import_module(context_module.__name__)
+    # src.ui の属性 `context` は「いまの文脈」のオブジェクトで、モジュールを隠している。
+    # importlib.import_module で sys.modules から直接取る。
+    context_module = importlib.import_module("src.ui.context")
 
     thread_id = "already-connected-thread"
     app._pending_asks.pop(thread_id, None)
@@ -324,7 +321,7 @@ async def test_already_connected_viewer_receives_ask_without_reconnect(monkeypat
         # 呼ばれたことだけを記録するダミーに差し替える。
         init_ws_context_calls.append(session)
 
-    monkeypatch.setattr(chainlit_context_module, "init_ws_context", fake_init_ws_context)
+    monkeypatch.setattr(context_module, "init_ws_context", fake_init_ws_context)
 
     saved_sessions = dict(ws_sessions_sid)
     ws_sessions_sid.clear()

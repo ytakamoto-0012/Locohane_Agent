@@ -1,8 +1,8 @@
 """plan/plan_approved の変更を、ターン完了を待たずに即座に thread_store へ
-永続化するためのフック。app.py（Chainlit エントリスクリプト）と src/tools.py
+永続化するためのフック。app.py（src/ui エントリスクリプト）と src/tools.py
 の双方から参照されるため、どちらにも属さないこの中立モジュールに置く
 （src/ask_relay.py と同じ理由。`from app import ...` を tools.py 側からやると
-chainlit run が app.py を未初期化の別モジュールとして再実行してしまい、
+起動コマンド（python -m src.ui）が app.py を未初期化の別モジュールとして再実行してしまい、
 稼働中のハンドラを壊す。ask_relay.py 冒頭のdocstring参照）。
 
 背景（2026-08-24 ユーザー報告）: 従来、plan/plan_approved はターン完了時

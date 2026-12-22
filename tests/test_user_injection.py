@@ -156,7 +156,7 @@ def _patch_graph_deps(monkeypatch, model, tools):
     monkeypatch.setattr(graph_mod, "get_all_tools", lambda: tools)
     monkeypatch.setattr(graph_mod, "apply_session_tool_overrides", lambda t: t)
     monkeypatch.setattr(graph_mod, "filter_main_agent_tools", lambda t, c: t)
-    # ImageAwareToolNode は Chainlit のセッションを参照するため、標準の ToolNode にする。
+    # ImageAwareToolNode は画面のセッションを参照するため、標準の ToolNode にする。
     monkeypatch.setattr(graph_mod, "ImageAwareToolNode", ToolNode)
 
 

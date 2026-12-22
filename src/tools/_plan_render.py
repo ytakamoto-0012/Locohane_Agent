@@ -16,8 +16,8 @@ def current_plan_status_text() -> str:
 
     context_compaction.py（圧縮再注入）と _task_with_plan_hint（dispatch_agent
     委譲時の注入）の両方が同じ整形結果を共有するための single source of truth。
-    計画が未作成、またはchainlitセッション文脈外（テスト・evals等で
-    cl.user_session.get() が ChainlitContextException を送出する場合）は
+    計画が未作成、または画面のセッション文脈外（テスト・evals等で
+    cl.user_session.get() が ContextNotFound を送出する場合）は
     空文字列を返す。
     """
     try:

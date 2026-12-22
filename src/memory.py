@@ -27,7 +27,7 @@ ClaudeCode 相当の「スレッド／セッションをまたいで共有され
    スレッドごとのテスト用の写し（src/memory_reference.py）も、参照元の一覧を固定したものの上に
    そのスレッドで書いたものだけを重ねる形で扱う。
 
-Chainlit には依存しない。ツール層（tools/memory_tools.py）の @tool 関数がこのモジュールの
+src/ui には依存しない。ツール層（tools/memory_tools.py）の @tool 関数がこのモジュールの
 関数を呼び、例外を "Error: ..." 形式の文字列へ変換して LLM に返す。
 
 賢い仕掛け（動的import・全文検索エンジン等）は入れない。ファイルを読み書き

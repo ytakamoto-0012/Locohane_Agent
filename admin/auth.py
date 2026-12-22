@@ -19,7 +19,7 @@ import dotenv
 
 from src.config import _parse_auth_users
 
-# Chainlit本体が使う access_token Cookie と衝突しないよう、固有の名前にする
+# src/ui が使う access_token Cookie と衝突しないよう、固有の名前にする
 # （同じホスト名の別ポートで本体と管理ツールを同時に開いた場合の混線防止）。
 SESSION_COOKIE_NAME = "locohane_admin_session"
 # 更新系リクエストのCSRF対策として必須にするヘッダ名（値は "1" 固定）。

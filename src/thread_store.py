@@ -2,12 +2,12 @@
 
 `data/checkpoints.sqlite`（LangGraph の会話状態そのもの、AsyncSqliteSaver が管理）とは
 別の、もう1つの SQLite ファイル（`data/chat_threads.sqlite`）に、スレッド一覧の表示・
-再開に必要な最小限のメタデータ（スレッド名・更新日時・所有者・Chainlit の Step 履歴）
+再開に必要な最小限のメタデータ（スレッド名・更新日時・所有者・src/ui の Step 履歴）
 だけを持つ。
 
 役割はここまで（それだけ）:
-1. Chainlit の `BaseDataLayer` を実装し、`@cl.data_layer` 経由で登録すると、Chainlit
-   本体が全メッセージ/ツール呼び出しステップを `create_step`/`update_step` 経由で
+1. src/ui の `BaseDataLayer` を実装し、`@cl.data_layer` 経由で登録すると、src/ui
+   が全メッセージ/ツール呼び出しステップを `create_step`/`update_step` 経由で
    自動的にここへ書き込む（呼び出し側の on_message 等は変更不要）。
 2. スレッド一覧・リネーム・削除用の薄いヘルパー関数群（app.py の独自 FastAPI ルートが使う）。
 
@@ -32,8 +32,8 @@ import aiosqlite
 
 from . import chat_log
 from .thread_display import MESSAGE_TYPES, DisplayLimits, cap_step_content, select_elements, select_steps
-from .ui.data import (
-    BaseDataLayer,
+from .ui.data import BaseDataLayer, queue_until_user_message
+from .ui.types import (
     Feedback,
     PageInfo,
     PaginatedResponse,
@@ -42,7 +42,6 @@ from .ui.data import (
     ThreadDict,
     ThreadFilter,
     User,
-    queue_until_user_message,
 )
 
 logger = logging.getLogger(__name__)
@@ -143,13 +142,13 @@ def resolve_owner(user: "User | PersistedUser | None") -> str:
 
 
 def _current_owner() -> str:
-    """呼び出し時点の Chainlit セッションから所有者を解決する。
+    """呼び出し時点の画面のセッションから所有者を解決する。
 
     create_step/update_step は StepDict しか受け取らずユーザー情報を持たない
-    ため、Chainlit のコンテキスト（chainlit.context.context）から都度解決する。
+    ため、src/ui のコンテキスト（cl.context）から都度解決する。
     asyncio.create_task() は呼び出し時点の contextvars を引き継ぐため、
-    Chainlit本体がスケジュールするタスク内からでも到達できる。コンテキスト外
-    （テスト等）では ChainlitContextException 等を握りつぶし匿名扱いにする。
+    src/ui がスケジュールするタスク内からでも到達できる。コンテキスト外
+    （テスト等）では ContextNotFound 等を握りつぶし匿名扱いにする。
     """
     try:
         from .ui import context as cl_context
@@ -220,7 +219,7 @@ def is_ephemeral_element(element: Any) -> bool:
 async def purge_ephemeral_elements(conn: aiosqlite.Connection) -> int:
     """前の版が保存してしまった、履歴に残さない要素（DB の行と実ファイル）を消す。消した数を返す。
 
-    以前は CadViewer の要素も保存し、答えた後の削除（Chainlit が投げっぱなしで保存するのと行き違う、
+    以前は CadViewer の要素も保存し、答えた後の削除（src/ui が投げっぱなしで保存するのと行き違う、
     リロードで出し直した分は消されない等）から漏れたものが残っていた。消したものがあれば VACUUM で
     ファイルを縮める（一度だけ時間がかかる）。
     """
@@ -342,18 +341,18 @@ async def save_thread(
 
     metadata は既存の値へ dict.update() で統合する（丸ごと置き換えない）。
     on_message 側の毎ターンのスナップショット（work_dir/plan/token使用量）と
-    Chainlit本体からの update_thread(name=...) 呼び出しの両方がこの関数を
+    src/ui からの update_thread(name=...) 呼び出しの両方がこの関数を
     経由するため、片方が持つキーをもう片方が消してしまわないようにするため。
 
     「行の有無をSELECTしてからINSERT/UPDATEを選ぶ」を1つの関数内で完結させると、
     同じ thread_id に対して create_step（upsert_thread_stub）とこの関数が
-    ほぼ同時に呼ばれた場合に競合する。process_message()（chainlit本体）は
+    ほぼ同時に呼ばれた場合に競合する。process_message()（src/ui）は
     最初のユーザーメッセージ受信時、message._create()（→create_step経由で
     upsert_thread_stub）と init_thread()（→flush_thread_queues経由で
     この関数）を asyncio.create_task で同時に2つ起動するため、新規スレッドの
     最初のメッセージでは必ずこの競合が起こりうる。両者のSELECTが互いの
     INSERT前に割り込むと、後からINSERTした側が
-    `UNIQUE constraint failed: threads.id` で失敗する（Chainlit本体側の
+    `UNIQUE constraint failed: threads.id` で失敗する（src/ui 側の
     flush_thread_queuesはこの例外をログに残すだけで再送しないため、
     スレッド名が永久に「無題の会話」のまま確定しなくなる。
     2026-08-19 ユーザー報告で実際に再現・確認済み）。
@@ -745,7 +744,7 @@ def _sanitize_filename_component(name: str) -> str:
 
 
 async def _read_element_bytes(element: Any) -> bytes | None:
-    """Chainlit Element からバイト列を取り出す（path優先、次点でcontent）。
+    """src/ui Element からバイト列を取り出す（path優先、次点でcontent）。
 
     element.url のみを持つ要素（外部URL）はローカルに実体が無いため None を返す
     （呼び出し元はファイル保存をスキップし、ElementDict のメタデータだけ保存する）。
@@ -984,7 +983,7 @@ async def run_cleanup_loop(
 
 
 class ChatThreadDataLayer(BaseDataLayer):
-    """Chainlit BaseDataLayer の薄いアダプタ。実処理は上記モジュール関数へ委譲する。"""
+    """src/ui BaseDataLayer の薄いアダプタ。実処理は上記モジュール関数へ委譲する。"""
 
     def __init__(
         self,
@@ -1020,15 +1019,13 @@ class ChatThreadDataLayer(BaseDataLayer):
     async def create_element(self, element) -> None:
         """要素（cl.Image/cl.File/cl.CustomElement等）の実体を data/elements/ へ永続化する。
 
-        Chainlit本体（chainlit/element.py の Element._create）はこれを
+        src/ui（src/ui/element.py の Element._create）はこれを
         asyncio.create_task() でfire-and-forget起動するだけで、ライブ表示自体は
         別途 session.persist_file() が担う（chainlit_key経由）。つまりここでの
         永続化はスレッド再開・プロセス再起動後の復元にのみ効き、送信直後の
         ライブ表示には影響しない。
 
-        for_id が無い要素（Chainlit公式のTaskList等）は永続化しない
-        （chainlit公式実装のchainlit_data_layer.create_elementと同じガード。
-        本アプリはTaskListを使っていないが将来の事故防止として踏襲する）。
+        for_id が無い要素（どのメッセージにも付いていないもの）は永続化しない。
         """
         for_id = getattr(element, "for_id", None)
         if not for_id:
@@ -1061,7 +1058,7 @@ class ChatThreadDataLayer(BaseDataLayer):
                 extra_data=element_dict,
             )
         except Exception:
-            # Chainlit側がasyncio.create_task()でfire-and-forget呼び出しするため、
+            # src/ui が asyncio.create_task() でfire-and-forget呼び出しするため、
             # ここで捕捉し損ねると診断ログが一切残らないまま要素が消失する。
             # OSError（ファイルI/O）以外にaiosqlite.Error（DB書き込み）等も
             # 起こりうるため、ファイル/DBを問わず全例外を対象にする。
@@ -1079,19 +1076,11 @@ class ChatThreadDataLayer(BaseDataLayer):
     async def create_step(self, step_dict: dict) -> None:
         """StepDict を永続化する。
 
-        `chainlit.data.base.BaseDataLayer` は create_step/update_step/
-        delete_step/create_element/delete_element を
-        `@queue_until_user_message()` で装飾した状態の**抽象**メソッドとして
-        定義しているが、Python のデコレータは抽象メソッド定義に付けても
-        オーバーライドしたサブクラスの実装には引き継がれない（抽象メソッド
-        は単なるプレースホルダーであり、実際に呼ばれるのはこのサブクラス側の
-        実装そのものであるため）。装飾し忘れると、ユーザーが1文字も送信して
+        保存系のメソッド（create_step/update_step/delete_step/create_element/
+        delete_element）には `@queue_until_user_message()` を付ける。装飾し忘れると、ユーザーが1文字も送信して
         いない新規タブでも on_chat_start のウェルカムメッセージ等が即座に
         永続化され、「新規チャット」ボタンを押すたびに無題のスレッドが
         サイドバーに溜まり続けるバグになる（2026-08-19 実機で確認）。
-        このため各メソッドへ明示的に再度 `@queue_until_user_message()` を
-        付け直し、Chainlit本体が意図する「最初のユーザー発言まで永続化を
-        保留する」動作を回復させている。
 
         metadata.ephemeral_progress が立っている StepDict は永続化しない。
         src/tools.py の _push_background_job_progress/_push_dispatch_agent_progress

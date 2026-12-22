@@ -1,19 +1,20 @@
-"""自前の UI 実装（src/ui/native/）と、実装の選択（[ui].backend）のテスト。"""
+"""チャット画面とのやり取り（src/ui/）のテスト。"""
 
 from __future__ import annotations
 
 import asyncio
 import importlib
+import re
 import uuid
+from pathlib import Path
 
 import pytest
 from socketio.exceptions import ConnectionRefusedError
 
-from src.config import resolve_ui_backend
-from src.ui.native import common, session, socket
-from src.ui.native.context import init_ws_context
-from src.ui.native.message import Message
-from src.ui.native.step import Step
+from src.ui import common, session, socket
+from src.ui.context import init_ws_context
+from src.ui.message import Message
+from src.ui.step import Step
 
 
 @pytest.fixture
@@ -65,7 +66,7 @@ def test_deleting_a_session_removes_only_its_own_files(ui_session):
 
 def test_message_from_background_work_is_not_put_under_a_finished_step(ui_session, monkeypatch):
     # 先に app.py を読み込んだテストがあると、会話の保存先が登録されている
-    for name in ("src.ui.native.message", "src.ui.native.step"):
+    for name in ("src.ui.message", "src.ui.step"):
         monkeypatch.setattr(importlib.import_module(name), "get_data_layer", lambda: None)
 
     async def run():
@@ -93,15 +94,57 @@ def test_utc_now_always_increases():
     assert values == sorted(set(values))
 
 
-def test_ui_backend_setting(tmp_path, monkeypatch):
-    monkeypatch.delenv("UI_BACKEND", raising=False)
-    ini = tmp_path / "config.ini"
-    ini.write_text("[ui]\n", encoding="utf-8")
-    assert resolve_ui_backend(ini) == "native"
-    ini.write_text("[ui]\nbackend = Chainlit\n", encoding="utf-8")
-    assert resolve_ui_backend(ini) == "chainlit"
-    monkeypatch.setenv("UI_BACKEND", "native")
-    assert resolve_ui_backend(ini) == "native"
-    monkeypatch.setenv("UI_BACKEND", "other")
-    with pytest.raises(ValueError):
-        resolve_ui_backend(ini)
+def test_reconnecting_mid_turn_restores_the_screen(ui_session, monkeypatch):
+    """応答の途中で繋ぎ直したら、処理中の表示・保存済みの会話・回答待ちの質問を画面へ戻す。"""
+    events: list[str] = []
+
+    async def emit(event, _data):
+        events.append(event)
+
+    class Layer:
+        async def get_thread(self, thread_id):
+            return {"id": thread_id, "steps": []}
+
+    async def connected():
+        events.append("on_connected")
+
+    ui_session.emit = emit
+    ui_session.has_first_interaction = ui_session.chat_started = True
+    monkeypatch.setattr(socket, "get_data_layer", lambda: Layer())
+    monkeypatch.setattr(socket.config.code, "on_connected", connected)
+    monkeypatch.setattr(socket.config.code, "on_chat_resume", None)
+    monkeypatch.setattr(socket.ask_reconnect, "notify_reconnected", lambda session: events.append("ask"))
+
+    async def run():
+        ui_session.current_task = asyncio.create_task(asyncio.sleep(60))
+        ui_session.restore(new_socket_id="sid-reconnected")
+        await socket.connection_successful("sid-reconnected")
+        ui_session.current_task.cancel()
+
+    try:
+        asyncio.run(run())
+    finally:
+        session.ws_sessions_sid.pop("sid-reconnected", None)
+    assert events == ["task_end", "clear_ask", "clear_call_fn", "task_start", "resume_thread", "on_connected", "ask"]
+
+
+def test_resume_uses_the_shared_user_when_login_is_off(ui_session, monkeypatch):
+    class Layer:
+        async def get_thread(self, thread_id):
+            return {"id": thread_id, "userIdentifier": "anonymous", "metadata": {}}
+
+    monkeypatch.setattr(socket, "get_data_layer", lambda: Layer())
+    ui_session.thread_id_to_resume = "t1"
+    monkeypatch.setattr(socket, "require_login", lambda: True)
+    assert asyncio.run(socket.resume_thread(ui_session)) is None
+    monkeypatch.setattr(socket, "require_login", lambda: False)
+    assert asyncio.run(socket.resume_thread(ui_session))["id"] == "t1"
+
+
+def test_the_app_no_longer_needs_chainlit():
+    root = Path(__file__).resolve().parent.parent
+    files = [root / "app.py", *(root / "evals").glob("*.py")]
+    for folder in ("src", "admin", "mcp_server"):
+        files += (root / folder).rglob("*.py")
+    pattern = re.compile(r"^\s*(import|from) chainlit\b", re.M)
+    assert [f.name for f in files if pattern.search(f.read_text(encoding="utf-8-sig"))] == []

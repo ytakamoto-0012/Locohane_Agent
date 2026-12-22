@@ -2,7 +2,7 @@
 
 Locohane本体の3段階progressive disclosure
 （`src/skills.py` の frontmatterパース、`src/tools/read_skill.py`、
-`src/tools/run_script.py`）と同じ考え方を、Chainlitに依存しない
+`src/tools/run_script.py`）と同じ考え方を、src/uiに依存しない
 standalone プロセスとして実装し直したもの:
 
 - list_skills       … Discovery相当（全スキルの name: description 一覧）

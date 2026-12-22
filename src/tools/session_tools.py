@@ -10,7 +10,7 @@ from .read_skill import session_read_skill
 def _session_draft_names() -> list[str]:
     """このセッションで read_skill の選択肢へ足すドラフト名（app.py が設定）。
 
-    cl.user_session はセッション文脈外で ChainlitContextException を送出するため、
+    cl.user_session はセッション文脈外で ContextNotFound を送出するため、
     その場合は空（evals 等。ドラフトは見えない）。
     """
     try:

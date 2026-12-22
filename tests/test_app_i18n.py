@@ -70,11 +70,6 @@ async def test_set_language_updates_session_and_resends_localized_ui(monkeypatch
     assert settings == [""]
 
 
-def test_set_language_is_not_a_chat_interaction() -> None:
-    # 送信前に言語を切り替えただけで "set_language" という名前の会話が作られないようにする。
-    assert "set_language" in app._NON_CHAT_ACTION_NAMES
-
-
 @pytest.mark.asyncio
 async def test_set_language_rejects_unknown_language(monkeypatch) -> None:
     session = _UserSession({"lang": "ja"})

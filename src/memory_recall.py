@@ -11,7 +11,7 @@ LLM から見ると自分で検索した後と同じ状態になるため、続�
 search_memory し直すことが自然にできる。結果には上位のメモリーの本文の先頭も添える（読みに行かなくても
 訂正・やり方が目に入るように）。
 
-本番（app.py）と評価（evals/run_case.py）が同じ関数を使う。build_recall_messages は Chainlit には依存しない。
+本番（app.py）と評価（evals/run_case.py）が同じ関数を使う。build_recall_messages は src/ui には依存しない。
 
 [memory] recall_mode = explore（既定）では、検索結果をそのまま会話へ入れず、explore サブエージェントへ
 強制的に委譲する（abuild_recall_messages）。キーワード検索の候補を渡して explore に read_memory で読ませ、

@@ -1930,7 +1930,7 @@ async def _record_viewer_ai(thread_id: str, data: dict[str, Any]) -> None:
     残せなくてもビューアの操作は止めない。
     """
     try:
-        from ..ui.internals import get_data_layer
+        from ..ui.data import get_data_layer
 
         layer = get_data_layer()
         add = getattr(layer, "add_viewer_ai_log", None)

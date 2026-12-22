@@ -2,7 +2,7 @@
 送り直されることの回帰テスト（src/ask_reconnect.py 参照）。
 
 背景（2026-10-16 ユーザー報告）: 質問のボタン・入力欄をしばらく放置すると
-消えていた。再接続で Chainlit が clear_ask を送る一方、サーバー側の
+消えていた。再接続で clear_ask を送る一方、サーバー側の
 sio.call は切断済みの古い sid 宛のまま待ち続け、二度と ask を送らなかったため。
 """
 
@@ -54,7 +54,7 @@ async def test_ask_is_resent_to_new_socket_after_reconnect():
     ask_reconnect._sent_actions["a1"] = action
     data = {"msg": {"id": "step1"}, "spec": {"type": "action", "step_id": "step1", "keys": ["a1"]}}
 
-    task = asyncio.create_task(ask_reconnect._resilient_ask_call(session, data, 1000))
+    task = asyncio.create_task(ask_reconnect.ask(session, data, 1000))
     await _wait_calls(session, 1)
 
     # 再接続（restore で sid が変わり、connection_successful の後に通知される）。
@@ -78,7 +78,7 @@ async def test_custom_element_is_resent_after_reconnect():
     ask_reconnect._sent_custom_elements["e1"] = element
     data = {"msg": {"id": "step1"}, "spec": {"type": "element", "step_id": "step1", "element_id": "e1"}}
 
-    task = asyncio.create_task(ask_reconnect._resilient_ask_call(session, data, 1000))
+    task = asyncio.create_task(ask_reconnect.ask(session, data, 1000))
     await _wait_calls(session, 1)
     session.sid = "sid-2"
     ask_reconnect.notify_reconnected(session)
@@ -95,7 +95,7 @@ async def test_answer_without_reconnect_is_returned_as_is():
     session = _FakeSession()
     data = {"msg": {"id": "step1"}, "spec": {"type": "text", "step_id": "step1"}}
 
-    task = asyncio.create_task(ask_reconnect._resilient_ask_call(session, data, 1000))
+    task = asyncio.create_task(ask_reconnect.ask(session, data, 1000))
     await _wait_calls(session, 1)
     session.answers["sid-1"].set_result({"output": "回答"})
 
@@ -110,7 +110,7 @@ async def test_reconnect_of_other_session_does_not_resend():
     other = _FakeSession("s2")
     data = {"msg": {"id": "step1"}, "spec": {"type": "text", "step_id": "step1"}}
 
-    task = asyncio.create_task(ask_reconnect._resilient_ask_call(session, data, 1000))
+    task = asyncio.create_task(ask_reconnect.ask(session, data, 1000))
     await _wait_calls(session, 1)
     ask_reconnect.notify_reconnected(other)
     await asyncio.sleep(0.01)
@@ -125,7 +125,7 @@ async def test_timeout_spans_reconnects():
     session = _FakeSession()
     data = {"msg": {"id": "step1"}, "spec": {"type": "text", "step_id": "step1"}}
 
-    task = asyncio.create_task(ask_reconnect._resilient_ask_call(session, data, 0.2))
+    task = asyncio.create_task(ask_reconnect.ask(session, data, 0.2))
     await _wait_calls(session, 1)
     session.sid = "sid-2"
     ask_reconnect.notify_reconnected(session)
@@ -139,7 +139,7 @@ async def test_cancel_cancels_pending_call():
     session = _FakeSession()
     data = {"msg": {"id": "step1"}, "spec": {"type": "text", "step_id": "step1"}}
 
-    task = asyncio.create_task(ask_reconnect._resilient_ask_call(session, data, 1000))
+    task = asyncio.create_task(ask_reconnect.ask(session, data, 1000))
     await _wait_calls(session, 1)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -147,34 +147,28 @@ async def test_cancel_cancels_pending_call():
     assert session.answers["sid-1"].cancelled()
 
 
-def test_install_routes_only_ask_through_resilient_call(monkeypatch):
-    from src.ui.internals import ChainlitEmitter
-
-    ask_reconnect.install()
-    ask_reconnect.install()  # 二重適用しない
+@pytest.mark.asyncio
+async def test_sent_buttons_and_forms_are_tracked_until_removed(monkeypatch):
+    """画面へ送ったボタンとフォームが、再接続時の送り直しの対象になる。"""
+    from src.ui import Action
+    from src.ui.context import Context, context_var
 
     session = _FakeSession()
-    emitter = ChainlitEmitter.__new__(ChainlitEmitter)
-    emitter.session = session
+    token = context_var.set(Context(session))
+    try:
+        action = Action(name="choice_0", payload={}, id="tracked")
+        await action.send(for_id="step1")
+        assert ask_reconnect._sent_actions["tracked"]["forId"] == "step1"
+        await action.remove()
+        assert "tracked" not in ask_reconnect._sent_actions
 
-    async def run():
-        task = asyncio.create_task(emitter.emit_call("ask", {"spec": {"type": "text"}}, 1000))
-        await _wait_calls(session, 1)
-        session.sid = "sid-2"
-        ask_reconnect.notify_reconnected(session)
-        await _wait_calls(session, 2)
-        session.answers["sid-2"].set_result("ok")
-        assert await task == "ok"
-
-        call_fn = asyncio.create_task(emitter.emit_call("call_fn", {}, 1000))
-        await _wait_calls(session, 3)
-        ask_reconnect.notify_reconnected(session)
-        await asyncio.sleep(0.01)
-        assert len(session.calls) == 3  # call_fn は送り直さない
-        session.answers["sid-2"].set_result("fn")
-        assert await call_fn == "fn"
-
-    asyncio.run(run())
+        emitter = Context(session).emitter
+        await emitter.send_element({"id": "form1", "type": "custom"})
+        await emitter.send_element({"id": "image1", "type": "image"})
+        assert "form1" in ask_reconnect._sent_custom_elements and "image1" not in ask_reconnect._sent_custom_elements
+    finally:
+        ask_reconnect._sent_custom_elements.pop("form1", None)
+        context_var.reset(token)
 
 
 @pytest.mark.asyncio
@@ -185,14 +179,14 @@ async def test_answer_from_a_revoked_sign_in_is_ignored(monkeypatch):
     data = {"msg": {"id": "step1"}, "spec": {"type": "text", "step_id": "step1"}}
 
     session = _FakeSession()
-    task = asyncio.create_task(ask_reconnect._resilient_ask_call(session, data, 1000))
+    task = asyncio.create_task(ask_reconnect.ask(session, data, 1000))
     await _wait_calls(session, 1)
     session.answers["sid-1"].set_result({"output": "ok"})
     assert await task == {"output": "ok"}
 
     revoked["value"] = True
     session = _FakeSession("s2")
-    task = asyncio.create_task(ask_reconnect._resilient_ask_call(session, data, 1000))
+    task = asyncio.create_task(ask_reconnect.ask(session, data, 1000))
     await _wait_calls(session, 1)
     session.answers["sid-1"].set_result({"output": "approve"})
     assert await task is None
@@ -205,7 +199,7 @@ async def test_a_failing_revoked_check_keeps_the_answer(monkeypatch):
 
     monkeypatch.setattr(ask_reconnect, "_revoked_check", broken)
     session = _FakeSession()
-    task = asyncio.create_task(ask_reconnect._resilient_ask_call(session, {"spec": {"type": "text"}}, 1000))
+    task = asyncio.create_task(ask_reconnect.ask(session, {"spec": {"type": "text"}}, 1000))
     await _wait_calls(session, 1)
     session.answers["sid-1"].set_result("ok")
     assert await task == "ok"

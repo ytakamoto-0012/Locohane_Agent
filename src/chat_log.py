@@ -6,7 +6,7 @@
 2. <chat_log_dir>/<ユーザー名>/<日付>_<thread_id>.log という1セッション1ファイルへ、
    ユーザー発言とAIの最終応答を1ターンずつ追記する。
 
-Chainlit には依存しない（呼び出し側の app.py が cl.User から identifier 文字列を
+src/ui には依存しない（呼び出し側の app.py が cl.User から identifier 文字列を
 取り出して渡す）。データベースは使わず、素朴なテキスト追記のみを行う。
 """
 

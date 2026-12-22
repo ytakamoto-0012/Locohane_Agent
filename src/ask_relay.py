@@ -1,11 +1,11 @@
 """ask系ツール（approve_plan/AskUserQuestion/ask_user_choice）の応答待ちを、
-スレッド切り替え後の別セッションへ引き継ぐための状態。app.py（Chainlit
+スレッド切り替え後の別セッションへ引き継ぐための状態。app.py（src/ui
 エントリスクリプト）と src/tools.py の双方から参照されるため、どちらにも
 属さないこの中立モジュールに置く。
 
 背景（2026-08-21 発覚、元は src/plan_relay.py として approve_plan 専用に実装）:
 以前はこの状態を app.py 側に置き、src/tools.py から `from app import ...` で
-遅延importしていた。しかし `chainlit run app.py` は
+遅延importしていた。しかし `python -m src.ui app.py` は
 `importlib.util.spec_from_file_location(target, target)`（target=app.pyのフルパス）
 でapp.pyを読み込み、`sys.modules[target]` に登録する（config.py の load_module 参照）。
 つまり実行中のapp.pyは `sys.modules["app"]` という名前では登録されていない。
@@ -14,7 +14,7 @@
 app.py がまっさらな別モジュールとして最初から再実行されてしまう。
 この再実行は `@cl.on_message`/`@cl.on_chat_start`/`@cl.on_chat_resume` を含む
 トップレベルコードを丸ごとやり直し、これらのデコレータはプロセス全体で1つの
-シングルトンである `chainlit.config.config.code.on_message` 等を書き換えるため、
+シングルトンである `src.ui.config.config.code.on_message` 等を書き換えるため、
 稼働中の本物のハンドラが「未初期化の別モジュールのハンドラ」に上書きされて
 アプリ全体が壊れる（approve_plan呼び出し直後に接続がおかしくなる、として観測された）。
 このモジュールを介することで app.py→src.tools への逆import自体を無くす。
@@ -60,7 +60,7 @@ _ASK_LOCKS: dict[str, list] = {}
 async def ask_turn(thread_id: str) -> AsyncIterator[None]:
     """同じスレッドの ask系ツールの質問を1つずつ順番に出す。
 
-    LLM が同じ応答で AskUserQuestion/ask_user_choice 等を並列に呼ぶと、Chainlit は1セッションで
+    LLM が同じ応答で AskUserQuestion/ask_user_choice 等を並列に呼ぶと、src/ui は1セッションで
     同時に1つの Ask*Message しか表示できず、pending_asks も1スレッド1件のため、後から出た質問が
     先の質問を上書きする。上書きされた質問は画面に出ないまま応答を待ち続け、ユーザーが停止するまで
     何もできなくなっていた（[graph].max_parallel が2以上・サブエージェント・読む量の確認など、
@@ -114,10 +114,10 @@ async def resolve_pending_ask(thread_id: str) -> None:
     同じAsk*Messageを出し直し、回答を pending_asks の Future 経由で書き込む。
 
     呼び出し元は、引き継ぎ先セッションの文脈で実行されるようにしてから
-    呼ぶこと。on_chat_resume から呼ぶ場合は、Chainlit自体が
+    呼ぶこと。on_chat_resume から呼ぶ場合は、src/uiが
     ハンドラ実行前に cl.context を新セッションへ束縛済みなのでそのままでよい。
     既に接続済みの別セッションへ中継する場合は、事前に
-    chainlit.context.init_ws_context(target) で束縛してから呼ぶ
+    src.ui.context.init_ws_context(target) で束縛してから呼ぶ
     （dispatch_to_live_viewers 参照）。
     """
     entry = pending_asks.get(thread_id)
@@ -146,7 +146,7 @@ def dispatch_to_live_viewers(thread_id: str) -> None:
 
     各対象セッションごとに新しい asyncio.Task として fire-and-forget で
     起動する。asyncio.create_task は生成時点の contextvars を丸ごと
-    コピーするため、タスクの中で chainlit.context.init_ws_context により
+    コピーするため、タスクの中で src.ui.context.init_ws_context により
     そのタスク自身のコンテキストだけを束縛でき、他のタスク・呼び出し元の
     cl.context には影響しない。
 
@@ -156,8 +156,8 @@ def dispatch_to_live_viewers(thread_id: str) -> None:
     （src/thread_store.py の _current_owner と同じ方針）。
     """
     try:
-        from .ui.internals import init_ws_context
-        from .ui.internals import ws_sessions_sid
+        from .ui.context import init_ws_context
+        from .ui.session import ws_sessions_sid
 
         current = cl.context.session
         others = [

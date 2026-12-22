@@ -10,7 +10,7 @@ tools.py → subagent.py → tools.py という循環 import を避けている�
 
 model.ainvoke() / tool.ainvoke() はいずれも RunnableConfig を明示的に渡さない
 ため、親グラフの astream_events には内部の呼び出しが一切伝播しない。
-これにより、サブエージェント内部の思考過程・ツール呼び出しは Chainlit の
+これにより、サブエージェント内部の思考過程・ツール呼び出しは src/ui の
 UI には表示されず、ログファイルにのみ記録される（コンテキスト節約が目的）。
 
 async 化している理由: run_script が実行前にユーザー承認を求める async ツール
@@ -29,7 +29,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import replace
 
-from .ui import ChainlitContextException
+from .ui import ContextNotFound
 from langchain_core.callbacks.manager import adispatch_custom_event
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import BaseTool
@@ -938,13 +938,13 @@ async def run_subagent(
                         # 漏れていたため、圧縮で消えた画像の読み直しが analyze_image の
                         # 重複ガードに拒否され処理が欠落した（2026-10-01、006）。
                         # tools → subagent の循環 import を避けるため関数内で import する。
-                        # chainlit 文脈外（テスト等）では cl.user_session が例外を送出する
+                        # src/ui 文脈外（テスト等）では cl.user_session が例外を送出する
                         # ため、リセットの失敗で圧縮自体を壊さないよう握りつぶす。
                         from .tools import reset_call_history_guards_after_compaction
 
                         try:
                             reset_call_history_guards_after_compaction()
-                        except ChainlitContextException:
+                        except ContextNotFound:
                             pass
 
             if (

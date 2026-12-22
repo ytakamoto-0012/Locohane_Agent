@@ -4,7 +4,7 @@
 
 LangChain の @tool として定義する。read_skill/read_skill_file/run_script/analyze_image は
 すべて LangGraph のツールコールとして実行され、グラフのトレースに乗る
-（Chainlit 側で可視化するため）。dispatch_agent のみ内部で独立した ReAct
+（画面で可視化するため）。dispatch_agent のみ内部で独立した ReAct
 ループ（subagent.py）を回す特殊なツールで、その内部の呼び出しはグラフの
 トレースに乗らない（意図的、コンテキスト節約のため）。
 
@@ -30,13 +30,13 @@ LangChain の @tool として定義する。read_skill/read_skill_file/run_scrip
 - check_dispatch_agent_job / stop_dispatch_agent_job … 上記フォールバック時のみ使う、
   ジョブの状況確認・強制終了
 - ask_user_question(AskUserQuestion) … ユーザーへ自由記述で追加質問する。labels省略時は
-  単発質問（Chainlit AskUserMessage）、labels指定時は複数項目をまとめて提示する
-  フォーム（Chainlit AskElementMessage + CustomElement）
+  単発質問（cl.AskUserMessage）、labels指定時は複数項目をまとめて提示する
+  フォーム（cl.AskElementMessage + CustomElement）
 - ask_user_choice … ユーザーへ選択肢形式で追加質問する。multi_select省略/False時は
-  単一選択（Chainlit AskActionMessage）、multi_select=True時は複数選択可能な
-  チェックボックスフォーム（Chainlit AskElementMessage + CustomElement）
+  単一選択（cl.AskActionMessage）、multi_select=True時は複数選択可能な
+  チェックボックスフォーム（cl.AskElementMessage + CustomElement）
 - show_cad_viewer … チャット内の 3D ビューアで形（CAD ファイル・CadQuery コード）を見せ、
-  利用者が選んだ面・エッジ・頂点・部品の情報を返す（Chainlit AskElementMessage +
+  利用者が選んだ面・エッジ・頂点・部品の情報を返す（cl.AskElementMessage +
   CustomElement "CadViewer"。形の処理は src/cad/）
 - create_memory / update_memory / delete_memory / read_memory / search_memory /
   list_memories … スレッドをまたぐ永続メモリー（src/memory.py）の読み書き。

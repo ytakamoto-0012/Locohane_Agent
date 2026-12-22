@@ -121,7 +121,7 @@ def load_image_bytes(
     """画像ファイルを読み込み、必要なら縮小・拡大・JPEG変換したバイト列とMIMEを返す。
 
     `to_data_url`（Vision向けdata URL化）と、`app.py` がチャット回答本文への
-    画像埋め込みで使うセッションファイル化（Chainlitの `/project/file/...`
+    画像埋め込みで使うセッションファイル化（src/uiの `/project/file/...`
     配信経路）の両方が使う共通ロジック。
 
     Args:

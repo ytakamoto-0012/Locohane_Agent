@@ -1,7 +1,7 @@
 """read_tool/glob_tool/grep_tool/json_query の純粋ロジック部分の回帰テスト。
 
 read_file/glob_search/grep_search/query_json は各対象ファイル
-（src/tools/read_tool.py 等）に直接実装されており、Chainlit・パスメモリー・
+（src/tools/read_tool.py 等）に直接実装されており、src/ui・パスメモリー・
 作業ディレクトリ解決には依存しないため、tmp_path のみで完結するテストを書く。
 """
 

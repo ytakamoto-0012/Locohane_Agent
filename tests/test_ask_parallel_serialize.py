@@ -1,6 +1,6 @@
 """並列に呼ばれた ask系ツールの質問が1つずつ順番に出ることの回帰テスト。
 
-LLM が同じ応答で AskUserQuestion と ask_user_choice を並列に呼ぶと、Chainlit は1セッションで
+LLM が同じ応答で AskUserQuestion と ask_user_choice を並列に呼ぶと、src/ui は1セッションで
 同時に1つの質問しか表示できず、後から出た質問が先の質問を上書きしていた。上書きされた質問は
 画面に出ないまま応答を待ち続け、停止するまで何もできなくなっていた（src/ask_relay.py の ask_turn）。
 """

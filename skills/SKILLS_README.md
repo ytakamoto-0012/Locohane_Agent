@@ -100,7 +100,7 @@ JSONスキーマの説明として`path_memory`キー自体の存在に触れる
 - **テキストのみ**。`encoding="utf-8", errors="replace"` でデコードされるため、バイナリ・画像等をそのまま `run_script` の戻り値として返す経路はない。生成物を見せたい場合はファイルに保存し、そのパスを stdout に含めて後続手順で扱わせる — **画像ファイルであれば `analyze_image` ツールでLLMへ視覚情報として渡せる**（`references/`/`assets/`配下の既存画像だけでなく、`run_script` がその場で生成した画像ファイルも同じ経路で見せられる。対応拡張子: png/jpg/jpeg/gif/webp/bmp/heic/heif）。ただしこれはVision対応モデルが前提であり、テキスト専用モデルでは画像部分は無視される点に注意。
 - **タイムアウトあり**（既定60秒、`config.ini` の `script_timeout` で変更可）。超過時は `run_script` が「エラー: スクリプトが N 秒でタイムアウトしました。」を返し、スクリプト側の出力は破棄される。
 - **`.py` は設定された Python 実行ファイルで起動**（`config.ini` の `script_python`。`[paths].project_locohane_dir` で `{"dir": ..., "python": ...}` と専用Pythonを指定したディレクトリの `skills/` 配下はそちらが優先）。それ以外の拡張子はOSに実行を委ねる（Windowsネイティブ環境のため、shebang行は解釈されない点に注意。`.py` 以外のスクリプトを置く場合は `.bat`/`.exe`等、Windowsで直接実行可能な形式にすること）。
-- **作業ディレクトリ（cwd）はスキルフォルダではなく、ユーザーの作業ディレクトリ**（`src/tools/_workdir.py` の `_resolve_workdir()`。Chainlit設定の `work_dir`、未設定時は `config.ini` の `default_workdir`）になる。スキル自身のファイル（`scripts/`内の補助モジュール等）を参照する場合は `Path(__file__).resolve().parent` を使い、cwd起点の相対パスに依存しないこと。生成物をスキル実行のたびに使い捨てたいだけなら、cwd配下のセッション専用一時フォルダ `_tmp_<name>/`（名前は環境変数 `AGENT_EXEC_TMP_NAME` で取得、無ければ `AGENT_THREAD_ID` へフォールバック。会話終了時に自動削除される。`pdf-tools` の `render_pdf_pages.py` 参照）に書くと、スキル本体のディレクトリを汚さず済む。
+- **作業ディレクトリ（cwd）はスキルフォルダではなく、ユーザーの作業ディレクトリ**（`src/tools/_workdir.py` の `_resolve_workdir()`。画面の設定の `work_dir`、未設定時は `config.ini` の `default_workdir`）になる。スキル自身のファイル（`scripts/`内の補助モジュール等）を参照する場合は `Path(__file__).resolve().parent` を使い、cwd起点の相対パスに依存しないこと。生成物をスキル実行のたびに使い捨てたいだけなら、cwd配下のセッション専用一時フォルダ `_tmp_<name>/`（名前は環境変数 `AGENT_EXEC_TMP_NAME` で取得、無ければ `AGENT_THREAD_ID` へフォールバック。会話終了時に自動削除される。`pdf-tools` の `render_pdf_pages.py` 参照）に書くと、スキル本体のディレクトリを汚さず済む。
 - 呼び出し側は `skill_name` とスクリプトのファイル名（`script_filename`）のみを渡す。`_resolve_script_filename()` が `skill_name/scripts/` 配下（`_safe_path()` により `skills/` ルート配下に強制、ディレクトリトラバーサル対策）を再帰探索して解決するため、`scripts/` プレフィックスや絶対パスを書く必要はない。見つからない場合・`scripts/` ディレクトリ自体が無い場合は実行前にエラーを返す。
 
 ### 4-3. 推奨する値渡しの規約（コード非強制・慣例）
@@ -134,7 +134,7 @@ JSON化は必須ではない（`excel-knowledge` のように知識のみでス�
 
 `app.py` の `on_tool_end` はツール結果の文字列から `src/files.py` の
 `extract_generated_files()` を使ってこれらのキーを自動検出し、実在するファイルであれば
-Chainlit UI上に `cl.File`（または画像なら `cl.Image`）付きメッセージとしてダウンロード
+チャット画面上に `cl.File`（または画像なら `cl.Image`）付きメッセージとしてダウンロード
 可能な添付を自動送信する（ツール名やスキル名による分岐は行わないため、この規約さえ
 守れば新しい生成スキルを追加しても `app.py` 側のコード変更は一切不要）。複数件でも
 1つのメッセージにまとめてボタンが並ぶ。
@@ -168,7 +168,7 @@ Chainlit UI上に `cl.File`（または画像なら `cl.Image`）付きメッセ
    `_embed_local_images_as_session_urls()` を通し、実在する画像ファイルを
    指す `![...](絶対パス)` だけを自動でブラウザから取得可能なURLへ変換して
    から送る（ローカル絶対パスのままではブラウザは画像を読み込めないため。
-   `analyze_image(show_in_chat=True)` と同じ、Chainlitのセッションファイル
+   `analyze_image(show_in_chat=True)` と同じ、src/ui のセッションファイル
    配信の仕組みに乗せる）。この方式ではLLM自身は画像の中身を見ないため、
    内容の説明・分析が必要な場合は別途 `analyze_image`（`show_in_chat=False`）
    で先に内容を把握させてから埋め込ませること。

@@ -138,16 +138,10 @@ async def test_suggest_work_dir_action_returns_candidates(tmp_path) -> None:
     assert [p.replace("\\", "/").rsplit("/", 1)[-1] for p in res["suggestions"]] == ["Other"]
 
 
-def test_suggest_action_does_not_create_thread() -> None:
-    # 候補問い合わせ（入力のたびに呼ばれる）で会話が作られないこと。
-    assert "suggest_work_dir" in app._NON_CHAT_ACTION_NAMES
-
-
 @pytest.mark.asyncio
 async def test_work_dir_server_info_returns_hostname(monkeypatch) -> None:
     monkeypatch.setattr(workdir_suggest.socket, "gethostname", lambda: "SERVER-PC")
     assert await app.on_work_dir_server_info(SimpleNamespace(payload={})) == {"hostname": "SERVER-PC"}
-    assert "work_dir_server_info" in app._NON_CHAT_ACTION_NAMES
 
 
 def test_suggest_excludes_hidden_and_system_dirs(tmp_path) -> None:

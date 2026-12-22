@@ -1,6 +1,6 @@
 import type { IStep } from '../chat';
 
-// Chainlitは @cl.on_chat_start / @cl.on_message のハンドラ本体を暗黙的に
+// src/uiは @cl.on_chat_start / @cl.on_message のハンドラ本体を暗黙的に
 // type: 'run' の合成ステップでラップし、その配下(.steps)に実際の
 // assistant_message / tool / llm(思考) ステップをフラットに並べる。
 // メインカラム(会話のみ)とサイドパネル(Step群)へ振り分けるため、

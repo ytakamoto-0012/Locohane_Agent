@@ -322,7 +322,7 @@ class ChatLlamaCpp(ChatOpenAI):
                     _log_first_chunk_latency(time.time() - stream_started_at, sync=False)
                 yield chunk
                 # detector.feed()は同期的でCPUバウンドな処理（difflibでの
-                # 文字列比較）を含む。Chainlitは単一プロセス・単一イベント
+                # 文字列比較）を含む。src/uiは単一プロセス・単一イベント
                 # ループで全セッションを捌くため、ここで一度制御を返して
                 # おかないと、他セッションのソケットイベント（承認ボタンの
                 # クリック等）の処理が後回しにされ得る。

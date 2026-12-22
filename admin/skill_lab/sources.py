@@ -213,7 +213,7 @@ def main_agent_tool_names(timeout: float | None = None) -> tuple[str, ...] | Non
 def _registry_tool_names(attr: str) -> tuple[str, ...]:
     """src/tools/registry.py の attr に並ぶツールの名前。
 
-    src.tools は chainlit 等を読み込むため、管理ツールのプロセスには持ち込まず別プロセスで求める。
+    src.tools は src/ui 等を読み込むため、管理ツールのプロセスには持ち込まず別プロセスで求める。
     """
     code = f"import json; from src.tools import registry; print(json.dumps([t.name for t in registry.{attr}]))"
     out = subprocess.run(

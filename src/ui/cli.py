@@ -34,6 +34,7 @@ def main(argv: list[str]) -> None:
     from .auth import require_login
     from .config import RunSettings, config, load_module
     from .server import app
+    from .socket import MAX_MESSAGE_BYTES
 
     config.run = RunSettings(
         module_name=args.target,
@@ -54,4 +55,6 @@ def main(argv: list[str]) -> None:
         log_level="error",
         ssl_certfile=args.ssl_cert,
         ssl_keyfile=args.ssl_key,
+        # 既定（16MiB）のままだと、Socket.IO の上限を上げても uvicorn が先に切る
+        ws_max_size=MAX_MESSAGE_BYTES,
     )

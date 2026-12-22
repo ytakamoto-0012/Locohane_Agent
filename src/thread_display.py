@@ -1,4 +1,4 @@
-"""チャット画面へ送る会話履歴（Chainlit の Step）を、表示に要る分だけに絞る（表示専用。会話の文脈には影響しない）。
+"""チャット画面へ送る会話履歴（src/ui の Step）を、表示に要る分だけに絞る（表示専用。会話の文脈には影響しない）。
 
 長時間の処理（数千万トークン級）をさせたスレッドは、ツール呼び出しの Step が数万件・本文が数百MBになる。
 スレッドを開き直す（resume_thread）たびにそれを全部ブラウザへ送ると、読み込みに時間がかかり、画面も重くなる。
@@ -12,7 +12,7 @@ pruneMessages が、実行中に増えていく分を同じ規則で間引く）
   max_side_steps 件（実行中のものは件数に関係なく残す）。
 - 状態を伝えるメッセージ（トークン使用量・作業ディレクトリ・実行計画・定型文・表示件数上限・入力上限・中断）の
   種類ごとの最新の1件（画面は最新の1件しか使わない）。
-- 残した Step の親（Chainlit の run 等）。親が無いと、画面側（frontend/src/chat の addMessage）が
+- 残した Step の親（src/ui の run 等）。親が無いと、画面側（frontend/src/chat の addMessage）が
   子を捨ててしまうため。
 """
 
@@ -22,7 +22,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 MESSAGE_TYPES = frozenset({"user_message", "assistant_message", "system_message"})
-# Chainlit が on_message 等のハンドラ本体を包む合成 Step（画面では透過的に展開される）。
+# src/ui が on_message 等のハンドラ本体を包む合成 Step（画面では透過的に展開される）。
 RUN_TYPE = "run"
 _TRUNCATED_NOTE = "\n…(truncated for display: {0} more characters)"
 

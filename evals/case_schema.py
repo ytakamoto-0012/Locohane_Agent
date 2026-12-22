@@ -55,7 +55,7 @@ class EvalCase:
             未指定なら None。
         auto_approve: run_script/execute_python_code/approve_plan の
             承認ダイアログを自動承認するか拒否するか
-            （evals/headless_chainlit.install に渡す）。
+            （evals/headless_ui.install に渡す）。
         scripted_choice_answers: ask_user_choice（選択肢の質問）が呼ばれるたびに1件ずつ消費し、
             ラベルが一致（無ければ含む）する選択肢を選ぶ回答のリスト。尽きたら・合うものが無ければ先頭を選ぶ
             （以前からの動き）。スキル研究室の AI 修正も、評価中の質問で止まったときにここへ書ける。

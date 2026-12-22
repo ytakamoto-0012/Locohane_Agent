@@ -38,7 +38,7 @@ class _Action:
 
 
 def test_scripted_choice_answers_pick_the_matching_choice_or_other():
-    from evals import headless_chainlit as hc
+    from evals import headless_ui as hc
 
     hc._state.update({"auto_approve": True, "scripted_text_answers": [], "scripted_choice_answers": ["2024年度", "来年の分"]})
     actions = [_Action("choice_0", "2023年度", "2023年度"), _Action("choice_1", "2024年度", "2024年度"),

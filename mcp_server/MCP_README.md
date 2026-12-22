@@ -56,13 +56,13 @@ Claude Code自身がこのマシン上で動いている場合（本プロジェ
 Python製MCPサーバー実装のデファクト標準として広く使われており、一部機能は
 公式SDK側にも逆輸入された経緯がある。
 
-FastMCP 3.0（2026年1月リリース）で追加された`SkillsDirectoryProvider`は
-FastMCP独自の付加機能（公式`mcp`パッケージ単体には無い）で、ディレクトリを
-渡すだけで配下の全`SKILL.md`を自動スキャンし、MCPリソースとして公開してくれる。
+FastMCP 4.2の`SkillCatalogProvider`はFastMCP独自の付加機能（公式`mcp`パッケージ
+単体には無い）で、`Skill.from_directory()`で読んだスキルをMCPリソースとして公開する
+（3.xの`fastmcp.server.providers.skills`は4.3で廃止予定）。
 
 Locohaneの`skills/<name>/SKILL.md`（frontmatter必須、Agent Skills仕様準拠、
 `skills/SKILLS_README.md` 6節）はこのプロバイダーがそのまま前提とする形式であり、
-**新たにコードを書き起こす必要がない**。これが1節で「配布方式」を選ぶ最大の理由。
+**スキル側の変更は要らない**。これが1節で「配布方式」を選ぶ最大の理由。
 
 ### 2-1. 他のMCPサーバー実装ライブラリという選択肢
 
@@ -76,10 +76,10 @@ Python限定でも以下のような選択肢があり、FastMCP一強という�
 | FastAPI-MCP | 既存のFastAPIアプリをそのままMCPサーバー化したい場合向け |
 
 FastMCPの「デコレータで書ける高レベルAPI」自体の設計思想は2024年に公式Python SDKにも
-取り込まれているが、**本ドキュメントで使う`SkillsDirectoryProvider`はFastMCP独自の
+取り込まれているが、**本ドキュメントで使う`SkillCatalogProvider`はFastMCP独自の
 付加機能であり、公式`mcp`パッケージ単体には無い**。今回FastMCPを選ぶのは、この
 Skills Provider機能がSKILL.md配布という目的に対して実装コストを最小化できるため。
-Locohaneは既にChainlit内でFastAPIを部分的に使っているため、将来「配布だけでなく
+Locohaneは既にチャット画面のサーバーでFastAPIを使っているため、将来「配布だけでなく
 本格的にツールも公開したい」となった場合はFastAPI-MCPも比較対象になりうる。
 
 ---
@@ -88,8 +88,7 @@ Locohaneは既にChainlit内でFastAPIを部分的に使っているため、将
 
 以下はWeb調査だけの案ではなく、実際にLocohaneの実行環境
 （`C:\work\venv_locohane\Scripts\python.exe`）に
-`fastmcp==3.4.7`をインストールし、`skills/`（24スキル、131ファイル）に対して
-実行して動作確認したコード。プロジェクト直下の `mcp_server/` パッケージとして
+`fastmcp==4.2.11`をインストールし、`skills/`に対して実行して動作確認したコード。プロジェクト直下の `mcp_server/` パッケージとして
 実在する（エントリーポイントは `mcp_server/server.py`。そのまま
 `python mcp_server/server.py` で起動できる）。
 
@@ -117,37 +116,34 @@ mcp_server/
 ### 3-1. 依存追加
 
 ```
-pip install fastmcp==3.4.7
+pip install fastmcp==4.2.11
 ```
 
-`requirements.txt` には追記済み（`fastmcp==3.4.7`。プロジェクト直下
+`requirements.txt` には追記済み（`fastmcp==4.2.11`。プロジェクト直下
 `CLAUDE.md` の「新しいpipライブラリのインストールが必要な時は、必ず
 requirements.txtを更新する」ルールに従った）。
 
 ### 3-2. サーバー本体（.env等の機密ファイル除外つき）
 
-**重要な前提: `SkillsDirectoryProvider`が使う`scan_skill_files()`は
-`skill_dir.rglob("*")`でスキルフォルダ配下を無条件かつ再帰的に全スキャンする
-（FastMCP 3.4.7のソース `fastmcp/server/providers/skills/_common.py` で確認済み）。
+**重要な前提: `Skill.from_directory()`はスキルフォルダ配下を再帰的に全部読む。
 拡張子フィルタ・隠しファイル除外・`.gitignore`的な仕組みは一切無い。**
 Locohaneの`web-search`スキルは`scripts/.env`にTAVILY_API_KEYを置く設計
-（`skills/SKILLS_README.md`）のため、`skills/`をそのまま`roots`に渡すと
+（`skills/SKILLS_README.md`）のため、`skills/`をそのまま渡すと
 **APIキーがそのまま配布されてしまう**。これを避けるため、配布直前に
-機密ファイルを除いた一時コピーを作ってから`roots`に渡す。
+機密ファイルを除いた一時コピーを作ってから渡す。
+
+Agent Skillsの仕様に合わないスキルが1つでもあると、FastMCPのフォルダ単位の読み込みは
+サーバーごと起動しない。`mcp_server/server.py`の`load_skills()`は1つずつ読み、
+読めないものはstderrに警告を出して飛ばす。
 
 除外対象のファイル名一覧は `mcp_server/config.py` の `EXCLUDE_NAMES` に、
 配布用コピー作成のロジックは `mcp_server/publish.py` の `build_publish_dir()` に
 それぞれ集約している（実装は当初のプロジェクト直下 `mcp_skills_server.py` から
 そのまま移動したもので、ロジック自体に変更はない）。
 
-`supporting_files`は"template"（既定）と"resources"の2択だが、ソースコード
-（`skill_provider.py`）を読むと**どちらでも`_manifest`（全ファイルのパス・
-サイズ・ハッシュ一覧、JSON）は無条件で公開される**。違いは`list_resources()`
-に個別ファイルが最初から並ぶかどうかだけで、"template"でも`_manifest`で
-パスさえ知れば`skill://{name}/{path}`のワイルドカードURI経由で個別ファイルを
-読めてしまう。**つまり"template"は一覧を隠すだけで、アクセス制御にはならない。**
-機密ファイル対策は`supporting_files`の値ではなく、上記のような配布前フィルタで
-行う必要がある。
+全ファイルは`list_resources()`に並び、`_manifest`（全ファイルのパス・サイズ・ハッシュ一覧、
+JSON）でも分かる。**一覧に出さない設定があってもアクセス制御にはならない**ため、機密ファイル
+対策は上記のような配布前フィルタで行う必要がある。
 
 公開されるリソースURIの形式（例: `pdf-tools`スキルの場合）:
 
@@ -204,7 +200,7 @@ cwdに関係なく書き出せる。Claude Desktop等cwdが不定なクライア
 設定にある`command`が`env_local_agent_system`以外のPythonを指す場合）も
 あるため、環境変数`LOCOHANE_MCP_SKILLS_PYTHON`で明示的に上書きできる
 （`mcp_server/config.py`の`SCRIPT_PYTHON`）。Locohane本体にある書き込み
-サンドボックスガードや`create_plan`/`approve_plan`の承認フロー（Chainlitの
+サンドボックスガードや`create_plan`/`approve_plan`の承認フロー（チャット画面の
 マルチユーザー運用が前提）はここには無い。MCP接続元（Claude Code等）は
 既にこのマシン上でファイルシステムへフルアクセスできる前提のため、追加の
 安全境界を設けても意味がないと判断した。
@@ -239,20 +235,21 @@ C:\work\venv_locohane\Scripts\python.exe mcp_server\server.py
 
 ```python
 import asyncio
+from pathlib import Path
 from fastmcp import Client
 
 async def main():
-    async with Client("mcp_server/server.py") as client:
+    async with Client(Path("mcp_server/server.py")) as client:
         print(await client.ping())                       # -> True
-        print(len(await client.list_resources()))         # -> 114
+        print(len(await client.list_resources()))         # -> 92
         print(len(await client.list_tools()))              # -> 3
 
 asyncio.run(main())
 ```
 
 確認結果: `ping()`が`True`を返し、別プロセスとして起動した
-`mcp_server/server.py`から114件のリソースと3件のツールが取得できることを
-確認した（起動時にFastMCPのバナーとログがstderrへ出力される）。
+`mcp_server/server.py`から92件のリソースと3件のツールが取得できることを
+確認した（FastMCPのバナーは出さない）。
 
 ### 3-4. in-memoryでの動作確認（実施済み）
 
@@ -267,15 +264,15 @@ from mcp_server.server import mcp
 async def main():
     async with Client(mcp) as client:
         resources = await client.list_resources()
-        print(len(resources))  # -> 114
+        print(len(resources))  # -> 92
 
 asyncio.run(main())
 ```
 
 確認結果:
 
-- 除外処理なしでは131件、`.env`/`.env.local`/`__pycache__`除外後は**114件**の
-  リソースが公開される。
+- `.env`/`.env.local`/`__pycache__`を除いた**92件**のリソースが公開される
+  （2026-12-23時点。スキルの増減で変わる）。
 - `client.list_resources()`の結果に`.env`系ファイルが**含まれないこと**を確認済み
   （`ENV_LEAKS=[]`）。
 - `client.read_resource("skill://pdf-tools/SKILL.md")`でSKILL.mdの本文
@@ -467,20 +464,12 @@ from fastmcp.utilities.skills import list_skills, sync_skills
 from mcp_server.server import mcp
 
 async with Client(mcp) as client:
-    skills = await list_skills(client)          # -> 20件（office_shared共通モジュール置き場はSKILL.mdが無く対象外）
+    skills = await list_skills(client)          # -> 19件
     await sync_skills(client, Path("./downloaded_skills"))
 ```
 
-**Windowsでの既知の制約（実際に発生・回避確認済み）**: `sync_skills`/`download_skill`
-（`fastmcp/utilities/skills.py`）は内部で`file_path.write_text(content.text)`を
-encoding指定なしで呼んでおり、Windows既定のcp932では日本語（Locohaneの
-SKILL.mdは全て日本語）を含むファイルの保存時に`UnicodeEncodeError`で
-落ちる。回避するには実行前に`PYTHONUTF8=1`環境変数を設定する:
-
-```
-set PYTHONUTF8=1
-python your_sync_script.py
-```
+`fastmcp.utilities.skills`はfastmcp 4.3で廃止予定。後継は`Client`の`list_skill_resources()`等
+（[公式ドキュメント](https://gofastmcp.com/servers/providers/skills)を参照）。
 
 ### 4-1. 接続後の使い方（Claude Codeの会話で実際に呼び出す）
 
@@ -526,7 +515,7 @@ Claude Codeの会話中で`@`によるリソースメンション（`/mcp`のres
 |---|---|---|
 | 役割 | 外部MCPサーバーのツールをLocohaneが**使う** | Locohaneのスキルを外部が**使う** |
 | 設定ファイル | `.locohane/settings.json` | なし（`mcp_server/`パッケージが実体） |
-| 実装状況 | 実装済み（未検証） | 実装済み・動作確認済み（`mcp_server/`、114リソース公開・`.env`非公開・SKILL.md読込・3ツール実行を確認） |
+| 実装状況 | 実装済み（未検証） | 実装済み・動作確認済み（`mcp_server/`、92リソース公開・`.env`非公開・SKILL.md読込・3ツール実行を確認） |
 
 両者は独立しており、どちらか一方を実装してももう一方には影響しない。
 
@@ -554,10 +543,6 @@ Claude Codeの会話中で`@`によるリソースメンション（`/mcp`のres
   別途自分で用意する必要がある（`run_skill_script`経由ならMCPサーバー側の
   `.env`がそのまま使われるためこの制約はない）。新しいスキルに`.env`系ファイルを
   追加した場合は`EXCLUDE_NAMES`への追記を忘れないこと。
-- `sync_skills`/`download_skill`（FastMCP側のクライアントユーティリティ）は
-  Windows環境で日本語ファイルの保存時に`UnicodeEncodeError`になる既知の制約が
-  ある（4節参照、`PYTHONUTF8=1`で回避）。自前で`client.read_resource()`を呼んで
-  `encoding="utf-8"`を明示して保存する場合はこの制約を受けない。
 
 ---
 
@@ -566,6 +551,6 @@ Claude Codeの会話中で`@`によるリソースメンション（`/mcp`のres
 - [Model Context Protocol 公式仕様](https://modelcontextprotocol.io/specification)
 - [FastMCP 公式ドキュメント](https://gofastmcp.com/)
 - [FastMCP Skills Provider](https://gofastmcp.com/servers/providers/skills)
-- [FastMCP ソースコード（`fastmcp/server/providers/skills/`、v3.4.7）](https://github.com/PrefectHQ/fastmcp) — `pip download fastmcp-slim==3.4.7`で取得し実装詳細を直接確認した
+- [FastMCP ソースコード](https://github.com/PrefectHQ/fastmcp)
 - [Agent Skills specification](https://agentskills.io/specification)
 - [Claude Code: Connect to MCP servers](https://code.claude.com/docs/en/mcp)

@@ -1,6 +1,6 @@
 """ask_user_choice / AskUserQuestion で送信した内容がチャット窓に表示されることの回帰テスト。
 
-Chainlit の AskActionMessage / AskElementMessage は回答後に質問の吹き出しを
+src/ui の AskActionMessage / AskElementMessage は回答後に質問の吹き出しを
 「**Selected:** ラベル」「Thanks for submitting」へ書き換えるだけで、送信内容が
 チャットに残らなかった。src/tools/_ask_echo.py が質問文を戻し、送信内容を
 type="user_message" のメッセージとして送ることを確認する。
@@ -39,7 +39,7 @@ class _SentMessages:
 
 
 class _FakeAsk:
-    """cl.AskActionMessage / AskElementMessage の差し替え。Chainlit と同じく
+    """cl.AskActionMessage / AskElementMessage の差し替え。src/ui と同じく
     回答後に content を書き換え、update() 時点の content を記録する。"""
 
     response = None
@@ -51,7 +51,7 @@ class _FakeAsk:
         _FakeAsk.instances.append(self)
 
     async def send(self):
-        self.content = "**Selected:** (Chainlitの書き換え)"
+        self.content = "**Selected:** (src/uiの書き換え)"
         return _FakeAsk.response
 
     async def update(self):

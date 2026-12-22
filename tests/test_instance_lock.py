@@ -71,7 +71,7 @@ async def test_on_app_startup_treats_any_instance_lock_failure_as_fatal(monkeypa
     msvcrt.locking() 以外の箇所で発生しうる）を送出した場合も、二重起動検知時
     と同じく os._exit(1) で起動を中止することを確認する（2026-08-26レビュー:
     InstanceAlreadyRunningError だけを捕まえていたため、それ以外のOSErrorが
-    chainlit本体のwrap_user_function内のexceptに素通りして飲み込まれ、
+    src/ui のwrap_user_function内のexceptに素通りして飲み込まれ、
     ロックを一切保持しないまま起動が継続してしまう不具合の回帰防止）。
     """
 

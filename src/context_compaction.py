@@ -42,7 +42,7 @@ logger = logging.getLogger(__name__)
 
 CompactionUsageListener = Callable[[str, str, dict], Awaitable[None]]
 # app.py が登録する、圧縮処理のトークン使用量をセッションの会話累計へ加算する関数。
-# app.py を直接 import すると `chainlit run` が app.py を別モジュールとして再実行して
+# app.py を直接 import すると 起動コマンド（python -m src.ui）が app.py を別モジュールとして再実行して
 # 壊れるため、src/plan_persist.py と同じ登録方式にしている。
 _usage_listener: CompactionUsageListener | None = None
 

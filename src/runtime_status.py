@@ -10,7 +10,7 @@ HTTPエンドポイントで公開しない理由: 管理ツールと本体の�
 本体のポートは 0.0.0.0 で公開されうるため。ファイルなら同じマシン上の
 管理ツールだけが読める。
 
-Chainlit には依存しない（収集は呼び出し側の app.py が行う）。
+src/ui には依存しない（収集は呼び出し側の app.py が行う）。
 """
 
 from __future__ import annotations
@@ -52,7 +52,7 @@ def remove(path: Path) -> None:
 async def run_writer_loop(path: Path, collect: Callable[[], dict], interval_seconds: float) -> None:
     """collect() の結果が前回から変わったときだけ path へ書き出し続ける。
 
-    再接続（Chainlit はタイムアウトまでセッションを保持し、再接続時は
+    再接続（src/ui はタイムアウトまでセッションを保持し、再接続時は
     on_chat_start を呼ばない）のようにフックでは捕捉できない変化も拾えるよう、
     イベント駆動ではなく定期的に収集する。
 

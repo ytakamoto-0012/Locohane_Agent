@@ -12,7 +12,7 @@ import re
 import webbrowser
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated, Any, Optional, Union
+from typing import Annotated, Any, Union
 
 import socketio
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response, UploadFile
@@ -214,10 +214,8 @@ async def call_action(payload: _ActionRequest, current_user: CurrentUser):
     callback = config.code.action_callbacks.get(action.name)
     if callback is None:
         raise HTTPException(status_code=404, detail=f"No callback found for action {action.name}")
-    context = init_ws_context(session)
-    if not session.has_first_interaction:
-        session.has_first_interaction = True
-        spawn(context.emitter.init_thread(action.name))
+    # ボタンは発言ではないので、会話を始めた（has_first_interaction）ことにはしない。押しただけの会話を一覧に残さないため
+    init_ws_context(session)
     return JSONResponse({"success": True, "response": await callback(action)})
 
 

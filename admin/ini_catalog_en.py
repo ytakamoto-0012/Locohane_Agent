@@ -149,7 +149,7 @@ DESCRIPTIONS: dict[str, str] = {
         'If empty, not specified (left to the server default).'
     ),
     'llm.track_token_usage': (
-        'Whether to get token usage (input/output/total). true enables stream_usage=True of ChatOpenAI, and token counts are shown in the Chainlit UI and eval results. Set false only if llama-server does not support the stream_options.include_usage extension and errors out.'
+        'Whether to get token usage (input/output/total). true enables stream_usage=True of ChatOpenAI, and token counts are shown in the chat screen and eval results. Set false only if llama-server does not support the stream_options.include_usage extension and errors out.'
     ),
     'llm.request_timeout_seconds': (
         '==== Relationship between request_timeout_seconds and stream_chunk_timeout_seconds ====\n'
@@ -286,8 +286,8 @@ DESCRIPTIONS: dict[str, str] = {
         'The message returned to the LLM instead of a refusal when check_dispatch_agent_job is called before the minimum interval above. If empty, the built-in default text is used. The placeholders are the same as [scripts].background_min_poll_message ({wait_remaining}/{job_id}/{min_interval}).'
     ),
     'subagent.background_inline_wait_max_seconds': (
-        'The dispatch_agent tool call waits for the job to finish on the code side, without going through the LLM, for up to this many seconds (in the Chainlit UI the turn stays blocked and the "running" display continues). Only if it is still running after this many seconds is the job_id returned and control given back to the LLM (fallback; after that it is checked with check_dispatch_agent_job). The job itself is not canceled when this limit is reached and keeps running in the background.\n'
-        "0 or less waits indefinitely, and this safety-limit fallback itself no longer happens (no job_id is ever returned, and check_dispatch_agent_job / stop_dispatch_agent_job are effectively no longer used). To cancel, use Chainlit's stop button (the internal job is also reliably stopped)."
+        'The dispatch_agent tool call waits for the job to finish on the code side, without going through the LLM, for up to this many seconds (in the chat screen the turn stays blocked and the "running" display continues). Only if it is still running after this many seconds is the job_id returned and control given back to the LLM (fallback; after that it is checked with check_dispatch_agent_job). The job itself is not canceled when this limit is reached and keeps running in the background.\n'
+        "0 or less waits indefinitely, and this safety-limit fallback itself no longer happens (no job_id is ever returned, and check_dispatch_agent_job / stop_dispatch_agent_job are effectively no longer used). To cancel, use the chat screen's stop button (the internal job is also reliably stopped)."
     ),
     'subagent.background_progress_push_interval_seconds': (
         'While waiting as above, the interval (seconds) at which the elapsed seconds, number of iterations and the end of the progress notes are sent directly to the chat for humans. It only sends cl.Message and involves no LLM call, so it consumes no tokens.\n'
@@ -413,8 +413,8 @@ DESCRIPTIONS: dict[str, str] = {
         'background_min_poll_message = The polling interval is too short. Run check_script_job(job_id={job_id!r}) again in about {wait_remaining} seconds (minimum interval: {min_interval} seconds).'
     ),
     'scripts.background_inline_wait_max_seconds': (
-        'The run_script_background/execute_python_code_background tool calls wait for the job to finish on the code side, without going through the LLM, for up to this many seconds (in the Chainlit UI the turn stays blocked and the "running" display continues). Only if it is still running after this many seconds is the job_id returned and control given back to the LLM (fallback; after that it is checked with check_script_job). The job itself is not canceled when this limit is reached and keeps running in the background.\n'
-        "0 or less waits indefinitely, and this safety-limit fallback itself no longer happens (no job_id is ever returned, and check_script_job/stop_script_job are effectively no longer used). To cancel, use Chainlit's stop button (the internal job is also reliably stopped)."
+        'The run_script_background/execute_python_code_background tool calls wait for the job to finish on the code side, without going through the LLM, for up to this many seconds (in the chat screen the turn stays blocked and the "running" display continues). Only if it is still running after this many seconds is the job_id returned and control given back to the LLM (fallback; after that it is checked with check_script_job). The job itself is not canceled when this limit is reached and keeps running in the background.\n'
+        "0 or less waits indefinitely, and this safety-limit fallback itself no longer happens (no job_id is ever returned, and check_script_job/stop_script_job are effectively no longer used). To cancel, use the chat screen's stop button (the internal job is also reliably stopped)."
     ),
     'scripts.background_progress_push_interval_seconds': (
         'While waiting as above, the interval (seconds) at which the elapsed seconds and the end of stdout/stderr are sent directly to the chat for humans. It only sends cl.Message and involves no LLM call, so it consumes no tokens.'
@@ -674,7 +674,7 @@ DESCRIPTIONS: dict[str, str] = {
         'Maximum seconds to wait at app shutdown for pending asynchronous tasks (on_message stream processing, etc.) to finish. Tasks still remaining after this many seconds are canceled, then their cleanup is awaited, and only then is the DB connection closed. Closing the connection first would make the checkpointer operations of pending tasks fail with ValueError: no active connection, so this order is always kept (see _close_checkpointer_gracefully in app.py).'
     ),
     'chainlit_files.retention_days': (
-        "Automatic deletion settings for Chainlit's own session file directory (.files/<session ID>/ at the project root; the path is managed by Chainlit and cannot be changed here), used when delivering to the browser the automatic preview attachments of generated files (cl.Image, including the show_in_chat=True argument of analyze_image) and images embedded in answer text (_embed_local_images_as_session_urls in app.py). Chainlit itself also deletes files when the browser disconnects, but that does not always work reliably, e.g. on process restarts, so day-based automatic deletion is provided as insurance, as for the other data/* folders.\n"
+        "Automatic deletion settings for the chat screen's session file directory (.files/<session ID>/ at the project root; the path is managed by src/ui and cannot be changed here), used when delivering to the browser the automatic preview attachments of generated files (cl.Image, including the show_in_chat=True argument of analyze_image) and images embedded in answer text (_embed_local_images_as_session_urls in app.py). The chat server also deletes files when the browser disconnects, but that does not always work reliably, e.g. on process restarts, so day-based automatic deletion is provided as insurance, as for the other data/* folders.\n"
         'Unlike the other sections, it deletes per directory (per session ID).'
     ),
     'chainlit_files.cleanup_interval_hours': (
@@ -1451,7 +1451,7 @@ DESCRIPTIONS: dict[str, str] = {
         'Upper limit of canned prompts shown as buttons. When there are more (for the display language), they are not laid out as buttons but chosen from a "Choose a canned prompt" list instead (so that buttons do not fill the space above the input box). 0 or less always shows buttons regardless of the count.'
     ),
     'user_response_timeouts.approval_seconds': (
-        "Timeout in seconds when waiting for a user response (Chainlit's cl.AskActionMessage/cl.AskUserMessage). When there is no response, it errs on the safe side (approvals time out, questions are treated as errors). Different from [scripts].timeout (the execution timeout of scripts/code themselves).\n"
+        "Timeout in seconds when waiting for a user response (cl.AskActionMessage/cl.AskUserMessage). When there is no response, it errs on the safe side (approvals time out, questions are treated as errors). Different from [scripts].timeout (the execution timeout of scripts/code themselves).\n"
         'Waiting time for approval (approve_plan) of a plan made with create_plan.\n'
         '0 waits indefinitely.'
     ),
@@ -1700,11 +1700,6 @@ DESCRIPTIONS: dict[str, str] = {
         "auto (default): follow the browser's language setting (English if English, Japanese otherwise).\n"
         'The AI also answers in the selected language (the prompts themselves are in English, and an instruction on the response language is added at the end; see src/i18n.py). The display language of the settings dashboard is decided by the same rule.'
     ),
-    'ui.backend': (
-        'Implementation of the chat screen server. native (default) is our own implementation; chainlit is the previous one based on Chainlit.\n'
-        'Conversation history, sign-in and the screen are the same with both. chainlit is kept so that you can go back if native has a problem, and will be removed in a later version.\n'
-        'Changes take effect after restarting the server. Common to all instances (cannot be overridden per instance). The UI_BACKEND environment variable can also be used.'
-    ),
     'ui.max_display_messages': (
         'Maximum number of messages (user messages / AI responses, per cl.Message step) drawn in the main thread of the chat screen (frontend).\n'
         'Old messages over the limit are only dropped from the display; it has no effect at all on the conversation context passed to the LLM or on the conversation logs ([chat_log]) (display-only thinning; see frontend/src/App.tsx).\n'
@@ -1754,7 +1749,7 @@ DESCRIPTIONS: dict[str, str] = {
     ),
     'websocket.ping_interval_seconds': (
         'Liveness check interval and timeout of the WebSocket (Socket.IO) connection between the browser and the server.\n'
-        'A setting on a different layer from [llm].stream_chunk_timeout_seconds (the communication timeout with the LLM server). Chainlit itself (`socketio.AsyncServer(...)` in chainlit/server.py) does not specify these, so when unset the python-socketio/engineio defaults (25-second interval, 20-second timeout) are used.\n'
+        'A setting on a different layer from [llm].stream_chunk_timeout_seconds (the communication timeout with the LLM server). The python-socketio/engineio defaults are a 25-second interval and a 20-second timeout.\n'
         'If the 20-second ping_timeout is exceeded during periods when the event loop tends to block while waiting for LLM responses (such as during long dispatch_agent runs), the WebSocket can be disconnected even though backend processing continues, and step updates are not reflected in the UI timeline (side panel) until it reconnects.\n'
         'How many seconds apart the server sends pings.'
     ),
@@ -1786,7 +1781,7 @@ DESCRIPTIONS: dict[str, str] = {
         'Port the admin tool listens on.'
     ),
     'admin.ssl_certfile': (
-        "Paths of the server certificate (PEM) and private key (PEM) for HTTPS. When both are given, the admin tool and the main instances started from the admin tool or app.bat (chainlit's --ssl-cert/--ssl-key) listen over HTTPS with the same certificate. If both are empty, HTTP (default). Specifying only one, or a missing file, makes startup refuse. Relative paths are relative to the project root. Can be overridden with the environment variables SSL_CERTFILE / SSL_KEYFILE."
+        "Paths of the server certificate (PEM) and private key (PEM) for HTTPS. When both are given, the admin tool and the main instances started from the admin tool or app.bat (python -m src.ui's --ssl-cert/--ssl-key) listen over HTTPS with the same certificate. If both are empty, HTTP (default). Specifying only one, or a missing file, makes startup refuse. Relative paths are relative to the project root. Can be overridden with the environment variables SSL_CERTFILE / SSL_KEYFILE."
     ),
     'admin.ssl_keyfile': (
         'Path of the private key (PEM) for HTTPS. HTTPS is used only when both this and ssl_certfile are given (specifying only one, or a missing file, makes startup refuse).\n'
