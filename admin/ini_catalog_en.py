@@ -1700,6 +1700,11 @@ DESCRIPTIONS: dict[str, str] = {
         "auto (default): follow the browser's language setting (English if English, Japanese otherwise).\n"
         'The AI also answers in the selected language (the prompts themselves are in English, and an instruction on the response language is added at the end; see src/i18n.py). The display language of the settings dashboard is decided by the same rule.'
     ),
+    'ui.backend': (
+        'Implementation of the chat screen server. native (default) is our own implementation; chainlit is the previous one based on Chainlit.\n'
+        'Conversation history, sign-in and the screen are the same with both. chainlit is kept so that you can go back if native has a problem, and will be removed in a later version.\n'
+        'Changes take effect after restarting the server. Common to all instances (cannot be overridden per instance). The UI_BACKEND environment variable can also be used.'
+    ),
     'ui.max_display_messages': (
         'Maximum number of messages (user messages / AI responses, per cl.Message step) drawn in the main thread of the chat screen (frontend).\n'
         'Old messages over the limit are only dropped from the display; it has no effect at all on the conversation context passed to the LLM or on the conversation logs ([chat_log]) (display-only thinning; see frontend/src/App.tsx).\n'

@@ -773,7 +773,7 @@ async def _rebuild_checkpointer(thread_id: str):
 if _config.auth_enabled:
     if not os.environ.get("CHAINLIT_AUTH_SECRET"):
         raise RuntimeError(
-            "[auth] enabled=true in config.ini, but CHAINLIT_AUTH_SECRET is not set in .env. Add the output of `chainlit create-secret` to .env."
+            "[auth] enabled=true in config.ini, but CHAINLIT_AUTH_SECRET is not set in .env. Add the output of `python -m src.ui create-secret` to .env."
         )
     if not _config.auth_users:
         raise RuntimeError(
@@ -846,6 +846,7 @@ def _patch_chainlit_authenticate_user() -> None:
     ここを包めば、使えなくなったログインはどの経路でも 401 になり、画面を再読み込みするとログイン画面に戻る。
     """
     from src.ui.internals import auth_module as cl_auth
+    from src.ui.internals import logger as _ui_logger
     from fastapi import HTTPException
 
     original = cl_auth.authenticate_user
@@ -860,7 +861,7 @@ def _patch_chainlit_authenticate_user() -> None:
 
     authenticate_user._locohane_checks_revoked = True  # type: ignore[attr-defined]
     cl_auth.authenticate_user = authenticate_user
-    logging.getLogger("chainlit").addFilter(_RevokedConnectLogFilter())
+    _ui_logger.addFilter(_RevokedConnectLogFilter())
 
 
 # 使えなくなったログインを断るときの 401 の detail（ログの絞り込みにも使う）。

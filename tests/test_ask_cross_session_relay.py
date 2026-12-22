@@ -289,14 +289,14 @@ async def test_already_connected_viewer_receives_ask_without_reconnect(monkeypat
     """
     import importlib
 
-    from chainlit.session import ws_sessions_sid
+    from src.ui.internals import context_module, ws_sessions_sid
 
     # `import chainlit.context as X` は `chainlit/__init__.py` の
     # `from .context import context`（LazyProxyインスタンスをパッケージ属性
     # `chainlit.context` として再バインドする）に引きずられ、属性アクセス経由で
     # サブモジュールではなくそのインスタンスを掴んでしまう。
     # importlib.import_module で sys.modules から直接サブモジュールを取る。
-    chainlit_context_module = importlib.import_module("chainlit.context")
+    chainlit_context_module = importlib.import_module(context_module.__name__)
 
     thread_id = "already-connected-thread"
     app._pending_asks.pop(thread_id, None)

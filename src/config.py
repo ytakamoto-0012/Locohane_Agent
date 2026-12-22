@@ -73,6 +73,8 @@ def is_instance_overridable(section: str, key: str) -> bool:
     _OVERRIDE_EXEMPT_SECTIONS・ADMIN_SETTING_KEYS は _apply_config_overrides が無視するため、設定ダッシュボードの
     インスタンス別の設定画面にも出さない（admin/instances.py の config_key_applies 参照）。
     """
+    if (section, key) == ("ui", "backend"):
+        return False  # インスタンスの設定を読む前に決まる（resolve_ui_backend）
     return section not in _OVERRIDE_EXEMPT_SECTIONS and (section, key) not in ADMIN_SETTING_KEYS
 
 
@@ -1865,6 +1867,23 @@ def resolve_ssl_files(config_path: Path | None = None) -> tuple[Path, Path] | No
         if not p.is_file():
             raise ValueError(f"[admin].{label} file not found: {p}")
     return cert_path, key_path
+
+
+def resolve_ui_backend(config_path: Path | None = None) -> str:
+    """チャット画面のサーバーの実装（[ui].backend）を返す。"native"（自前。既定）か "chainlit"（従来）。
+
+    環境変数 UI_BACKEND > config.ini の [ui] の順で決める。UI の import（src/ui）より先に決まっている必要が
+    あるため、load_config() には含めない。インスタンスごとの上書き設定の対象にもならない。
+
+    Raises:
+        ValueError: 値が native・chainlit のどちらでもない場合。
+    """
+    parser = configparser.ConfigParser(interpolation=None)
+    parser.read(config_path or DEFAULT_CONFIG_PATH, encoding="utf-8")
+    value = (os.getenv("UI_BACKEND") or parser.get("ui", "backend", fallback="native")).strip().lower() or "native"
+    if value not in ("native", "chainlit"):
+        raise ValueError(f"[ui].backend must be native or chainlit: {value!r}")
+    return value
 
 
 def admin_settings_path(config_path: Path | None = None) -> Path:

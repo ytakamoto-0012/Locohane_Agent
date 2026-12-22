@@ -35,12 +35,12 @@ persist_user_session を no-op化し、実際の会話進行が無い限り
 updated_at が動かないようにする。
 """
 
-import chainlit.data as cl_data
-import chainlit.socket as cl_socket
+from src.ui.internals import data_module as cl_data
+from src.ui.internals import socket_module as cl_socket
 import pytest
-from chainlit.context import ChainlitContext, context_var
-from chainlit.session import WebsocketSession
-from chainlit.user import User
+from src.ui.internals import ChainlitContext, context_var
+from src.ui.internals import WebsocketSession
+from src.ui import User
 
 import app
 from src import thread_store

@@ -13,9 +13,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from chainlit.auth import get_current_user
-from chainlit.server import app as chainlit_app
-from chainlit.session import ws_sessions_id
+from src.ui.internals import get_current_user
+from src.ui.internals import asgi_app as chainlit_app
+from src.ui.internals import ws_sessions_id
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import tool

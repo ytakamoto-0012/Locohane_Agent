@@ -7,7 +7,7 @@ instances/<name>/ 配下に instance.json（起動情報）・config_overrides.j
 common_data_dir = ./data/${instance} により data/<name>/ に置かれる（README_DETAIL.md「ディレクトリ構成」参照）。
 
 インスタンスには種類（instance.json の kind）がある:
-- app（既定）: Locohane 本体（chainlit run app.py）。
+- app（既定）: Locohane 本体（python -m src.ui app.py）。
 - skill_lab: スキルスキル調整ワーカー（python -m admin.skill_lab.worker）。チャット画面・
   ポートを持たず、研究テーマ（各 app インスタンスの ${common_data_dir}/skill_lab/）を
   そのインスタンスの [llm] 接続先で評価・修正する。
@@ -158,10 +158,10 @@ class InstanceMeta:
     app_host: str = DEFAULT_APP_HOST
     app_port: int = DEFAULT_APP_PORT
     autostart: bool = False
-    # chainlit run の -h/--headless（ブラウザタブの自動オープンを抑止）。
+    # 起動コマンドの --headless（ブラウザタブの自動オープンを抑止）。
     # 既定 True（管理ツール経由の起動でタブが乱立しないように）。
     headless: bool = True
-    # chainlit run の -w/--watch（ファイル変更検知での自動リロード）。
+    # 起動コマンドの -w/--watch（ファイル変更検知での自動リロード）。
     # 既定 False（本番運用では非推奨。開発時の動作確認用にインスタンス単位で
     # 有効化できる）。
     watch: bool = False

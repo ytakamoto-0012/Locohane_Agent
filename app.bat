@@ -21,7 +21,7 @@ for /f "usebackq tokens=1,2" %%A in (`python -c "import json; from src.config im
 )
 
 rem HTTPS: if config.ini [admin] ssl_certfile/ssl_keyfile (or the SSL_CERTFILE/
-rem SSL_KEYFILE env vars) are both set, pass them to chainlit. Validate first so
+rem SSL_KEYFILE env vars) are both set, pass them to the server. Validate first so
 rem a bad path stops here instead of silently falling back to HTTP.
 python -c "from src.config import resolve_ssl_files; resolve_ssl_files()" || (pause & exit /b 1)
 set SSL_ARGS=
@@ -29,5 +29,5 @@ for /f "usebackq delims=" %%A in (`python -c "import subprocess; from src.config
     set SSL_ARGS=%%A
 )
 
-chainlit run app.py --host %APP_HOST% --port %APP_PORT% %SSL_ARGS%
+python -m src.ui app.py --host %APP_HOST% --port %APP_PORT% %SSL_ARGS%
 pause

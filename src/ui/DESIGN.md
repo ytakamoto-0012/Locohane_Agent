@@ -19,11 +19,11 @@
 | 段階 | 内容 | 状態 |
 |---|---|---|
 | 1 | Chainlit の参照を `src/ui/` に集める。動作は変えない | 済み |
-| 2 | サーバー側（通信・セッション・Step・質問・HTTP ルート・ログイン）を FastAPI と python-socketio で自前に実装する。通信の形式は今と同じにし、画面は変えない | 未着手 |
+| 2 | サーバー側（通信・セッション・Step・質問・HTTP ルート・ログイン）を FastAPI と python-socketio で自前に実装する。通信の形式は今と同じにし、画面は変えない | 済み（既定。`[ui].backend = chainlit` で旧実装へ戻せる） |
 | 3 | 画面側の `@chainlit/react-client`（30 ファイル）を自前のフックに置き換える | 未着手 |
 | 4 | 起動コマンド（`app.bat`・`admin/supervisor.py` の `chainlit run`）と依存から Chainlit を外し、`mcp` 2.x と、それに対応する `fastmcp` へ上げる | 未着手 |
 
-段階 2 の間は、旧実装へ設定で戻せるようにする。既定を自前の実装に変えるのは、下の「確認の方法」で一致してからにする。
+段階 4 までは、`config.ini` の `[ui].backend = chainlit` で旧実装へ戻せる（`src/ui/backend.py`）。起動コマンドはどちらも `python -m src.ui app.py`。
 
 ## 段階 1: 窓口
 
@@ -31,7 +31,7 @@
 |---|---|
 | `__init__.py` | ツールや `app.py` が普通に使うもの（`Message`・`Step`・`Ask*`・`user_session`・`on_message` など） |
 | `data.py` | `src/thread_store.py` が使う基底クラスと型 |
-| `internals.py` | Chainlit の内部に踏み込む参照。段階 2 で 1 つずつ無くす |
+| `internals.py` | 実装の内部に踏み込む参照（パッチとテストが使う）。両方の実装で同じ名前を返す |
 
 - `src/ui/` の外で `chainlit` を import しない（`tests/test_ui_facade.py` が確かめる。テストコードは対象外）。
 - 使う側は `cl.Message` のように属性で参照する。テストと `evals/headless_chainlit.py` が、このモジュールの属性を差し替えるため。
@@ -44,7 +44,7 @@
 
 | 向き | イベント |
 |---|---|
-| 画面 → サーバー | `connection_successful`・`client_message`・`stop`・`clear_session`・`chat_settings_change`・`edit_message` |
+| 画面 → サーバー | `connection_successful`・`client_message`・`stop`・`clear_session`・`chat_settings_change` |
 | サーバー → 画面 | `new_message`・`update_message`・`delete_message`・`stream_start`・`stream_token`・`task_start`・`task_end`・`first_interaction`・`resume_thread`・`resume_thread_error`・`element`・`remove_element`・`action`・`remove_action`・`chat_settings`・`ask_timeout`・`clear_ask`・`clear_call_fn`・`toast` |
 | サーバー → 画面（返事を待つ） | `ask` |
 
@@ -52,9 +52,16 @@
 
 ### HTTP
 
-`/login`・`/logout`・`/auth/config`・`/user`・`/set-session-cookie`・`/project/settings`・`/project/translations`・`/project/action`・
-`/project/file`・`/project/thread*`・`/health`・`/public/*`・`/assets/*` と、画面を返す catch-all。
-`/locohane/*` は `app.py` にあり、そのまま使う。使っていないルートは、実装の前に `frontend/` の呼び出しと照らし合わせて外す。
+`/login`・`/logout`・`/auth/config`・`/user`・`/project/settings`・`/project/action`・`/project/file`・`/health`・`/public/*`・`/assets/*` と、
+画面を返す catch-all（`src/ui/native/server.py`）。`/locohane/*` は `app.py` にあり、そのまま使う。
+
+Chainlit にあって画面が使っていないルート（翻訳・スレッド一覧・フィードバック・共有・MCP・OAuth など）は無い。Chainlit とわざと変えた点:
+
+- `/project/settings` と `/auth/config` は、画面が使うキーだけを返す。
+- 他人のセッションのファイルは 401 ではなく 404（無いものと同じ応答）。
+- 接続時のセッション ID は英数字・`-`・`_` だけを受け付ける。ID がファイル置き場のフォルダ名になり、終了時にそのフォルダを消すため、
+  Chainlit では `..` のような ID で置き場の外を消せた。
+- 終了時は自分のセッションのファイルだけを消す。Chainlit は `.files/` 全体を消すので、同時に動く別インスタンスの分も消えた。
 
 ### 変えてはいけない動作
 
@@ -65,16 +72,16 @@
 - 他人の会話・ファイルは、無いものと同じ応答になる。
 - 既存の `chat_threads.sqlite` をそのまま読める。
 
-パッチで直しているものは、自前の実装に最初から組み込み、パッチは移さない。
+`app.py` のパッチは、両方の実装で同じ動作を保つため段階 4 まで残し、Chainlit を外すときに自前の実装へ折り込む。
 
 ## 確認の方法
 
 1. `python -m pytest -n auto --dist worksteal`
-2. `python tools/ui_wire_compare.py <旧版> <新版> <作業フォルダ>`。旧版と新版を別々のデータフォルダで同時に起動し、模擬の LLM サーバーと Socket.IO クライアントで同じ操作をして、
+2. `python tools/ui_wire_compare.py <旧版> <新版> <作業フォルダ>`。フォルダの後に `@native`・`@chainlit` を付けると実装を選べる。旧版と新版を別々のデータフォルダで同時に起動し、模擬の LLM サーバーと Socket.IO クライアントで同じ操作をして、
    届くイベントの種類・形・順序と HTTP の応答を比べる。場面は、通常の返答・選択肢の質問と回答・応答途中の切断と再接続・
-   停止・会話の再開・ファイルのアップロード。質問を出すときの `new_message` と `action` は並行に送られるため、旧版だけでも
+   停止・会話の再開・ファイルのアップロード・選択肢を出している間の再接続・2 つのタブと割り込みの指示・ログインあり（他人の会話やファイルを含む）。質問を出すときの `new_message` と `action` は並行に送られるため、旧版だけでも
    順序が揺れる。ここは件数と形で比べる。
-3. 段階 2 では、ログインありの構成、2 つのタブで同じ会話を開いた場合、割り込みの指示も場面に加える。
+3. ブラウザで、ログイン・返答・選択肢・停止・履歴から開く・ログアウトを操作し、コンソールと HTTP のエラーが無いことを見る。
 
 ## クライアント PC の操作との関係
 

@@ -7,8 +7,8 @@
 from __future__ import annotations
 
 import pytest
-from chainlit.auth import get_current_user
-from chainlit.server import app as chainlit_app
+from src.ui.internals import get_current_user
+from src.ui.internals import asgi_app as chainlit_app
 from fastapi.testclient import TestClient
 
 import app

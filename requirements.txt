@@ -22,7 +22,13 @@ mcp==1.30.0                           # 公式Python SDK。chainlitの推移的�
 fastmcp==3.4.10                        # 非公式サードパーティ製ラッパー（Anthropic公式ではない）。SkillsDirectoryProviderを使用
 
 # --- UI ---
-chainlit==2.12.0
+chainlit==2.12.0                      # [ui].backend = chainlit のとき（移行が終わったら外す。src/ui/DESIGN.md）
+# src/ui/native が直接importするもの（chainlitの推移的依存として導入済みのバージョンに固定）
+python-socketio==5.16.3
+python-multipart==0.0.32              # ログイン・アップロードのフォーム（fastapi が使う）
+starlette==1.3.1
+filetype==1.2.0
+watchfiles==1.2.0                     # --watch（開発時の自動の読み直し）
 PyJWT==2.13.0                         # src/auth_users.py: ログイン（JWT）の発行時刻を読む。chainlitの推移的依存として導入済みだが、直接importするため明記
 
 # --- 設定ダッシュボード（管理ツール、admin/ パッケージ、admin.bat） ---

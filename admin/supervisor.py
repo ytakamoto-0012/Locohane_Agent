@@ -1,4 +1,4 @@
-"""インスタンスごとの子プロセス（Locohane本体、chainlit run app.py）の起動・停止・再起動・状態監視。
+"""インスタンスごとの子プロセス（Locohane本体、python -m src.ui app.py）の起動・停止・再起動・状態監視。
 
 管理ツールが起動していないインスタンス（app.bat で直接起動した等）は
 「外部で起動中」として検知するに留め、管理はしない（src.instance_lock.is_locked
@@ -173,7 +173,7 @@ class Supervisor:
             log_path.parent.mkdir(parents=True, exist_ok=True)
             log_file = open(log_path, "a", encoding="utf-8", errors="replace")
 
-            # --headless: chainlit run は既定でブラウザタブを自動で開く。管理ツールから
+            # --headless: src.ui は既定でブラウザタブを自動で開く。管理ツールから
             # 複数インスタンスを起動する運用（autostart含む）でその都度タブが開くのは
             # 煩わしいため、インスタンスごとの設定（既定True）で抑止できる（開きたい
             # 場合はUIの「開く」リンクから明示的に開く）。
@@ -212,8 +212,7 @@ class Supervisor:
         cmd = [
             sys.executable,
             "-m",
-            "chainlit",
-            "run",
+            "src.ui",
             "app.py",
             "--host",
             meta.app_host,

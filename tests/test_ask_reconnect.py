@@ -148,7 +148,7 @@ async def test_cancel_cancels_pending_call():
 
 
 def test_install_routes_only_ask_through_resilient_call(monkeypatch):
-    from chainlit.emitter import ChainlitEmitter
+    from src.ui.internals import ChainlitEmitter
 
     ask_reconnect.install()
     ask_reconnect.install()  # 二重適用しない

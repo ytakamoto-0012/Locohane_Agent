@@ -10,10 +10,10 @@ ChainlitEmitter.init_thread(action.name) を呼ぶ。これはチャット入力
 参照）。
 """
 
-import chainlit.data as cl_data
+from src.ui.internals import data_module as cl_data
 import pytest
-from chainlit.context import ChainlitContext, context_var
-from chainlit.session import WebsocketSession
+from src.ui.internals import ChainlitContext, context_var
+from src.ui.internals import WebsocketSession
 
 import app
 from src import thread_store
@@ -39,7 +39,7 @@ def _activate_fake_session() -> WebsocketSession:
 
 @pytest.mark.asyncio
 async def test_ui_action_click_resets_first_interaction_instead_of_naming_thread() -> None:
-    import chainlit.emitter as cl_emitter
+    from src.ui.internals import emitter_module as cl_emitter
 
     original = cl_emitter.ChainlitEmitter.flush_thread_queues
     app._patch_chainlit_ignore_ui_action_first_interaction()
@@ -63,7 +63,7 @@ async def test_ui_action_click_does_not_flush_queued_steps() -> None:
     """作業フォルダ選択等のクリックでは、on_chat_start でキュー済みの
     ステップ（welcomeメッセージ等）が実際の会話開始前に永続化されないこと。
     """
-    import chainlit.emitter as cl_emitter
+    from src.ui.internals import emitter_module as cl_emitter
 
     original = cl_emitter.ChainlitEmitter.flush_thread_queues
     app._patch_chainlit_ignore_ui_action_first_interaction()
@@ -91,7 +91,7 @@ async def test_real_chat_interaction_is_unaffected_by_the_patch(monkeypatch) -> 
     """実際のチャット本文（action名と一致しない文字列）については、従来通りの
     flush_thread_queues の挙動（has_first_interactionを変更しない）を通す。
     """
-    import chainlit.emitter as cl_emitter
+    from src.ui.internals import emitter_module as cl_emitter
 
     original = cl_emitter.ChainlitEmitter.flush_thread_queues
     app._patch_chainlit_ignore_ui_action_first_interaction()
@@ -122,7 +122,7 @@ async def test_real_first_message_still_names_the_thread_with_real_data_layer(tm
     が壊れていないことのエンドツーエンド確認（2026-08-19 ユーザー報告:
     UIボタンの不具合修正後、新規会話が「無題」のまま変わらなくなった疑い）。
     """
-    import chainlit.emitter as cl_emitter
+    from src.ui.internals import emitter_module as cl_emitter
 
     original = cl_emitter.ChainlitEmitter.flush_thread_queues
     app._patch_chainlit_ignore_ui_action_first_interaction()
@@ -167,7 +167,7 @@ async def test_ui_action_click_then_real_first_message_still_names_thread(tmp_pa
     import asyncio
     import uuid
 
-    import chainlit.emitter as cl_emitter
+    from src.ui.internals import emitter_module as cl_emitter
 
     original = cl_emitter.ChainlitEmitter.flush_thread_queues
     app._patch_chainlit_ignore_ui_action_first_interaction()

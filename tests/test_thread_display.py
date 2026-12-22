@@ -204,7 +204,7 @@ def test_trimmed_thread_from_sqlite_skips_stopped_steps_and_loads_only_needed_el
 
 
 def test_list_threads_returns_the_stored_created_at_metadata_and_tags(tmp_path):
-    from chainlit.types import Pagination, ThreadFilter
+    from src.ui.data import Pagination, ThreadFilter
 
     async def scenario():
         conn = await thread_store.init_db(tmp_path / "t.sqlite")

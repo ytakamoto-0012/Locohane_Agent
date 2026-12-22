@@ -7,9 +7,9 @@ import os
 import time
 
 import pytest
-from chainlit.context import ChainlitContext, context_var
-from chainlit.session import WebsocketSession
-from chainlit.user import User
+from src.ui.internals import ChainlitContext, context_var
+from src.ui.internals import WebsocketSession
+from src.ui import User
 
 from src import chat_log, thread_store
 

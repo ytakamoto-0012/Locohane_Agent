@@ -13,12 +13,12 @@
             "console": "integratedTerminal"
         },
         {
-            "name": "Chainlit: app.py",
+            "name": "Locohane: app.py",
             "type": "debugpy",
             "request": "launch",
-            "module": "chainlit",
+            "module": "src.ui",
             "python": "C:/path/to/your/python_env/Scripts/python.exe",
-            "args": ["run", "${workspaceFolder}/app.py", "-w"],
+            "args": ["${workspaceFolder}/app.py", "-w"],
             "console": "integratedTerminal",
             "justMyCode": false,
             "cwd": "${workspaceFolder}"

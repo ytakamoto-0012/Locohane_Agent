@@ -477,7 +477,7 @@ Locohane/
 │   ├── mcp_client.py        # MCP server connection (stdio), tool conversion
 │   ├── chat_log.py          # recording conversation logs in text files
 │   ├── thread_store.py      # conversation thread list (left sidebar), lightweight store for resuming
-│   ├── ui/                  # the gateway to the chat UI; the only place that imports chainlit (migration design: ui/DESIGN.md)
+│   ├── ui/                  # the gateway to the chat UI; native/ is our own implementation, and [ui].backend goes back to Chainlit (design: ui/DESIGN.md)
 │   ├── plan_persist.py      # persisting plan/plan_approved changes to thread_store immediately without waiting for the turn to finish
 │   ├── ask_relay.py         # state that hands over waiting for responses to approve_plan/AskUserQuestion/ask_user_choice to another session after switching threads
 │   ├── ask_reconnect.py     # patch that resends pending questions (buttons, input box) to the new connection after a WebSocket reconnect of the same session
@@ -822,10 +822,10 @@ The admin tool (settings dashboard) starts and automatically starts the `default
 To run it standalone with hot reloading during development, use one of the following.
 
 ```cmd
-rem Method A: start chainlit directly (after loading the environment of python_env.bat)
+rem Method A: start it directly (after loading the environment of python_env.bat)
 cd C:\work\Locohane_Agent
 call python_env.bat
-chainlit run app.py -w
+python -m src.ui app.py -w
 
 rem Method B: app.bat (follows the host/port of instances/default/instance.json)
 app.bat
@@ -848,7 +848,7 @@ ssl_keyfile = ./certs/server.key
 ```
 
 - The admin tool (uvicorn's `ssl_certfile`/`ssl_keyfile`) and the main instances started from the admin tool and
-  `app.bat` (`--ssl-cert`/`--ssl-key` of `chainlit run`)
+  `app.bat` (`--ssl-cert`/`--ssl-key` of `python -m src.ui`)
   listen over HTTPS with the same certificate (it cannot be switched per instance).
   The URL becomes `https://<host>:<port>`, and HTTP can no longer connect.
 - Specifying only one, or a missing file, makes startup refuse
@@ -3038,6 +3038,7 @@ The comments in config.ini are written in Japanese (authoritative). The settings
 | `[admin]` | `instances_dir` | Root of the per-instance directories (default `../Locohane_Agent-Settings/instances`). Also used as the location the default instance's `.env` and `config_overrides.json` are read from when started directly with app.bat. When changed, move the existing contents by hand | `INSTANCES_DIR` |
 | `[data_backup]` | `enabled`, `dest_dir`, `times`, `weekdays`, `keep`, `exclude_workdir`, `exclude_logs`, `exclude` | Defaults of the data backup (see "Data backup"). Shared by all instances (cannot be overridden per instance). Values saved on the settings dashboard (`<instances_dir>/data_backup.json`) take precedence | - |
 | `[ui]` | `default_language` | Default display language (`auto` = the browser's language / `ja` / `en`). When a user chooses a language on screen, that takes precedence. The AI also answers in the chosen language (the "Language switching (Japanese / English)" section) | `UI_DEFAULT_LANGUAGE` |
+| `[ui]` | `backend` | Implementation of the chat screen server: `native` (default, our own) or `chainlit` (the previous one, kept for going back if there is a problem; to be removed in a later version). Takes effect after a restart. Common to all instances and cannot be overridden per instance (design: `src/ui/DESIGN.md`) | `UI_BACKEND` |
 | `[ui]` | `max_display_messages` | Maximum number of messages drawn on the chat screen (display-only thinning; `0` is unlimited) | `UI_MAX_DISPLAY_MESSAGES` |
 | `[ui]` | `max_display_side_steps` | Maximum number of steps such as tool calls drawn in the side panel (display-only thinning; `0` is unlimited). Opening a thread from the history also sends only `max_display_messages` and this number of items (`src/thread_display.py`), and the screen thins the steps to the same numbers while generating. Scrolling the conversation to the top loads earlier messages `max_display_messages` at a time (`GET /locohane/threads/{id}/older`; off-screen messages are not rendered) | `UI_MAX_DISPLAY_SIDE_STEPS` |
 | `[ui]` | `max_step_content_chars` | Maximum number of characters of each input / output of a side-panel step; the rest is neither sent to the screen nor saved in the thread history (default `20000`, `0` does not cut; what is passed to the LLM and the conversation logs are not cut) | `UI_MAX_STEP_CONTENT_CHARS` |
@@ -3061,7 +3062,7 @@ With `[auth] enabled = true`, a sign-in screen is shown, and signing in with a u
 is required. The actual usernames and passwords, and the JWT signing key,
 **are secrets, so they are not put in config.ini but managed in `.env` (environment variables)**.
 
-1. Run `chainlit create-secret` and set the output value in
+1. Run `python -m src.ui create-secret` and set the output value in
    `CHAINLIT_AUTH_SECRET` of `.env` (required with `[auth] enabled = true`;
    if not set, it stops with an error at startup).
 2. Register the pairs of usernames/passwords that can sign in in `AUTH_USERS` of `.env`
@@ -3515,7 +3516,7 @@ Instances whose settings (`config_overrides.json`) are broken so that their stat
 The display name, host, port, whether to autostart, and `headless`/`watch` below can be changed after creation
 from "Edit" on the instance card (changes to the host and port take effect after a restart if it is running).
 
-- **Headless** (`-h`/`--headless` of `chainlit run`; enabled by default):
+- **Headless** (`--headless` of the start command; enabled by default):
   prevents a browser tab from opening automatically every time an instance is started via the admin tool.
   When disabled, a browser opens on every start.
 - **Auto reload** (`-w`/`--watch`; disabled by default): a development option that detects file changes and
@@ -4160,6 +4161,7 @@ check the licenses in `frontend/package-lock.json` separately.
 
 Note that `frontend/public/favicon.svg` (distributed as `public/build/favicon.svg`) uses as is
 the default favicon bundled with [Chainlit](https://github.com/Chainlit/chainlit) (Apache 2.0).
+`src/ui/native/` is rewritten from parts of Chainlit 2.12.0 (license: `src/ui/native/LICENSE-chainlit.txt`).
 
 The model of the built-in embeddings (CPU) is not in the repository; an administrator downloads it from Hugging Face with `tools/download_embedding_model.py`.
 The default [granite-embedding-97m-multilingual-r2](https://huggingface.co/ibm-granite/granite-embedding-97m-multilingual-r2) and granite-embedding-311m-multilingual-r2 of `--model 311m` are both Apache 2.0 (IBM) and can be used commercially. When using another model with `--model <org>/<name>`, check its license (`README.md` in the downloaded folder).

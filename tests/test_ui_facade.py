@@ -54,7 +54,7 @@ def test_internal_names_resolve():
 def test_internals_follow_patches_of_the_original_module(monkeypatch):
     """app.py のパッチで元のモジュールの関数を差し替えた後は、差し替え後のものが得られる。"""
     # chainlit/__init__.py が chainlit.context を別のオブジェクトで上書きしているため import_module で取る
-    context_module = importlib.import_module("chainlit.context")
+    context_module = importlib.import_module(internals.context_module.__name__)
 
     def replaced(session):
         return None

@@ -486,7 +486,7 @@ Locohane/
 │   ├── mcp_client.py        # MCPサーバー接続（stdio）・ツール変換
 │   ├── chat_log.py          # 会話ログのテキストファイル記録
 │   ├── thread_store.py      # 会話スレッド一覧（左サイドバー）・再開用の軽量ストア
-│   ├── ui/                  # 画面とのやり取りの窓口。chainlit を import するのはここだけ（移行の設計は ui/DESIGN.md）
+│   ├── ui/                  # 画面とのやり取りの窓口。native/ が自前の実装で、[ui].backend で従来の Chainlit へ戻せる（設計は ui/DESIGN.md）
 │   ├── plan_persist.py      # plan/plan_approved変更をターン完了を待たず即座にthread_storeへ永続化
 │   ├── ask_relay.py         # approve_plan/AskUserQuestion/ask_user_choice応答待ちをスレッド切替後の別セッションへ引き継ぐ状態
 │   ├── ask_reconnect.py     # 同じセッションのWebSocket再接続後に、回答待ちの質問（ボタン・入力欄）を新しい接続へ送り直すパッチ
@@ -838,10 +838,10 @@ admin.bat
 開発時にホットリロードしながら単体で動かしたい場合は次のいずれか。
 
 ```cmd
-rem 方法A: chainlitを直接起動（python_env.bat の環境を読み込んでから）
+rem 方法A: 直接起動（python_env.bat の環境を読み込んでから）
 cd C:\work\Locohane_Agent
 call python_env.bat
-chainlit run app.py -w
+python -m src.ui app.py -w
 
 rem 方法B: app.bat（instances/default/instance.json のホスト・ポートに追従）
 app.bat
@@ -864,7 +864,7 @@ ssl_keyfile = ./certs/server.key
 ```
 
 - 管理ツール（uvicorn の `ssl_certfile`/`ssl_keyfile`）と、管理ツールから起動する
-  本体インスタンス・`app.bat`（`chainlit run` の `--ssl-cert`/`--ssl-key`）が、
+  本体インスタンス・`app.bat`（`python -m src.ui` の `--ssl-cert`/`--ssl-key`）が、
   同じ証明書で HTTPS 待ち受けになる（インスタンスごとの切り替えはできない）。
   URL は `https://<ホスト>:<ポート>` になり、HTTP では接続できなくなる。
 - 片方だけの指定や、ファイルが見つからない場合は起動を拒否する
@@ -3194,6 +3194,7 @@ Claude Code から `/tune-prompt system_prompt` のように実行する。
 | `[admin]` | `instances_dir` | インスタンス別ディレクトリのルート（既定 `../Locohane_Agent-Settings/instances`）。app.bat直接起動時のdefaultインスタンスの`.env`・`config_overrides.json`の読み込み先にも使われる。変更時は既存の中身を手動で移動する | `INSTANCES_DIR` |
 | `[data_backup]` | `enabled`・`dest_dir`・`times`・`weekdays`・`keep`・`exclude_workdir`・`exclude_logs`・`exclude` | データのバックアップ（「データバックアップ」節）の既定値。全インスタンス共通（インスタンス別に上書きできない）。設定ダッシュボードで保存した値（`<instances_dir>/data_backup.json`）が優先する | - |
 | `[ui]` | `default_language` | 表示言語の既定値（`auto`＝ブラウザの言語 / `ja` / `en`）。利用者が画面で言語を選ぶとそちらが優先される。AI も選んだ言語で回答する（「言語切り替え（日本語 / 英語）」節） | `UI_DEFAULT_LANGUAGE` |
+| `[ui]` | `backend` | チャット画面のサーバーの実装。`native`（既定、自前の実装）か `chainlit`（従来の Chainlit。不具合時に戻すためのもので、今後の版で無くす）。再起動で反映。全インスタンス共通で、インスタンスごとの上書きはできない（設計は `src/ui/DESIGN.md`） | `UI_BACKEND` |
 | `[ui]` | `max_display_messages` | チャット画面に描画するメッセージの最大件数（表示専用の間引き、`0`で無制限） | `UI_MAX_DISPLAY_MESSAGES` |
 | `[ui]` | `max_display_side_steps` | サイドパネルに描画するツール呼び出し等のStepの最大件数（表示専用の間引き、`0`で無制限）。会話履歴を開いたときも `max_display_messages` とこの件数ぶんだけを送り（`src/thread_display.py`）、生成中も画面側で同じ件数まで間引く。会話欄を一番上までスクロールすると、それより前の会話を `max_display_messages` 件ずつ読み足す（`GET /locohane/threads/{id}/older`。読み足した分は画面の外を描かない） | `UI_MAX_DISPLAY_SIDE_STEPS` |
 | `[ui]` | `max_step_content_chars` | サイドパネルのStepの入力・出力1つあたりの最大文字数。超えた分は画面へ送らず、会話履歴にも保存しない（既定 `20000`、`0`で切らない。LLMへ渡す内容・会話ログは切らない） | `UI_MAX_STEP_CONTENT_CHARS` |
@@ -3217,7 +3218,7 @@ Claude Code から `/tune-prompt system_prompt` のように実行する。
 ログインが必須になる。ユーザー名・パスワードの実体、および JWT 署名鍵は
 **機密情報のため config.ini には置かず、`.env`（環境変数）で管理する**。
 
-1. `chainlit create-secret` を実行し、出力された値を `.env` の
+1. `python -m src.ui create-secret` を実行し、出力された値を `.env` の
    `CHAINLIT_AUTH_SECRET` に設定する（`[auth] enabled = true` の場合は必須。
    未設定だと起動時にエラーで止まる）。
 2. `.env` の `AUTH_USERS` にログイン可能なユーザー名/パスワードの組を
@@ -3706,7 +3707,7 @@ Windows のパス長上限（260文字）を超えやすいため（制限導入
 作成後もインスタンスカードの「編集」から変更できる（ホスト・ポートの
 変更は、稼働中の場合は再起動後に反映される）。
 
-- **ヘッドレス**（`chainlit run` の `-h`/`--headless`。既定で有効）:
+- **ヘッドレス**（起動コマンドの `--headless`。既定で有効）:
   管理ツール経由でインスタンスを起動するたびにブラウザタブが自動で
   開かないようにする。無効にすると起動のたびにブラウザが開く。
 - **自動リロード**（`-w`/`--watch`。既定で無効）: ファイル変更を検知して
@@ -3722,7 +3723,7 @@ Windows のパス長上限（260文字）を超えやすいため（制限導入
 優先度は **`instances/<name>/.env` > OS環境変数 > プロジェクト直下 `.env`**。
 `app.py` の先頭で、環境変数 `LOCOHANE_INSTANCE_ENV`（管理ツールが子プロセス
 起動時に設定。未設定時は `instances/default/.env`）が指す `.env` を
-`override=True` で読み込んでから、Chainlit自身がプロジェクト直下 `.env` を
+`override=True` で読み込んでから、`src/ui` がプロジェクト直下 `.env` を
 `override=False` で読む（後から読む方が「未設定のキーだけ補う」動作になる
 `python-dotenv` の挙動を利用している）。そのため `app.bat` で直接起動して
 も `default` インスタンスの `.env` が使われ、管理ツール経由の起動と同じ
@@ -4356,7 +4357,8 @@ THIRD_PARTY_LICENSES.md には含まれていません。npm 依存を追加・�
 
 なお `frontend/public/favicon.svg`（`public/build/favicon.svg` に配布）は
 [Chainlit](https://github.com/Chainlit/chainlit)（Apache 2.0）が同梱するデフォルトの
-favicon をそのまま使用しています。
+favicon をそのまま使用しています。`src/ui/native/` は Chainlit 2.12.0 の一部を元に書き直したものです
+（ライセンスは `src/ui/native/LICENSE-chainlit.txt`）。
 
 内蔵の埋め込み（CPU）のモデルはリポジトリに含めず、管理者が `tools/download_embedding_model.py` で Hugging Face から取得する。
 既定の [granite-embedding-97m-multilingual-r2](https://huggingface.co/ibm-granite/granite-embedding-97m-multilingual-r2)・`--model 311m` の granite-embedding-311m-multilingual-r2 はどちらも Apache 2.0（IBM）で商用利用できる。`--model <組織>/<モデル>` でほかのモデルを使うときは、そのモデルのライセンス（取得したフォルダの `README.md`）を確かめること。

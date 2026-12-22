@@ -16,6 +16,8 @@ PDF_SCRIPTS = PROJECT_ROOT / "skills" / "pdf-tools" / "scripts"
 @pytest.fixture
 def create_pdf(monkeypatch):
     monkeypatch.syspath_prepend(str(PDF_SCRIPTS))
+    # 先に動いたテストが別のスキルの同名モジュールを残していることがある
+    monkeypatch.delitem(sys.modules, "_common", raising=False)
     import create_pdf as module
 
     yield module
