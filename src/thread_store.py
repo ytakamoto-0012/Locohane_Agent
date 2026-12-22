@@ -29,13 +29,21 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 import aiosqlite
-from chainlit.data.base import BaseDataLayer
-from chainlit.data.utils import queue_until_user_message
-from chainlit.types import Feedback, PageInfo, PaginatedResponse, Pagination, ThreadDict, ThreadFilter
-from chainlit.user import PersistedUser, User
 
 from . import chat_log
 from .thread_display import MESSAGE_TYPES, DisplayLimits, cap_step_content, select_elements, select_steps
+from .ui.data import (
+    BaseDataLayer,
+    Feedback,
+    PageInfo,
+    PaginatedResponse,
+    Pagination,
+    PersistedUser,
+    ThreadDict,
+    ThreadFilter,
+    User,
+    queue_until_user_message,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -144,7 +152,7 @@ def _current_owner() -> str:
     （テスト等）では ChainlitContextException 等を握りつぶし匿名扱いにする。
     """
     try:
-        from chainlit.context import context as cl_context
+        from .ui import context as cl_context
 
         user = cl_context.session.user
     except Exception:  # noqa: BLE001 - コンテキスト外は匿名扱いにするだけで十分

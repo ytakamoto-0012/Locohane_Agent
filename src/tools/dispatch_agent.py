@@ -5,7 +5,7 @@ from __future__ import annotations
 from langchain_core.tools import InjectedToolCallId, tool
 from typing import Annotated
 import asyncio
-import chainlit as cl
+from .. import ui as cl
 import json
 import logging
 import re

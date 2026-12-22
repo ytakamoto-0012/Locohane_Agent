@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 import hashlib
 import shutil
 
-import chainlit as cl
+from .. import ui as cl
 
 from . import _state
 

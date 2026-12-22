@@ -9,7 +9,7 @@ from langchain_core.tools import InjectedToolCallId, tool
 from pathlib import Path
 from typing import Annotated, Iterator
 import asyncio
-import chainlit as cl
+from .. import ui as cl
 import logging
 import os
 import time

@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-import chainlit as cl
+from .. import ui as cl
 from langchain_core.tools import tool
 
 from ..ask_relay import ask_turn
@@ -1930,7 +1930,7 @@ async def _record_viewer_ai(thread_id: str, data: dict[str, Any]) -> None:
     残せなくてもビューアの操作は止めない。
     """
     try:
-        from chainlit.data import get_data_layer
+        from ..ui.internals import get_data_layer
 
         layer = get_data_layer()
         add = getattr(layer, "add_viewer_ai_log", None)

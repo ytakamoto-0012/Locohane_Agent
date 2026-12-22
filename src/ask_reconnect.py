@@ -159,8 +159,8 @@ def install(revoked_check: Callable[[Any], bool] | None = None) -> None:
         _revoked_check = revoked_check
     if _installed:
         return
-    from chainlit.action import Action
-    from chainlit.emitter import ChainlitEmitter
+    from .ui import Action
+    from .ui.internals import ChainlitEmitter
 
     original_emit_call = ChainlitEmitter.emit_call
     original_send_element = ChainlitEmitter.send_element

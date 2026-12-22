@@ -11,7 +11,7 @@ import traceback
 from dataclasses import dataclass
 from pathlib import Path
 
-import chainlit as cl
+from .. import ui as cl
 
 from . import _state
 from ._proc_tree import kill_process_tree, run_with_timeout

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 
-import chainlit as cl
+from .. import ui as cl
 
 logger = logging.getLogger(__name__)
 

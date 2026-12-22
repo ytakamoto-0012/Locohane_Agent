@@ -116,7 +116,7 @@ def current_draft_user() -> str | None:
     送出するため、その場合も含めて判定できなければ None（＝ドラフト無し）。
     """
     try:
-        import chainlit as cl  # noqa: PLC0415 (tests 等で chainlit 文脈が無い場合に備えて遅延import)
+        from . import ui as cl  # noqa: PLC0415 (tests 等で chainlit 文脈が無い場合に備えて遅延import)
 
         user = cl.user_session.get(SESSION_USER_KEY)
     except Exception:  # noqa: BLE001 (ChainlitContextException を含むセッション文脈外の全般)

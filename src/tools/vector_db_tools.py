@@ -36,7 +36,7 @@ def _unexpected_error(tool_name: str, e: Exception) -> str:
 def _chat_owner() -> str:
     """会話のユーザー（生成の台帳 token_usage_monthly と同じ thread_store.resolve_owner の名前）。セッション外は匿名。"""
     try:
-        from chainlit.context import context as cl_context  # noqa: PLC0415 - evals・テストでは文脈が無い
+        from ..ui import context as cl_context  # noqa: PLC0415 - evals・テストでは文脈が無い
 
         user = cl_context.session.user
     except Exception:  # noqa: BLE001 - ChainlitContextException を含むセッション文脈外

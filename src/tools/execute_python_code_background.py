@@ -5,7 +5,7 @@ from __future__ import annotations
 from langchain_core.tools import tool
 from pathlib import Path
 import asyncio
-import chainlit as cl
+from .. import ui as cl
 import logging
 import tempfile
 import time

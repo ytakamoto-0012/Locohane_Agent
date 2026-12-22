@@ -3,7 +3,7 @@ src.tools のツール群（run_script / execute_python_code / AskUserQuestion /
 ask_user_choice / create_plan / approve_plan / update_task_progress）を
 そのまま ainvoke できるようにする。
 
-src.tools は `import chainlit as cl` 済みだが、`cl.xxx` への参照は
+src.tools は `from .. import ui as cl`（src/ui）で読み込み済みだが、`cl.xxx` への参照は
 呼び出し時に解決される（モジュール属性ルックアップ）ため、install() を
 src.tools の関数を呼ぶより前に一度実行しておけば十分。差し替えは
 tools.py が実際に使っている範囲（user_session / AskActionMessage /
@@ -17,13 +17,13 @@ cl.Action はコンストラクタが副作用を持たないためそのまま�
 不十分で、init_tools() 実行後に get_all_tools() の戻り値へ対して呼ぶ必要が
 ある。run_case.py 参照）。
 
-1プロセス=1ケース実行という前提のため、元の chainlit 属性へ戻す処理は
+1プロセス=1ケース実行という前提のため、元の src.ui の属性へ戻す処理は
 用意しない（run_case.py はケースごとに新規プロセスとして起動される）。
 """
 
 from __future__ import annotations
 
-import chainlit as cl
+from src import ui as cl
 
 _state = {"auto_approve": True, "scripted_text_answers": [], "scripted_choice_answers": []}
 
@@ -200,7 +200,7 @@ class _FakeMessage:
 def install(
     auto_approve: bool = True, scripted_text_answers: list[str] | None = None, scripted_choice_answers: list[str] | None = None
 ) -> None:
-    """chainlit モジュールの属性をヘッドレス用スタブへ差し替える。
+    """src.ui モジュールの属性をヘッドレス用スタブへ差し替える。
 
     run_case.py の冒頭、src.tools の関数を呼ぶより前に一度だけ呼ぶ。
 

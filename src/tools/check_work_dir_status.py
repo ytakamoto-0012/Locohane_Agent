@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from langchain_core.tools import tool
 from pathlib import Path
-import chainlit as cl
+from .. import ui as cl
 import json
 import os
 import uuid

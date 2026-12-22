@@ -32,7 +32,7 @@ import os
 import re
 from pathlib import Path
 
-import chainlit as cl
+from .. import ui as cl
 from langchain_core.messages import AIMessage, ToolMessage
 
 from . import _state

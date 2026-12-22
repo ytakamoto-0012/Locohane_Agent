@@ -50,7 +50,7 @@ import contextlib
 import logging
 from typing import Any, AsyncIterator, Awaitable, Callable
 
-import chainlit as cl
+from . import ui as cl
 
 # thread_id -> [ロック, 使用中・待機中の数]。ask系ツールの質問を1スレッドにつき1つずつ出すためのロック（ask_turn 参照）。
 _ASK_LOCKS: dict[str, list] = {}
@@ -156,8 +156,8 @@ def dispatch_to_live_viewers(thread_id: str) -> None:
     （src/thread_store.py の _current_owner と同じ方針）。
     """
     try:
-        from chainlit.context import init_ws_context
-        from chainlit.session import ws_sessions_sid
+        from .ui.internals import init_ws_context
+        from .ui.internals import ws_sessions_sid
 
         current = cl.context.session
         others = [

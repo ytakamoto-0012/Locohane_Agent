@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from langchain_core.tools import tool
-import chainlit as cl
+from .. import ui as cl
 import json
 
 from .. import path_memory

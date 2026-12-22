@@ -63,7 +63,7 @@ os.environ.setdefault("LANGSMITH_TRACING", "false")
 # （admin/supervisor.py 参照）。未設定（app.bat で直接起動した場合を含む）なら
 # instances/<LOCOHANE_INSTANCE、既定 default>/.env を使うため、app.bat 起動でも管理ツール
 # 経由の起動と同じ挙動になる（README_DETAIL.md「.envとユーザー管理」参照）。
-# 必ず `import chainlit as cl`（直後、chainlitが自身のモジュール読み込み時に
+# 必ず `from src import ui as cl`（直後、src/ui が chainlit を import する。chainlitが自身のモジュール読み込み時に
 # プロジェクト直下の .env を override=False で読む）より前に、override=True で
 # 読むこと。これにより「インスタンスの.env > OS環境変数 > プロジェクト直下.env」
 # の優先度になる。
@@ -82,12 +82,10 @@ _load_dotenv(_instance_env_path, override=True)
 import uuid
 
 import aiosqlite
-import chainlit as cl
-from chainlit.config import FILES_DIRECTORY as CHAINLIT_FILES_DIRECTORY
-from chainlit.context import ChainlitContextException
-from chainlit.input_widget import TextInput
-from chainlit.session import WebsocketSession
-from chainlit.utils import utc_now
+from src import ui as cl
+from src.ui import ChainlitContextException, TextInput
+from src.ui.internals import FILES_DIRECTORY as CHAINLIT_FILES_DIRECTORY
+from src.ui.internals import WebsocketSession, utc_now
 from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage, ToolMessage
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.errors import GraphRecursionError
@@ -389,7 +387,7 @@ def _make_relayed_emit(session, thread_id: str, original_emit):
     有無に関わらず従来通り機能する。中継はあくまで「今まさに開いている」
     セッションへのライブ配送のみを担う。
     """
-    from chainlit.session import ws_sessions_sid
+    from src.ui.internals import ws_sessions_sid
 
     def relayed_emit(event, data):
         if event in _RELAYED_EMIT_EVENTS:
@@ -847,7 +845,7 @@ def _patch_chainlit_authenticate_user() -> None:
     どれも chainlit.auth.get_current_user から同じモジュールの authenticate_user を呼ぶ（呼ぶときに名前で引く）。
     ここを包めば、使えなくなったログインはどの経路でも 401 になり、画面を再読み込みするとログイン画面に戻る。
     """
-    import chainlit.auth as cl_auth
+    from src.ui.internals import auth_module as cl_auth
     from fastapi import HTTPException
 
     original = cl_auth.authenticate_user
@@ -941,7 +939,7 @@ def _patch_chainlit_anonymous_resume() -> None:
     ここで補うのは、あくまで resume_thread() 内の truthy性チェックを
     通すためだけの最小限の処置。
     """
-    import chainlit.socket as _cl_socket
+    from src.ui.internals import socket_module as _cl_socket
 
     _original_resume_thread = _cl_socket.resume_thread
 
@@ -981,7 +979,7 @@ def _patch_chainlit_disable_disconnect_thread_touch() -> None:
     ため丸ごと no-op化しても実害が無く、意図した通り「実際に会話が進んだ
     ときだけ updated_at が動く」に戻せる。
     """
-    import chainlit.socket as _cl_socket
+    from src.ui.internals import socket_module as _cl_socket
 
     async def _persist_user_session_disabled(thread_id: str, metadata: dict) -> None:
         return None
@@ -1040,7 +1038,7 @@ def _patch_chainlit_websocket_ping_timeout() -> None:
     インスタンス生成後でも書き換えられる（sio生成はchainlitのモジュール
     import時点で完了済みなので、on_app_startup時点で確実に上書きできる）。
     """
-    from chainlit.socket import sio as _sio
+    from src.ui.internals import sio as _sio
 
     _sio.eio.ping_interval = _config.websocket_ping_interval_seconds
     _sio.eio.ping_timeout = _config.websocket_ping_timeout_seconds
@@ -1111,7 +1109,7 @@ def _patch_chainlit_ignore_ui_action_first_interaction() -> None:
     フラッシュ・命名される。UIボタンだけクリックして一度もチャットしなかった
     セッションでは、会話は一切永続化されない（元々の望ましい挙動）。
     """
-    import chainlit.emitter as _cl_emitter
+    from src.ui.internals import emitter_module as _cl_emitter
 
     _original_flush_thread_queues = _cl_emitter.ChainlitEmitter.flush_thread_queues
 
@@ -1129,8 +1127,8 @@ def _patch_chainlit_ignore_ui_action_first_interaction() -> None:
 
 
 if _config.thread_store_enabled:
-    from chainlit.auth import get_current_user as _cl_get_current_user
-    from chainlit.server import app as _chainlit_asgi_app
+    from src.ui.internals import get_current_user as _cl_get_current_user
+    from src.ui.internals import asgi_app as _chainlit_asgi_app
     from fastapi import Depends, HTTPException
     from fastapi.responses import FileResponse
     from pydantic import BaseModel
@@ -1479,8 +1477,8 @@ def _register_user_injection_route() -> None:
     依存しない。_locohane_inject_into_thread の docstring 参照）。Chainlit の SPA catch-all より
     前へ並べ替えるのは、他のルートと同じ理由（_reorder_locohane_routes_before_spa_catchall 参照）。
     """
-    from chainlit.auth import get_current_user as _cl_get_current_user
-    from chainlit.server import app as _chainlit_asgi_app
+    from src.ui.internals import get_current_user as _cl_get_current_user
+    from src.ui.internals import asgi_app as _chainlit_asgi_app
     from fastapi import Depends, HTTPException
 
     routes_before = len(_chainlit_asgi_app.router.routes)
@@ -1581,8 +1579,8 @@ def _register_cad_viewer_data_route() -> None:
     今そのスレッドを生成中か」で行う（ビューアの答えを待つ間、そのターンは生成中のまま）。
     他の所有者のものでも、無いものと同じ 404 を返す（存在を漏らさない）。
     """
-    from chainlit.auth import get_current_user as _cl_get_current_user
-    from chainlit.server import app as _chainlit_asgi_app
+    from src.ui.internals import get_current_user as _cl_get_current_user
+    from src.ui.internals import asgi_app as _chainlit_asgi_app
     from fastapi import Depends, HTTPException
     from starlette.responses import FileResponse
 
@@ -1617,8 +1615,8 @@ def _collect_runtime_status() -> dict:
     WebsocketSession を ws_sessions_id に残すため、Socket.IO の接続状態で
     「今つながっているか」を判定する。
     """
-    from chainlit.server import sio
-    from chainlit.session import ws_sessions_id
+    from src.ui.internals import sio
+    from src.ui.internals import ws_sessions_id
 
     sessions = []
     for session in list(ws_sessions_id.values()):
@@ -1890,7 +1888,7 @@ def _register_instance_settings_route() -> None:
     先頭）に差し込んで横取りする（catch-all との順序問題は
     _reorder_locohane_routes_before_spa_catchall のコメント参照）。
     """
-    from chainlit.server import app as _asgi_app
+    from src.ui.internals import asgi_app as _asgi_app
     from fastapi import HTTPException
     from fastapi.responses import FileResponse, PlainTextResponse
 
@@ -2369,10 +2367,10 @@ def _patch_chainlit_connection_successful_task_end() -> None:
     が立っている場合（＝/thread/{id}ページを新規に開いた場合）にしかこれを
     送らないため、単なる裏側での切断→再接続ではこの経路を通らない。
     """
-    from chainlit.data import get_data_layer
-    from chainlit.socket import connection_successful as _original_connection_successful
-    from chainlit.socket import init_ws_context as _init_ws_context
-    from chainlit.socket import sio as _sio
+    from src.ui.internals import get_data_layer
+    from src.ui.internals import connection_successful as _original_connection_successful
+    from src.ui.internals import init_ws_context as _init_ws_context
+    from src.ui.internals import sio as _sio
 
     @_sio.on("connection_successful")  # pyright: ignore [reportOptionalCall]
     async def _connection_successful_fixed(sid: str) -> None:
@@ -2431,10 +2429,10 @@ def _register_socket_lifecycle_logging() -> None:
     再接続のたびに呼ぶ）。ここではその相関確認・診断のため、接続イベント
     自体をログするに留める（動作への影響は無い）。
     """
-    from chainlit.session import WebsocketSession as _WebsocketSession
-    from chainlit.socket import connect as _original_connect
-    from chainlit.socket import disconnect as _original_disconnect
-    from chainlit.socket import sio as _sio
+    from src.ui.internals import WebsocketSession as _WebsocketSession
+    from src.ui.internals import connect as _original_connect
+    from src.ui.internals import disconnect as _original_disconnect
+    from src.ui.internals import sio as _sio
 
     logger = logging.getLogger(__name__)
 

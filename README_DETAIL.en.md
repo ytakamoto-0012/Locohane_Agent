@@ -477,6 +477,7 @@ Locohane/
 │   ├── mcp_client.py        # MCP server connection (stdio), tool conversion
 │   ├── chat_log.py          # recording conversation logs in text files
 │   ├── thread_store.py      # conversation thread list (left sidebar), lightweight store for resuming
+│   ├── ui/                  # the gateway to the chat UI; the only place that imports chainlit (migration design: ui/DESIGN.md)
 │   ├── plan_persist.py      # persisting plan/plan_approved changes to thread_store immediately without waiting for the turn to finish
 │   ├── ask_relay.py         # state that hands over waiting for responses to approve_plan/AskUserQuestion/ask_user_choice to another session after switching threads
 │   ├── ask_reconnect.py     # patch that resends pending questions (buttons, input box) to the new connection after a WebSocket reconnect of the same session

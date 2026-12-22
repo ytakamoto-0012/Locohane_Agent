@@ -8,7 +8,7 @@ from langchain_core.messages import ToolMessage
 from langchain_core.tools import BaseTool
 from pydantic import Field, create_model
 from langgraph.prebuilt import ToolNode
-import chainlit as cl
+from .. import ui as cl
 import logging
 
 from .. import skill_drafts

@@ -14,7 +14,7 @@ def _session_draft_names() -> list[str]:
     その場合は空（evals 等。ドラフトは見えない）。
     """
     try:
-        import chainlit as cl  # noqa: PLC0415
+        from .. import ui as cl  # noqa: PLC0415
 
         return list(cl.user_session.get("visible_draft_names") or [])
     except Exception:  # noqa: BLE001 (セッション文脈外)

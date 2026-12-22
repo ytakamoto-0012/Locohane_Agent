@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import chainlit as cl
+from .. import ui as cl
 
 from . import _state
 from ._state import _duplicate_guard_session_key

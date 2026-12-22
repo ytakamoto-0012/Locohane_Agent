@@ -714,7 +714,7 @@ async def _run(
         # 読み取り結果JSONの置き場）が "_no_session" 由来の固定名になり、すべての eval
         # 実行で同じフォルダが使い回されていた（前回の実行の thread note を読んで
         # 委譲を省いた実例: 2026-11-03 の system_prompt_scale/011 の再実行）。
-        import chainlit as cl
+        from src import ui as cl
 
         cl.user_session.set("thread_id", thread_id)
         # recursion_limit を明示指定する。省略すると LangGraph のデフォルト（25）が

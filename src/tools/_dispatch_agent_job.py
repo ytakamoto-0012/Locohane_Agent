@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 import asyncio
-import chainlit as cl
+from .. import ui as cl
 import logging
 import time
 import traceback

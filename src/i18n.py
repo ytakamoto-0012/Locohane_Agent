@@ -16,7 +16,7 @@ admin/static/i18n.js が持つ（言語の決め方は3者で揃える）。
 
 from __future__ import annotations
 
-import chainlit as cl
+from . import ui as cl
 
 SUPPORTED_LANGUAGES = ("ja", "en")
 DEFAULT_LANGUAGE = "ja"

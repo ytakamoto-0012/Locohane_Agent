@@ -21,7 +21,7 @@ import os
 import threading
 from pathlib import Path
 
-import chainlit as cl
+from .. import ui as cl
 from langchain_core.tools import tool
 
 from .. import skill_drafts

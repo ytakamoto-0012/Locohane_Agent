@@ -69,7 +69,7 @@ grep_tool(Grep) は読み込み系ツールのため、パスの制限は行わ�
 from __future__ import annotations
 
 import asyncio  # noqa: F401 - テストが monkeypatch.setattr(tools.asyncio, ...) で参照する
-import chainlit as cl  # noqa: F401 - テストが monkeypatch.setattr(tools.cl, ...) で参照する
+from .. import ui as cl  # noqa: F401 - テストが monkeypatch.setattr(tools.cl, ...) で参照する
 
 from . import registry
 from ._dispatch_agent_job import cancel_dispatch_agent_jobs_for_thread

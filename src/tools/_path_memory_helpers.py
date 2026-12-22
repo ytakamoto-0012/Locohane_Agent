@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import chainlit as cl
+from .. import ui as cl
 import re
 from pathlib import Path
 
