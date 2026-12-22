@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { BACKEND_URL } from '../chainlitClient';
+import { BACKEND_URL } from '../chat';
 import { useI18n } from '../i18n';
 import { ThemePicker } from './ThemePicker';
 import { Icon } from './Icon';

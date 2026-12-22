@@ -191,12 +191,6 @@ async def project_settings(current_user: CurrentUser):
     return {"dataPersistence": get_data_layer() is not None, "threadResumable": bool(config.code.on_chat_resume)}
 
 
-@router.post("/set-session-cookie")
-async def set_session_cookie():
-    """何もしない。@chainlit/react-client が接続のたびに呼ぶため、エラーにしないだけ（段階 3 で無くす）。"""
-    return {"message": "Session cookie set"}
-
-
 # --- セッションへの操作 ---
 
 

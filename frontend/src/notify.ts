@@ -11,7 +11,7 @@
 // 2〜4 は権限不要で HTTP でも動く。どれもタブを見ていないとき（非表示・別ウィンドウに
 // フォーカス）だけ出し、タブに戻ったら元に戻す。
 import { useEffect, useRef } from 'react';
-import { useChatData } from '@chainlit/react-client';
+import { useChatData } from './chat';
 import { useI18n } from './i18n';
 
 const STORAGE_KEY = 'la-notify';

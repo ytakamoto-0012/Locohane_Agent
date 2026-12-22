@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { IStep } from '@chainlit/react-client';
+import type { IStep } from '../chat';
 import { useI18n } from '../i18n';
 import { StepList } from './StepList';
 import { TokenUsageCard } from './TokenUsageCard';

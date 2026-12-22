@@ -1,7 +1,5 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactElement } from 'react';
-import { useRecoilValue } from 'recoil';
-import { ChainlitContext, sessionIdState, useChatData, type IAction } from '@chainlit/react-client';
-import { BACKEND_URL } from '../chainlitClient';
+import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactElement } from 'react';
+import { BACKEND_URL, chatApi, sessionIdState, useChatData, useValue, type IAction } from '../chat';
 import { useI18n } from '../i18n';
 import type { MessageKey } from '../i18n/messages';
 import {
@@ -736,7 +734,7 @@ const ALIGN_POLL_MS = 400;
 
 /** 位置合わせの進み具合の問い合わせ（cancel: true なら計算を止める）。 */
 function alignStatusAction(payload: { save_id: string; cancel?: boolean }): IAction {
-  return { id: '', name: 'cad_viewer_align_status', payload, label: '', tooltip: '', forId: '', onClick: () => {} };
+  return { id: '', name: 'cad_viewer_align_status', payload, label: '', tooltip: '', forId: '' };
 }
 
 const PANEL_THRESHOLD_DEFAULT = 0.01;
@@ -863,8 +861,7 @@ function CadViewerPanel({
   onSwap
 }: PanelProps) {
   const { t } = useI18n();
-  const client = useContext(ChainlitContext);
-  const sessionId = useRecoilValue(sessionIdState);
+  const sessionId = useValue(sessionIdState);
   // ビューア用データ。CAD のゼブラ・曲率のデータを開くときに作らなかったとき（analysisDeferred）は、ゼブラ・曲率等を選んだら
   // backend に作らせて取り直したデータに置き換える（面・エッジ・頂点・部品の ID は同じ。loadSurfaceAnalysis）。
   const [data, setData] = useState(initialData);
@@ -968,9 +965,9 @@ function CadViewerPanel({
   const callViews = async (payload: Record<string, unknown>): Promise<boolean> => {
     setSavedViewsBusy(true);
     setSavedViewsError('');
-    const action: IAction = { id: '', name: 'cad_viewer_views', payload, label: '', tooltip: '', forId: '', onClick: () => {} };
+    const action: IAction = { id: '', name: 'cad_viewer_views', payload, label: '', tooltip: '', forId: '' };
     try {
-      const r = (await client.callAction(action, sessionId))?.response;
+      const r = (await chatApi.callAction(action, sessionId))?.response;
       if (!r?.ok) {
         setSavedViewsError(String(r?.error ?? t('cad.views.failed')));
         return false;
@@ -2218,11 +2215,10 @@ function CadViewerPanel({
       payload: { save_id: saveId, tolerance },
       label: '',
       tooltip: '',
-      forId: '',
-      onClick: () => {}
+      forId: ''
     };
     try {
-      const res = await client.callAction(action, sessionId);
+      const res = await chatApi.callAction(action, sessionId);
       const r = res?.response;
       if (!r?.ok) {
         setSewState({ kind: 'error', message: String(r?.error ?? t('cad.sewFailed')) });
@@ -2262,11 +2258,10 @@ function CadViewerPanel({
       payload: { save_id: saveId },
       label: '',
       tooltip: '',
-      forId: '',
-      onClick: () => {}
+      forId: ''
     };
     try {
-      const res = await client.callAction(action, sessionId);
+      const res = await chatApi.callAction(action, sessionId);
       const r = res?.response;
       if (!r?.ok) {
         setAnalysisLoad({ kind: 'error', message: String(r?.error ?? t('cad.analysisLoadFailed')) });
@@ -2340,11 +2335,10 @@ function CadViewerPanel({
       payload: { save_id: saveId, op, models: targets },
       label: '',
       tooltip: '',
-      forId: '',
-      onClick: () => {}
+      forId: ''
     };
     try {
-      const r = (await client.callAction(action, sessionId))?.response;
+      const r = (await chatApi.callAction(action, sessionId))?.response;
       if (!r?.ok) {
         const message = String(r?.error ?? t('cad.normalsFailed'));
         setNormalsState({ kind: 'error', message });
@@ -2394,9 +2388,9 @@ function CadViewerPanel({
       return { ok: false, message: t('cad.screenshotFailed') };
     }
     setShotState({ kind: 'busy' });
-    const action: IAction = { id: '', name: 'cad_viewer_screenshot', payload: { save_id: saveId, image, label }, label: '', tooltip: '', forId: '', onClick: () => {} };
+    const action: IAction = { id: '', name: 'cad_viewer_screenshot', payload: { save_id: saveId, image, label }, label: '', tooltip: '', forId: '' };
     try {
-      const r = (await client.callAction(action, sessionId))?.response;
+      const r = (await chatApi.callAction(action, sessionId))?.response;
       if (!r?.ok) {
         const message = String(r?.error ?? t('cad.screenshotFailed'));
         setShotState({ kind: 'error', message });
@@ -2620,11 +2614,10 @@ function CadViewerPanel({
       payload: { save_id: saveId, colors: colorChanges(), ...viewState(), format: saveFormatNow, model: saveModel, aligned: saveAligned, step_schema: stepSchema },
       label: '',
       tooltip: '',
-      forId: '',
-      onClick: () => {}
+      forId: ''
     };
     try {
-      const res = await client.callAction(action, sessionId);
+      const res = await chatApi.callAction(action, sessionId);
       const r = res?.response;
       if (r?.ok)
         setSaveState({
@@ -2659,7 +2652,7 @@ function CadViewerPanel({
         await new Promise((r) => setTimeout(r, ALIGN_POLL_MS));
         if (!polling) return;
         try {
-          const st = (await client.callAction(alignStatusAction({ save_id: saveId }), sessionId))?.response;
+          const st = (await chatApi.callAction(alignStatusAction({ save_id: saveId }), sessionId))?.response;
           // 計算を終えて結果を書いている間（running のまま段階が空）は、表示を「準備中」に戻さない。
           if (polling && st?.ok && st.running && st.stage)
             setAlignState((cur) =>
@@ -2692,11 +2685,10 @@ function CadViewerPanel({
       },
       label: '',
       tooltip: '',
-      forId: '',
-      onClick: () => {}
+      forId: ''
     };
     try {
-      const res = await client.callAction(action, sessionId);
+      const res = await chatApi.callAction(action, sessionId);
       polling = false;
       const r = res?.response;
       if (r?.cancelled) {
@@ -2752,10 +2744,10 @@ function CadViewerPanel({
     setCurvDiffState({ kind: 'busy' });
     // 前の位置で求めた ① の曲率で差を描かない（取り直す間は ②③④ も灰色）。
     setBaseCurvAt([]);
-    const action: IAction = { id: '', name: 'cad_viewer_curvature_ref', payload: { save_id: saveId, models }, label: '', tooltip: '', forId: '', onClick: () => {} };
+    const action: IAction = { id: '', name: 'cad_viewer_curvature_ref', payload: { save_id: saveId, models }, label: '', tooltip: '', forId: '' };
     void (async () => {
       try {
-        const r = (await client.callAction(action, sessionId))?.response;
+        const r = (await chatApi.callAction(action, sessionId))?.response;
         if (!alive) return;
         if (!r?.ok) {
           setCurvDiffState({ kind: 'error', message: String(r?.error ?? t('cad.align.failedUnknown')) });
@@ -2783,7 +2775,7 @@ function CadViewerPanel({
   // 位置合わせの「キャンセル」: backend の計算を止める（止まると cad_viewer_align が cancelled を返す）。
   const cancelAlign = () => {
     if (!saveId) return;
-    void client.callAction(alignStatusAction({ save_id: saveId, cancel: true }), sessionId).catch(() => {});
+    void chatApi.callAction(alignStatusAction({ save_id: saveId, cancel: true }), sessionId).catch(() => {});
   };
   // データムを拾い始める（null でやめる）。ほかのクリックで点を拾うモード（計測・回転中心・ゼブラの基準点）はやめる。
   const pickDatum = (name: DatumName | null) => {
@@ -3568,8 +3560,8 @@ function CadViewerPanel({
           }
           case 'saved_view': {
             await commit();
-            const action: IAction = { id: '', name: 'cad_viewer_views', payload: { op: 'list' }, label: '', tooltip: '', forId: '', onClick: () => {} };
-            const r = (await client.callAction(action, sessionId))?.response;
+            const action: IAction = { id: '', name: 'cad_viewer_views', payload: { op: 'list' }, label: '', tooltip: '', forId: '' };
+            const r = (await chatApi.callAction(action, sessionId))?.response;
             if (!r?.ok) {
               // 読めなかったときは今の一覧を空で上書きせず、「保存した設定が無い」とも言わない（読めなかったと返す）。
               lines.push(`${n}: error: could not read the saved views (${String(r?.error ?? 'no answer')})`);
@@ -4261,12 +4253,11 @@ function CadViewerPanel({
       },
       label: '',
       tooltip: '',
-      forId: '',
-      onClick: () => {}
+      forId: ''
     };
     const clears = aiClears.current;
     try {
-      const r = (await client.callAction(action, sessionId))?.response;
+      const r = (await chatApi.callAction(action, sessionId))?.response;
       // 要約した件数は失敗の答えにも付く（要約した後で AI を呼べなかったとき）。
       if (typeof r?.log_base === 'number' && r.log_base >= 0 && aiClears.current === clears) aiLogBase.current = r.log_base;
       if (!r?.ok) return { ok: false, error: String(r?.error ?? t('cad.ai.failedUnknown')) };
@@ -4293,11 +4284,10 @@ function CadViewerPanel({
       payload: { files: ids },
       label: '',
       tooltip: '',
-      forId: '',
-      onClick: () => {}
+      forId: ''
     };
     try {
-      const r = (await client.callAction(action, sessionId))?.response;
+      const r = (await chatApi.callAction(action, sessionId))?.response;
       if (!r?.ok || typeof r.text !== 'string') return { ok: false, error: String(r?.error ?? t('cad.ai.failedUnknown')) };
       return { ok: true, text: r.text };
     } catch (err) {

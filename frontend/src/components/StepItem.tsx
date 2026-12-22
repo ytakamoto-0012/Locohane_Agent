@@ -1,5 +1,5 @@
 import { memo, useState } from 'react';
-import type { IStep } from '@chainlit/react-client';
+import type { IStep } from '../chat';
 import { useI18n, type MessageKey } from '../i18n';
 import { stepDisplayLabel } from '../utils/stepLabel';
 

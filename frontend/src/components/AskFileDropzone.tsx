@@ -1,11 +1,10 @@
 import { useRef, useState } from 'react';
-import { useChatData, useChatInteract } from '@chainlit/react-client';
+import { chatApi, sessionIdState, useChatData } from '../chat';
 import { useI18n } from '../i18n';
 
 /** ask_user系のファイル要求(spec.type==='file')に応答するドロップゾーン。 */
 export function AskFileDropzone() {
   const { askUser } = useChatData();
-  const { uploadFile } = useChatInteract();
   const { t } = useI18n();
   const [uploading, setUploading] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -22,9 +21,10 @@ export function AskFileDropzone() {
 
     const fileList = Array.from(files);
     const promises = fileList.map((file, index) => {
-      const { promise } = uploadFile(
+      const { promise } = chatApi.uploadFile(
         file,
         (p) => setProgress((prev) => Math.max(prev, (p + index * 100) / fileList.length)),
+        sessionIdState.get(),
         askUser.parentId
       );
       return promise;

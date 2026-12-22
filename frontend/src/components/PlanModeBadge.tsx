@@ -1,6 +1,5 @@
-import { useContext, useState } from 'react';
-import { useRecoilValue } from 'recoil';
-import { ChainlitContext, sessionIdState, type IAction, type IStep } from '@chainlit/react-client';
+import { useState } from 'react';
+import { chatApi, sessionIdState, useValue, type IAction, type IStep } from '../chat';
 import { useI18n } from '../i18n';
 import { PLAN_PREFIX } from '../utils/messageTree';
 
@@ -15,8 +14,7 @@ interface PlanPayload {
  * サーバー側が判断する。計画が無い場合はクリック不可）。
  */
 export function PlanModeBadge({ step }: { step: IStep | undefined }) {
-  const client = useContext(ChainlitContext);
-  const sessionId = useRecoilValue(sessionIdState);
+  const sessionId = useValue(sessionIdState);
   const { t } = useI18n();
   const [pending, setPending] = useState(false);
 
@@ -41,11 +39,10 @@ export function PlanModeBadge({ step }: { step: IStep | undefined }) {
       payload: {},
       label: '',
       tooltip: '',
-      forId: '',
-      onClick: () => {}
+      forId: ''
     };
     try {
-      await client.callAction(action, sessionId);
+      await chatApi.callAction(action, sessionId);
     } finally {
       setPending(false);
     }

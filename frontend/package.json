@@ -10,14 +10,13 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@chainlit/react-client": "^0.4.2",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-markdown": "^10.1.0",
-    "recoil": "^0.7.7",
     "rehype-raw": "^7.0.0",
     "rehype-sanitize": "^6.0.0",
     "remark-gfm": "^4.0.1",
+    "socket.io-client": "^4.8.4",
     "three": "^0.187.0",
     "uuid": "^14.0.2"
   },
@@ -31,10 +30,5 @@
     "oxlint": "^1.71.0",
     "typescript": "~6.0.2",
     "vite": "^8.3.5"
-  },
-  "overrides": {
-    "@chainlit/react-client": {
-      "uuid": "^11.1.1"
-    }
   }
 }

@@ -32,6 +32,11 @@ async def llm(req):
     call=None; text='こんにちは。模擬の返答です。'; delay=0.02
     if tools and last['role']!='tool' and users and 'CHOICE' in users[-1]:
         call={'index':0,'id':'call_1','type':'function','function':{'name':'ask_user_choice','arguments':json.dumps({'question':'どちら?','choices':['A','B']})}}
+    elif tools and last['role']!='tool' and users and 'FORM' in users[-1]:
+        call={'index':0,'id':'call_2','type':'function','function':{'name':'AskUserQuestion','arguments':json.dumps({'question':'何を?','labels':['名前','数量']})}}
+    elif tools and last['role']!='tool' and users and 'CAD' in users[-1]:
+        call={'index':0,'id':'call_3','type':'function','function':{'name':'show_cad_viewer','arguments':json.dumps({'question':'形を確認','code':'import cadquery as cq\nresult = cq.Workplane().box(10, 20, 30)'})}}
+    elif 'LANG' in (users or [''])[-1]: text='言語指示: '+' '.join(sorted(set(re.findall(r'(?:Respond|Answer|Reply|respond|answer|reply)[^.\n]{0,40}(?:Japanese|English)',' '.join(txt(m) for m in ms if m['role']=='system')))))[:200]
     elif last['role']=='tool': text='結果: '+txt(last)[:200]
     elif users and 'SLOW' in users[-1]: text='ゆっくり'*40; delay=0.1
     def ch(d,f=None): return {'id':'x','object':'chat.completion.chunk','created':1,'model':'m','choices':[{'index':0,'delta':d,'finish_reason':f}]}
@@ -56,6 +61,7 @@ def shape(d,k=''):
     if isinstance(d,dict): return {x:shape(d[x],x) for x in sorted(d)}
     if isinstance(d,list): return [shape(x) for x in d[:3]]
     if k in('type','name','interaction','status','isError') : return UID.sub('<id>',str(d))
+    if k=='output' and isinstance(d,str): return re.sub(r'\d+','0',UID.sub('<id>',re.sub(r'data_(old|new)','data',d)))[:60]
     return type(d).__name__
 
 class Client:
@@ -67,9 +73,10 @@ class Client:
         @s.io.on('ask')
         async def ask(d):
             s.ev.append(('ask',d)); await asyncio.sleep(.3 if s.answer else 99)
+            if d['spec']['type']=='element': return {'submitted':True,'values':['x','3']}
             return next((x for e,x in reversed(s.ev) if e=='action' and x['name']=='choice_0'),None)
     async def go(s):
-        await s.io.connect(f'http://127.0.0.1:{s.port}',socketio_path='/ws/socket.io',transports=['websocket'],headers={'Cookie':s.cookie} if s.cookie else {},auth={'sessionId':s.sid,'clientType':'webapp','threadId':s.thread or '','userEnv':'{}','chatProfile':''})
+        await s.io.connect(f'http://127.0.0.1:{s.port}',socketio_path='/ws/socket.io',transports=['websocket'],headers={'Cookie':s.cookie} if s.cookie else {},auth={'sessionId':s.sid,'clientType':'webapp','threadId':s.thread or '','userEnv':json.dumps({'LOCOHANE_LANG':'en' if s.cookie else 'ja'}),'chatProfile':''})
         await s.io.emit('connection_successful')
     async def say(s,t):
         await s.io.emit('client_message',{'message':{'id':str(uuid.uuid4()),'threadId':'','name':'user','type':'user_message','output':t,'createdAt':'2026-01-01T00:00:00Z'},'fileReferences':[]})
@@ -100,7 +107,7 @@ kinds=lambda ev:[('events',','.join(sorted({e for e,_ in ev})))]
 
 async def anonymous(res,port,h,get):
     c=Client(port,str(uuid.uuid4())); await c.go(); await asyncio.sleep(1.5); res['01_connect']=summarize(c.ev)
-    for key,msg in (('02_text','hello'),('03_choice','CHOICE')):
+    for key,msg in (('02_text','hello'),('03_choice','CHOICE'),('03_form','FORM')):
         n=len(c.ev); await c.say(msg); ok=await c.until('task_end',n); res[key]=[('finished',str(ok))]+summarize(c.ev[n:])
     tid=next(d['thread_id'] for e,d in c.ev if e=='first_interaction')
     n=len(c.ev); await c.say('SLOW'); await asyncio.sleep(1.2); await c.io.disconnect(); await asyncio.sleep(.5); c.new(); m=len(c.ev); await c.go()
@@ -140,7 +147,7 @@ async def login(res,port,h,get):
     ca,res['login ok']=await signin('user_a','pw-a'); cb,_=await signin('user_b','pw-b'); A,B={'Cookie':ca},{'Cookie':cb}
     res['login no cookie']=await refused(); res['login bad cookie']=await refused(cookie='access_token=xxx')
     res['login user']=[await get('/user',headers=A)]
-    c=Client(port,str(uuid.uuid4()),cookie=ca); await c.go(); await asyncio.sleep(1); await c.say('hello'); ok=await c.until('task_end',0)
+    c=Client(port,str(uuid.uuid4()),cookie=ca); await c.go(); await asyncio.sleep(1); await c.say('hello'); ok=await c.until('task_end',0); await c.say('LANG'); await c.until('task_end',len(c.ev))
     res['login chat']=[('finished',str(ok))]+summarize(c.ev); tid=next(d['thread_id'] for e,d in c.ev if e=='first_interaction')
     res['login own threads']=[await get('/locohane/threads',headers=A)]; res['login foreign threads']=[await get('/locohane/threads',headers=B)]
     res['login foreign thread']=[await get(f'/locohane/threads/{tid}',headers=B)]; res['login foreign resume']=await refused(cookie=cb,thread=tid)
@@ -195,7 +202,7 @@ async def main():
     (ROOT/'old.json').write_text(json.dumps(old,ensure_ascii=False,indent=1),encoding='utf-8'); (ROOT/'new.json').write_text(json.dumps(new,ensure_ascii=False,indent=1),encoding='utf-8')
     diff=0
     for k in old:
-        o,n=[[tuple(x) for x in v[k]] for v in (old,new)]; same=(sorted(o)==sorted(n)) if k=='03_choice' else o==n
+        o,n=[[tuple(x) for x in v[k]] for v in (old,new)]; same=(sorted(o)==sorted(n)) if k[:2]=='03' else o==n
         print('SAME' if same else 'EXPECTED' if k in EXPECTED else 'DIFF',k,len(old[k]),'|',' '.join(str(x[0]) if k[0]=='0' and k[1] in '123' else '='.join(map(str,x))[:110] for x in old[k][:14])[:330])
         diff+=not same and k not in EXPECTED
         if not same: print('   new:',' '.join('='.join(map(str,x))[:110] for x in new[k][:14])[:400])

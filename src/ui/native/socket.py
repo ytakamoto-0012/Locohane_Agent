@@ -54,6 +54,15 @@ async def resume_thread(session: WebsocketSession) -> ThreadDict | None:
     return thread
 
 
+def _user_env(raw: Any) -> dict[str, Any]:
+    """画面が接続時に送る値（JSON。表示言語など）。壊れていれば空にする。"""
+    try:
+        env = json.loads(raw) if isinstance(raw, str) and raw else {}
+    except ValueError:
+        env = {}
+    return env if isinstance(env, dict) else {}
+
+
 async def _authenticate(environ: dict[str, Any], thread_id: str | None) -> tuple[User | PersistedUser, str]:
     """接続してきた利用者を確かめる。使えないログイン・他人の会話なら接続を断る。"""
     user, token = None, None
@@ -102,6 +111,7 @@ async def connect(sid: str, environ: dict[str, Any], auth: dict[str, Any] | None
         socket_id=sid,
         emit=emit,
         emit_call=emit_call,
+        user_env=_user_env(auth.get("userEnv")),
         client_type=auth.get("clientType") or "webapp",
         environ=environ,
         thread_id=thread_id,

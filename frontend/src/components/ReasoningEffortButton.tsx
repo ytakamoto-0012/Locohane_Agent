@@ -1,6 +1,5 @@
-import { useContext, useEffect, useRef, useState } from 'react';
-import { useRecoilValue } from 'recoil';
-import { ChainlitContext, sessionIdState, type IAction } from '@chainlit/react-client';
+import { useEffect, useRef, useState } from 'react';
+import { chatApi, sessionIdState, useValue, type IAction } from '../chat';
 import { useI18n } from '../i18n';
 import { Icon } from './Icon';
 
@@ -30,7 +29,7 @@ function storeReasoningEffort(value: string): void {
 }
 
 function makeAction(name: string, payload: Record<string, unknown>): IAction {
-  return { id: '', name, payload, label: '', tooltip: '', forId: '', onClick: () => {} };
+  return { id: '', name, payload, label: '', tooltip: '', forId: '' };
 }
 
 interface ReasoningEffortButtonProps {
@@ -39,8 +38,7 @@ interface ReasoningEffortButtonProps {
 }
 
 export function ReasoningEffortButton({ disabled = false }: ReasoningEffortButtonProps) {
-  const client = useContext(ChainlitContext);
-  const sessionId = useRecoilValue(sessionIdState);
+  const sessionId = useValue(sessionIdState);
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [value, setValue] = useState(getStoredReasoningEffort);
@@ -73,11 +71,11 @@ export function ReasoningEffortButton({ disabled = false }: ReasoningEffortButto
 
   useEffect(() => {
     if (!open || configValue !== null) return;
-    client
+    chatApi
       .callAction(makeAction('reasoning_effort_info', {}), sessionId)
       .then((res) => setConfigValue(String(res?.response?.default ?? '')))
       .catch(() => setConfigValue(''));
-  }, [open, configValue, client, sessionId]);
+  }, [open, configValue, sessionId]);
 
   const choose = (next: string) => {
     if (disabled) return;

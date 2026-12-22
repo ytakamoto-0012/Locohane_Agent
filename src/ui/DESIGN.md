@@ -20,7 +20,7 @@
 |---|---|---|
 | 1 | Chainlit の参照を `src/ui/` に集める。動作は変えない | 済み |
 | 2 | サーバー側（通信・セッション・Step・質問・HTTP ルート・ログイン）を FastAPI と python-socketio で自前に実装する。通信の形式は今と同じにし、画面は変えない | 済み（既定。`[ui].backend = chainlit` で旧実装へ戻せる） |
-| 3 | 画面側の `@chainlit/react-client`（30 ファイル）を自前のフックに置き換える | 未着手 |
+| 3 | 画面側の `@chainlit/react-client`（30 ファイル）を自前の `frontend/src/chat/` に置き換える（状態管理の `recoil` も外す） | 済み |
 | 4 | 起動コマンド（`app.bat`・`admin/supervisor.py` の `chainlit run`）と依存から Chainlit を外し、`mcp` 2.x と、それに対応する `fastmcp` へ上げる | 未着手 |
 
 段階 4 までは、`config.ini` の `[ui].backend = chainlit` で旧実装へ戻せる（`src/ui/backend.py`）。起動コマンドはどちらも `python -m src.ui app.py`。
@@ -63,7 +63,17 @@ Chainlit にあって画面が使っていないルート（翻訳・スレッ�
   Chainlit では `..` のような ID で置き場の外を消せた。
 - 終了時は自分のセッションのファイルだけを消す。Chainlit は `.files/` 全体を消すので、同時に動く別インスタンスの分も消えた。
 
-### 変えてはいけない動作
+## 段階 3: 画面側（`frontend/src/chat/`）
+
+| ファイル | 内容 |
+|---|---|
+| `connection.ts` | Socket.IO の接続とイベント、発言・質問への回答・停止 |
+| `messages.ts` | 会話の木（Step の入れ子）の更新。変わったものとその親だけを新しいオブジェクトにする |
+| `state.ts`・`store.ts` | 会話の状態と、それを React の外から読み書きするための小さな仕組み。知らせはまとめて出す |
+| `auth.ts` | ログインの状態と `/project/settings` |
+| `api.ts` | HTTP（アップロード・`/project/action`・ファイルの URL） |
+
+## 変えてはいけない動作
 
 - 応答の途中で切断しても処理は続き、再接続すると続きが表示される。
 - 質問への回答待ちは、再接続後も、別のセッションで同じ会話を開いたときも引き継がれる（`src/ask_reconnect.py`・`src/ask_relay.py`）。

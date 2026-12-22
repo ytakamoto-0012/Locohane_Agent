@@ -1,4 +1,4 @@
-import type { IStep } from '@chainlit/react-client';
+import type { IStep } from '../chat';
 import type { MessageKey, Translate } from '../i18n';
 
 const TYPE_LABELS: Record<string, MessageKey> = {

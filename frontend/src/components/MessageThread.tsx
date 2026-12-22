@@ -1,19 +1,19 @@
-import { memo, useContext, useEffect, useState, type ReactNode } from 'react';
-import { useRecoilValue } from 'recoil';
+import { memo, useEffect, useState, type ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeRaw from 'rehype-raw';
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize';
 import {
-  ChainlitContext,
+  chatApi,
   currentThreadIdState,
   elementState,
   resumeThreadErrorState,
   sessionIdState,
   threadIdToResumeState,
+  useValue,
+  type IMessageElement,
   type IStep
-} from '@chainlit/react-client';
-import type { IMessageElement } from '@chainlit/react-client';
+} from '../chat';
 import { useI18n } from '../i18n';
 import { FileLink } from './FileLink';
 import { stepDisplayLabel } from '../utils/stepLabel';
@@ -21,9 +21,8 @@ import { SUBAGENT_MESSAGE_AUTHOR } from '../utils/messageTree';
 import { useAssistantAvatar, useAssistantName } from '../utils/uiConfig';
 
 function MessageElements({ messageId }: { messageId: string }) {
-  const elements = useRecoilValue(elementState);
-  const client = useContext(ChainlitContext);
-  const sessionId = useRecoilValue(sessionIdState);
+  const elements = useValue(elementState);
+  const sessionId = useValue(sessionIdState);
   const messageElements = elements.filter(
     (e): e is IMessageElement & { type: 'file' | 'image' } =>
       e.forId === messageId && (e.type === 'file' || e.type === 'image')
@@ -31,7 +30,7 @@ function MessageElements({ messageId }: { messageId: string }) {
   if (messageElements.length === 0) return null;
 
   const resolveUrl = (e: IMessageElement) =>
-    e.url || (e.chainlitKey ? client.getElementUrl(e.chainlitKey, sessionId) : undefined);
+    e.url || (e.chainlitKey ? chatApi.fileUrl(e.chainlitKey, sessionId) : undefined);
 
   const imageElements = messageElements.filter((e) => e.type === 'image');
   const fileElements = messageElements.filter((e) => e.type === 'file');
@@ -83,7 +82,7 @@ const markdownSanitizeSchema = {
 };
 
 // ストリーミング中は1トークンごとに会話全体が描き直され、表示中の全メッセージの Markdown を毎回
-// 解析し直していた。@chainlit/react-client は変わったメッセージだけを新しいオブジェクトにするため、
+// 解析し直していた。src/chat は変わったメッセージだけを新しいオブジェクトにするため、
 // step が同じなら描き直さない（memo）。
 // assistantName: メインエージェントの回答の上に出す AI の名前（config.ini [persona] name）。未設定のとき・
 // /locohane/ui-config が取れるまでは空で、名前の行を出さない（従来の見た目のまま）。
@@ -195,14 +194,14 @@ function TypingIndicator({
 const RESUME_WAIT_MS = 60_000;
 
 /**
- * 会話一覧から開いた会話（?thread=<id>）を読み込んでいる最中か。@chainlit/react-client は resume_thread を
+ * 会話一覧から開いた会話（?thread=<id>）を読み込んでいる最中か。src/chat は resume_thread を
  * 受け取ると currentThreadId を入れ、失敗すると resumeThreadError を入れるので、どちらも無い間を読み込み中とする
  * （読み込み中に「まだメッセージはありません」と出さないため）。
  */
 function useResumingThread(): boolean {
-  const idToResume = useRecoilValue(threadIdToResumeState);
-  const currentThreadId = useRecoilValue(currentThreadIdState);
-  const resumeError = useRecoilValue(resumeThreadErrorState);
+  const idToResume = useValue(threadIdToResumeState);
+  const currentThreadId = useValue(currentThreadIdState);
+  const resumeError = useValue(resumeThreadErrorState);
   const waiting = !!idToResume && !currentThreadId && !resumeError;
   const [timedOut, setTimedOut] = useState(false);
   useEffect(() => {

@@ -12,7 +12,7 @@ pruneMessages が、実行中に増えていく分を同じ規則で間引く）
   max_side_steps 件（実行中のものは件数に関係なく残す）。
 - 状態を伝えるメッセージ（トークン使用量・作業ディレクトリ・実行計画・定型文・表示件数上限・入力上限・中断）の
   種類ごとの最新の1件（画面は最新の1件しか使わない）。
-- 残した Step の親（Chainlit の run 等）。親が無いと、画面側（@chainlit/react-client の addMessage）が
+- 残した Step の親（Chainlit の run 等）。親が無いと、画面側（frontend/src/chat の addMessage）が
   子を捨ててしまうため。
 """
 

@@ -1,4 +1,4 @@
-import { useChatData } from '@chainlit/react-client';
+import { useChatData } from '../chat';
 
 /**
  * run_script/execute_python_code の実行確認、計画承認(approve_plan)、

@@ -1,7 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useRecoilValue } from 'recoil';
-import { currentThreadIdState, sessionIdState, useAuth, useConfig } from '@chainlit/react-client';
-import { BACKEND_URL } from '../chainlitClient';
+import { BACKEND_URL, currentThreadIdState, sessionIdState, useAuth, useConfig, useValue } from '../chat';
 import { useI18n, type MessageKey } from '../i18n';
 import { useIsMobile } from '../utils/useIsMobile';
 
@@ -326,8 +324,8 @@ export function ChatTutorial({
   const { t } = useI18n();
   const { config } = useConfig();
   const { user } = useAuth();
-  const currentThreadId = useRecoilValue(currentThreadIdState);
-  const sessionId = useRecoilValue(sessionIdState);
+  const currentThreadId = useValue(currentThreadIdState);
+  const sessionId = useValue(sessionIdState);
   const [open, setOpen] = useState(false);
   const [index, setIndex] = useState(0);
   const [collapsed, setCollapsed] = useState(false);

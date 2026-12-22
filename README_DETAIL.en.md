@@ -381,6 +381,7 @@ Locohane/
 │   └── agents/              # additional agent kinds merged into the scan of agents_dir (same names take precedence; currently only README.txt and empty)
 ├── frontend/                # custom React frontend
 │   ├── src/
+│   │   ├── chat/            # communication with the server and conversation state (connection, messages, questions, sign-in; the server side is src/ui/)
 │   │   ├── components/      # UI components (AskFormBar, PlanCard, SidePanel, etc. CadViewerBar and cad/ are the 3D viewer; only cad/CadScene.ts loads three.js, lazily)
 │   │   ├── i18n/            # display language (Japanese/English texts, LanguageProvider, useI18n)
 │   │   └── utils/           # utilities
@@ -3155,7 +3156,7 @@ on the left of the screen, and choosing one resumes it together with LangGraph's
   (past messages are replayed automatically on resume).
 - **While loading**: until `resume_thread` arrives for the opened conversation (`?thread=<id>`), the message area shows
   "Loading the conversation…" instead of "No messages yet" (`useResumingThread` in `frontend/src/components/MessageThread.tsx`:
-  loading lasts until `@chainlit/react-client` sets `currentThreadId` on resume_thread or `resumeThreadError` on failure, at most 60 seconds).
+  loading lasts until `frontend/src/chat/connection.ts` sets `currentThreadId` on resume_thread or `resumeThreadError` on failure, at most 60 seconds).
 - **Enabling resume in anonymous mode**: Chainlit's own `resume_thread()`
   (`chainlit/socket.py`) is designed to return early unconditionally when `session.user` is `None`,
   so in anonymous mode thread resume does not fire.
@@ -4153,8 +4154,8 @@ If you do not want LGPL components, do not install `cadquery` (the 3D viewer can
 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) (regenerate it with
 `tools/gen_licenses.py` when adding dependencies).
 
-The above covers only pip dependencies. The npm dependencies of `frontend/` (react, recoil,
-`@chainlit/react-client`, vite, three (3D viewer), etc., all MIT / Apache 2.0) have been checked manually separately and
+The above covers only pip dependencies. The npm dependencies of `frontend/` (react,
+socket.io-client, vite, three (3D viewer), etc., all MIT / Apache 2.0) have been checked manually separately and
 include no GPL / AGPL / LGPL family licenses, but they are not included in the automatic tally of `tools/gen_licenses.py`
 or in THIRD_PARTY_LICENSES.md. When you add or update npm dependencies,
 check the licenses in `frontend/package-lock.json` separately.

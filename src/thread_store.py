@@ -621,7 +621,7 @@ async def get_thread_detail(
 ) -> ThreadDict | None:
     """再開・表示に使う ThreadDict を組み立てる。
 
-    "id" は必ず引数の thread_id をそのまま返す。@chainlit/react-client の
+    "id" は必ず引数の thread_id をそのまま返す。frontend/src/chat の
     resume_thread ハンドラは thread.id が要求した thread_id と異なると
     window.location.href='/thread/<id>' へハードナビゲートする（このSPAには
     存在しないルート）ため、ここでズレると再開が壊れる。

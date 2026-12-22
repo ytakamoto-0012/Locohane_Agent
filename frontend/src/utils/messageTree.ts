@@ -1,4 +1,4 @@
-import type { IStep } from '@chainlit/react-client';
+import type { IStep } from '../chat';
 
 // Chainlitは @cl.on_chat_start / @cl.on_message のハンドラ本体を暗黙的に
 // type: 'run' の合成ステップでラップし、その配下(.steps)に実際の
@@ -133,7 +133,7 @@ function isSideStepType(step: IStep): boolean {
  * （app.py の _resolve_parent_id が実際の呼び出し階層に基づき parent_id を
  * 設定している）。
  */
-// selectSideSteps の結果を、元のStep（同じオブジェクト）ごとに覚えておく。@chainlit/react-client は
+// selectSideSteps の結果を、元のStep（同じオブジェクト）ごとに覚えておく。src/chat は
 // 変わったStepとその祖先だけを作り直す（変わらないStepは同じオブジェクトのまま）ため、変わらないStepは
 // 前回と同じオブジェクトを返せ、StepItem の再描画（React.memo）を省ける。
 const sideStepCache = new WeakMap<IStep, IStep>();
@@ -381,7 +381,7 @@ function isMessageType(step: IStep): boolean {
  * 画面に描かない古いStepを messagesState から外す（表示専用。会話の文脈・会話ログには影響しない）。
  *
  * スレッドを開いたときはサーバー（src/thread_display.py の select_steps）が表示分だけを送るが、生成中は
- * Step が増え続け、数千件になるとストリーミングのたびの更新（@chainlit/react-client の addMessageToParent は
+ * Step が増え続け、数千件になるとストリーミングのたびの更新（chat/messages.ts の addMessage は
  * 木全体を何度も探す）と描画が重くなる。同じ規則で残す:
  * - メインの会話の最後の maxMain 件
  * - サイドパネルの一番外側のStepの最後の maxSide 件と、各Stepの中のStepの最後の maxSide 件（実行中のものは必ず残す）

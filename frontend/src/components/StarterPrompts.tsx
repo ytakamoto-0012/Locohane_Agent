@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { v4 as uuidv4 } from 'uuid';
-import { useChatInteract } from '@chainlit/react-client';
-import type { IStep } from '@chainlit/react-client';
+import { sendMessage, type IStep } from '../chat';
 import type { PendingAttachment } from './Composer';
 import { getStoredReasoningEffort } from './ReasoningEffortButton';
 import { useI18n } from '../i18n';
@@ -26,7 +25,6 @@ export function StarterPrompts({
   attachments: PendingAttachment[];
   onAttachmentsSent: () => void;
 }) {
-  const { sendMessage } = useChatInteract();
   const { t } = useI18n();
   const maxButtons = useStarterMaxButtons();
   const [open, setOpen] = useState(false);

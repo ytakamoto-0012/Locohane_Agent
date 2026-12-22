@@ -323,7 +323,7 @@ def _unmark_thread_generating(thread_id: str, owner: str | None = None) -> None:
 # Ask*Message）の引き継ぎ用状態。
 # Sidebar.goToThread()（frontend/src/components/Sidebar.tsx）はスレッド切り替え時に
 # フルページリロードするため、sessionIdState は毎回 uuid4() で新規発行され直す
-# （@chainlit/react-client の SessionId atom）。生成中スレッドから離れて
+# （frontend/src/chat の SessionId atom）。生成中スレッドから離れて
 # 応答待ちの状態のまま戻ってきたセッションは、Chainlit的には元のセッションとは
 # 完全な別物であり、二度と元のWebSocket/emitterには紐づかない。素の
 # cl.AskActionMessage/AskUserMessage/AskElementMessage.send() は元セッションの
@@ -2321,7 +2321,7 @@ def _patch_chainlit_connection_successful_task_end() -> None:
     発行してしまう不具合を、site-packages 無改変のまま上書き修正する。
 
     chainlit/socket.py の connection_successful は session.current_task の
-    状態を一切見ずに無条件で task_end() を送る。フロント（@chainlit/react-client）
+    状態を一切見ずに無条件で task_end() を送る。フロント（frontend/src/chat）
     は WebSocket が再接続するたびに connection_successful を送るため、
     dispatch_agent の無期限待ち（[subagent].background_inline_wait_max_seconds=0）
     のような分単位の長時間ターンの最中にネットワーク瞬断・スリープ復帰等で
@@ -2351,7 +2351,7 @@ def _patch_chainlit_connection_successful_task_end() -> None:
     _resync_live_steps() では救えないケースがもう一つある: 切断ウィンドウ
     中に「新規作成」されたStep（例: create_plan/approve_planのツール呼び出し）
     そのもの。_resync_live_steps() は cl.Step.update() を呼ぶだけで、これは
-    フロント（@chainlit/react-client）の update_message ハンドラ側で「既存
+    フロント（frontend/src/chat）の update_message ハンドラ側で「既存
     messages配列内でid一致するものを探して書き換える」実装になっており、
     まだ一度も受け取っていない未知のIDに対しては何もしない（新規追加＝upsert
     はしない）。つまり作成イベント自体が切断済みソケットへ送られて消えた場合、
@@ -3321,7 +3321,7 @@ if _config.thread_store_enabled:
             # 確定したDBスナップショット）で emitter.resume_thread() を呼び、
             # フロント側の resume_thread ハンドラは新しい配列をそのスナップ
             # ショットだけから作って messagesState を丸ごと置き換える
-            # （@chainlit/react-client dist/index.js 参照）。そのため
+            # （frontend/src/chat/connection.ts 参照）。そのため
             # on_chat_resume内で新規送信しても直後の resume_thread イベントで
             # 上書きされ消える上、送信のたびに新規step（＝新規DB行）が
             # steps テーブルに積み上がる副作用だけが残る）。

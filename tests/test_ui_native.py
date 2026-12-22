@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
 import uuid
 
 import pytest
@@ -36,6 +37,18 @@ def test_connect_refuses_session_ids_that_are_not_plain_names(session_id):
     assert "sid" not in session.ws_sessions_sid
 
 
+@pytest.mark.parametrize(("raw", "expected"), [('{"LOCOHANE_LANG": "en"}', {"LOCOHANE_LANG": "en"}), ("{", {}), ("[1]", {}), (None, {})])
+def test_connect_keeps_the_values_sent_by_the_screen(monkeypatch, raw, expected):
+    monkeypatch.setattr(socket, "require_login", lambda: False)
+    made = str(uuid.uuid4())
+    try:
+        assert asyncio.run(socket.connect("sid-env", {}, {"sessionId": made, "userEnv": raw}))
+        assert session.ws_sessions_id[made].user_env == expected
+    finally:
+        session.ws_sessions_id.pop(made, None)
+        session.ws_sessions_sid.pop("sid-env", None)
+
+
 def test_deleting_a_session_removes_only_its_own_files(ui_session):
     other = ui_session.files_dir.parent / "other"
     other.mkdir(parents=True)
@@ -50,7 +63,11 @@ def test_deleting_a_session_removes_only_its_own_files(ui_session):
     assert ui_session.id not in session.ws_sessions_id
 
 
-def test_message_from_background_work_is_not_put_under_a_finished_step(ui_session):
+def test_message_from_background_work_is_not_put_under_a_finished_step(ui_session, monkeypatch):
+    # 先に app.py を読み込んだテストがあると、会話の保存先が登録されている
+    for name in ("src.ui.native.message", "src.ui.native.step"):
+        monkeypatch.setattr(importlib.import_module(name), "get_data_layer", lambda: None)
+
     async def run():
         init_ws_context(ui_session)
         finished = asyncio.Event()

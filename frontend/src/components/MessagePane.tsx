@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { IStep } from '@chainlit/react-client';
+import type { IStep } from '../chat';
 import { useI18n } from '../i18n';
 import { MessageThread, type OlderStatus } from './MessageThread';
 import { Icon } from './Icon';

@@ -278,7 +278,7 @@ async def _push_dispatch_agent_progress(job: "_DispatchAgentJob", job_id: str) -
     同じ変更）。以前は毎回 .send() していたため、長時間ジョブでは
     「実行中です」が会話に大量に積み上がり、他のやり取りが流れて見えなく
     なる問題があった（2026-09-07 ユーザー報告）。フロントエンドは
-    @chainlit/react-client 標準の useChatSession/useChatMessages をそのまま
+    frontend/src/chat のメッセージ一覧 をそのまま
     使っており、.update() が送る "update_message" イベント受信時に同一id
     のメッセージを上書きする（新規追加しない）ため、会話上は1件のまま内容
     だけが更新される。

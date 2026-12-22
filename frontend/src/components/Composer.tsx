@@ -1,9 +1,18 @@
 import { useEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent } from 'react';
-import { useRecoilValue } from 'recoil';
 import { v4 as uuidv4 } from 'uuid';
-import { currentThreadIdState, sessionIdState, useChatData, useChatInteract, useChatMessages } from '@chainlit/react-client';
-import type { IFileRef, IStep } from '@chainlit/react-client';
-import { BACKEND_URL } from '../chainlitClient';
+import {
+  BACKEND_URL,
+  currentThreadIdState,
+  messagesState,
+  replyMessage,
+  sendMessage,
+  sessionIdState,
+  stopTask,
+  useChatData,
+  useValue,
+  type IFileRef,
+  type IStep
+} from '../chat';
 import { useI18n } from '../i18n';
 import { WorkDirButton } from './WorkDirButton';
 import { ReasoningEffortButton, getStoredReasoningEffort } from './ReasoningEffortButton';
@@ -118,10 +127,9 @@ export function Composer({
   interrupted
 }: ComposerProps) {
   const { askUser, connected, loading } = useChatData();
-  const { sendMessage, replyMessage, stopTask } = useChatInteract();
-  const { messages } = useChatMessages();
-  const currentThreadId = useRecoilValue(currentThreadIdState);
-  const sessionId = useRecoilValue(sessionIdState);
+  const messages = useValue(messagesState);
+  const currentThreadId = useValue(currentThreadIdState);
+  const sessionId = useValue(sessionIdState);
   const { t } = useI18n();
   const [value, setValue] = useState('');
   const [pasteError, setPasteError] = useState<string | null>(null);

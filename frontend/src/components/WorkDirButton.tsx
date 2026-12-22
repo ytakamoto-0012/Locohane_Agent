@@ -1,6 +1,5 @@
-import { useContext, useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { useRecoilValue } from 'recoil';
-import { ChainlitContext, sessionIdState, type IAction } from '@chainlit/react-client';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { chatApi, sessionIdState, useValue, type IAction } from '../chat';
 import { useI18n } from '../i18n';
 import { Icon } from './Icon';
 import { isLoopbackHost } from '../utils/serverHost';
@@ -29,7 +28,7 @@ const SUGGEST_MIN_CHARS = 2;
 const SUGGEST_DEBOUNCE_MS = 250;
 
 function makeAction(name: string, payload: Record<string, unknown>): IAction {
-  return { id: '', name, payload, label: '', tooltip: '', forId: '', onClick: () => {} };
+  return { id: '', name, payload, label: '', tooltip: '', forId: '' };
 }
 interface WorkDirButtonProps {
   // true: このチャットは既に1回以上送信済み（または再開したスレッド）。
@@ -41,8 +40,7 @@ interface WorkDirButtonProps {
 }
 
 export function WorkDirButton({ disabled = false, blocked = false }: WorkDirButtonProps) {
-  const client = useContext(ChainlitContext);
-  const sessionId = useRecoilValue(sessionIdState);
+  const sessionId = useValue(sessionIdState);
   const { t } = useI18n();
   const [pending, setPending] = useState(false);
   const [open, setOpen] = useState(false);
@@ -75,11 +73,11 @@ export function WorkDirButton({ disabled = false, blocked = false }: WorkDirButt
   // 別PCから開いているときだけ、初回に開いた時点でサーバーPCのホスト名を問い合わせる。
   useEffect(() => {
     if (!open || !remote || serverHostname !== null) return;
-    client
+    chatApi
       .callAction(makeAction('work_dir_server_info', {}), sessionId)
       .then((res) => setServerHostname(String(res?.response?.hostname ?? '')))
       .catch(() => setServerHostname(''));
-  }, [open, remote, serverHostname, client, sessionId]);
+  }, [open, remote, serverHostname, sessionId]);
 
   useEffect(() => {
     if (!open) return;
@@ -92,7 +90,7 @@ export function WorkDirButton({ disabled = false, blocked = false }: WorkDirButt
     }
     const timer = window.setTimeout(async () => {
       try {
-        const res = await client.callAction(makeAction('suggest_work_dir', { text }), sessionId);
+        const res = await chatApi.callAction(makeAction('suggest_work_dir', { text }), sessionId);
         if (seq !== suggestSeq.current) return; // 古い問い合わせの結果は捨てる
         setSuggestions(Array.isArray(res?.response?.suggestions) ? res.response.suggestions : []);
         setHighlight(-1);
@@ -101,14 +99,14 @@ export function WorkDirButton({ disabled = false, blocked = false }: WorkDirButt
       }
     }, SUGGEST_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
-  }, [value, open, client, sessionId]);
+  }, [value, open, sessionId]);
 
   const submit = async (path: string) => {
     if (pending) return;
     setPending(true);
     setError(null);
     try {
-      const res = await client.callAction(makeAction('pick_work_dir', { path }), sessionId);
+      const res = await chatApi.callAction(makeAction('pick_work_dir', { path }), sessionId);
       const response = res?.response;
       if (response && response.ok === false) {
         setError(response.error || t('workdir.setFailed'));

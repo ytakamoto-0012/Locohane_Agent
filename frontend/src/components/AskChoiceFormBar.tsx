@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useChatData } from '@chainlit/react-client';
+import { useChatData } from '../chat';
 import { useI18n } from '../i18n';
 
 interface IMultiChoiceFormProps {

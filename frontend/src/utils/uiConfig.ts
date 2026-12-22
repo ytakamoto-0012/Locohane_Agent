@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { BACKEND_URL } from '../chainlitClient';
+import { BACKEND_URL } from '../chat';
 
 /** /locohane/ui-config の応答（app.py の _serve_ui_config）。ログイン前でも取れる表示用の設定。 */
 export interface UiConfig {

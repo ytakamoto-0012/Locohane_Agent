@@ -6,13 +6,13 @@
  * （アップロードしたものを、送るときに CadViewerBar が会話の作業フォルダへ保存させ、保存先を指示に付ける）。
  */
 import { useEffect, useRef, useState, type DragEvent } from 'react';
-import { useChatInteract } from '@chainlit/react-client';
+import { chatApi, sessionIdState } from '../../chat';
 import { useI18n } from '../../i18n';
 import { Icon } from '../Icon';
 import { dragHasFiles, droppedFiles, pastedImageFiles } from '../../utils/fileDrop';
 import type { AiLogEntry } from './aiOps';
 
-/** 送る指示に添えるファイル（アップロード済み。id は Chainlit の uploadFile が返したもの）。 */
+/** 送る指示に添えるファイル（アップロード済み。id は chatApi.uploadFile が返したもの）。 */
 export interface CadAiFile {
   id: string;
   name: string;
@@ -58,7 +58,6 @@ export function CadAiPanel({ log, busy, maxRounds, disabled, onSend, onStop, onC
   const [dropping, setDropping] = useState(false);
   const fileKey = useRef(0);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const { uploadFile } = useChatInteract();
   const logRef = useRef<HTMLDivElement>(null);
   // 新しいやり取りが来たら一番下まで送る。
   useEffect(() => {
@@ -72,7 +71,7 @@ export function CadAiPanel({ log, busy, maxRounds, disabled, onSend, onStop, onC
     for (const file of Array.from(list)) {
       const key = ++fileKey.current;
       setFiles((cur) => [...cur, { key, name: file.name, id: null }]);
-      uploadFile(file, () => {})
+      chatApi.uploadFile(file, () => {}, sessionIdState.get())
         .promise.then((ref) => setFiles((cur) => cur.map((f) => (f.key === key ? { ...f, id: ref.id } : f))))
         .catch(() => {
           setFiles((cur) => cur.filter((f) => f.key !== key));

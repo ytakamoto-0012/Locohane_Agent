@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useState, type MouseEvent } from 'react';
-import { useRecoilValue } from 'recoil';
-import { currentThreadIdState, firstUserInteraction, sessionIdState, useAuth, useConfig } from '@chainlit/react-client';
-import { BACKEND_URL } from '../chainlitClient';
+import {
+  BACKEND_URL,
+  currentThreadIdState,
+  firstUserInteraction,
+  sessionIdState,
+  useAuth,
+  useConfig,
+  useValue
+} from '../chat';
 import { useI18n } from '../i18n';
 import { useAdaptivePolling } from '../utils/adaptivePolling';
 import { Icon } from './Icon';
@@ -19,9 +25,7 @@ interface ThreadSummary {
 // _generating_thread_ids/on_message参照）。間隔は utils/adaptivePolling.ts。
 
 /** ?thread=<id> の付け外しだけを行い、リロードで新規/再開を切り替える。
- * useChatSession().connect は threadIdToResumeState を読むdebounce関数のため、
- * setIdToResume 直後に同期的に connect し直すとReactのstate反映タイミングと
- * 競合しうる（App.tsx参照）。URL+リロードなら常にマウント時の1回読みで確定する。 */
+ * ページを読み込み直すので、会話の状態を作り直す処理は要らない（App.tsx が最初に ?thread を読む）。 */
 function goToThread(threadId: string | null) {
   const url = new URL(window.location.href);
   if (threadId) {
@@ -45,9 +49,9 @@ export function Sidebar({
   const { config } = useConfig();
   const { user, logout } = useAuth();
   const { t } = useI18n();
-  const currentThreadId = useRecoilValue(currentThreadIdState);
-  const firstInteraction = useRecoilValue(firstUserInteraction);
-  const sessionId = useRecoilValue(sessionIdState);
+  const currentThreadId = useValue(currentThreadIdState);
+  const firstInteraction = useValue(firstUserInteraction);
+  const sessionId = useValue(sessionIdState);
   const [collapsed, setCollapsed] = useState(false);
   const [threads, setThreads] = useState<ThreadSummary[]>([]);
 
@@ -71,7 +75,7 @@ export function Sidebar({
     fetchThreads().catch(() => {});
   }, [fetchThreads]);
 
-  // マウント時、および新規スレッドがChainlit本体により命名された直後
+  // マウント時、および新規スレッドに名前が付いた直後
   // （firstUserInteractionが変化するタイミング）に再取得する。
   useEffect(() => {
     refresh();
@@ -208,7 +212,7 @@ export function Sidebar({
             type="button"
             className="thread-sidebar-logout"
             title={t('sidebar.logout')}
-            onClick={() => logout(true)}
+            onClick={() => logout()}
           >
             <Icon name="log-out" size={14} />
           </button>

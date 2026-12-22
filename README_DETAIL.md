@@ -385,6 +385,7 @@ Locohane/
 │   └── agents/              # agents_dir にマージ走査される追加エージェント種別置き場（同名は優先。現状は README.txt のみで中身は空）
 ├── frontend/                # カスタムReactフロントエンド
 │   ├── src/
+│   │   ├── chat/            # サーバーとの通信と会話の状態（接続・発言・質問・ログイン。サーバー側は src/ui/）
 │   │   ├── components/      # UIコンポーネント（AskFormBar, PlanCard, SidePanel等。CadViewerBar と cad/ は 3D ビューア、three.js は cad/CadScene.ts だけが遅延読み込みする）
 │   │   ├── i18n/            # 表示言語（日本語/英語の文言・LanguageProvider・useI18n）
 │   │   └── utils/           # ユーティリティ
@@ -3312,7 +3313,7 @@ Claude Code から `/tune-prompt system_prompt` のように実行する。
   再送しない（過去のメッセージは resume 時に自動再生されるため）。
 - **読み込み中の表示**: 開いた会話（`?thread=<id>`）の `resume_thread` が届くまでは、会話欄に「まだメッセージはありません」ではなく
   「会話を読み込んでいます…」を出す（`frontend/src/components/MessageThread.tsx` の `useResumingThread`。
-  `@chainlit/react-client` が resume_thread で `currentThreadId`、失敗で `resumeThreadError` を入れるまでを読み込み中とし、60 秒で打ち切る）。
+  `frontend/src/chat/connection.ts` が resume_thread で `currentThreadId`、失敗で `resumeThreadError` を入れるまでを読み込み中とし、60 秒で打ち切る）。
 - **匿名モードでの再開有効化**: Chainlit本体の `resume_thread()`
   （`chainlit/socket.py`）は `session.user` が `None` だと無条件で
   早期returnする設計のため、匿名モードのままではスレッド再開が発火しない。
@@ -4349,8 +4350,8 @@ LGPL のものを入れたくない場合は `cadquery` を入れなければよ
 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) に記載しています（依存追加時は
 `tools/gen_licenses.py` で再生成）。
 
-上記は pip 依存のみが対象です。`frontend/` の npm 依存（react、recoil、
-`@chainlit/react-client`、vite、three（3D ビューア）等、いずれも MIT / Apache 2.0）は別途手動確認済みで
+上記は pip 依存のみが対象です。`frontend/` の npm 依存（react、
+socket.io-client、vite、three（3D ビューア）等、いずれも MIT / Apache 2.0）は別途手動確認済みで
 GPL / AGPL / LGPL 系は含まれませんが、`tools/gen_licenses.py` の自動集計・
 THIRD_PARTY_LICENSES.md には含まれていません。npm 依存を追加・更新した場合は
 `frontend/package-lock.json` のライセンスも別途確認してください。

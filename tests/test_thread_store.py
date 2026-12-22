@@ -117,7 +117,7 @@ async def test_concurrent_save_thread_does_not_lose_metadata_keys(tmp_path) -> N
 
 @pytest.mark.asyncio
 async def test_get_thread_detail_id_always_matches_requested_id(tmp_path) -> None:
-    """@chainlit/react-client の resume_thread ハンドラは thread.id が要求した
+    """frontend/src/chat の resume_thread ハンドラは thread.id が要求した
     thread_id と異なると window.location.href='/thread/<id>' へハードナビゲート
     する（このSPAには存在しないルート）ため、常に引数のIDを返すことの回帰テスト。
     """

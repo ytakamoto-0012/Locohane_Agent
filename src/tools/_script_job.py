@@ -292,7 +292,7 @@ async def _push_background_job_progress(job: "_BackgroundJob", job_id: str) -> N
     流れて見えなくなる問題があった（2026-09-07 ユーザー報告）。.update() は
     同一 id の StepDict を emitter.update_step 経由でフロントエンドへ送る
     （Chainlit側のソケットイベント名は "update_message"）。フロントエンドは
-    @chainlit/react-client 標準の useChatSession/useChatMessages をそのまま
+    frontend/src/chat のメッセージ一覧 をそのまま
     使っており、"update_message" 受信時に同一idのメッセージを上書きする
     （新規追加しない）ため、会話上は1件のまま内容だけが更新される。
     """

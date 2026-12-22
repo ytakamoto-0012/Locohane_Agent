@@ -1,21 +1,22 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { useRecoilValue, useSetRecoilState } from 'recoil';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BACKEND_URL,
+  chatApi,
+  connect,
+  connectionState,
+  currentThreadIdState,
+  elementState,
+  messagesState,
+  sessionIdState,
+  tasklistState,
+  threadIdToResumeState,
   useAuth,
-  useChatSession,
-  useChatInteract,
-  useChatMessages,
   useChatData,
   useConfig,
-  ChainlitContext,
-  currentThreadIdState,
-  sessionIdState,
-  messagesState,
-  elementState,
-  tasklistState
-} from '@chainlit/react-client';
-import type { IMessageElement } from '@chainlit/react-client';
-import { BACKEND_URL } from './chainlitClient';
+  useValue,
+  type IMessageElement,
+  type IStep
+} from './chat';
 import { useI18n } from './i18n';
 import { useBrowserNotify } from './notify';
 import { useAdaptivePolling } from './utils/adaptivePolling';
@@ -36,7 +37,6 @@ import { AskFileDropzone } from './components/AskFileDropzone';
 import { StarterPrompts } from './components/StarterPrompts';
 import { ChatTutorial } from './components/ChatTutorial';
 import { countSteps, deriveThreadView, pruneMessages, selectRunningStepChain } from './utils/messageTree';
-import type { IStep } from '@chainlit/react-client';
 import { useIsMobile } from './utils/useIsMobile';
 import './styles.css';
 
@@ -54,15 +54,13 @@ const PRUNE_MIN_STEPS = 1000;
 const NO_STEPS: IStep[] = [];
 
 function App() {
-  const { data: authData, isReady: authReady, isAuthenticated } = useAuth();
-  const { connect, session } = useChatSession();
-  const { setIdToResume, uploadFile } = useChatInteract();
-  const { messages } = useChatMessages();
+  const { requireLogin, isReady: authReady, isAuthenticated } = useAuth();
+  const connection = useValue(connectionState);
+  const messages = useValue(messagesState);
   const { loading } = useChatData();
   const { config } = useConfig();
-  const currentThreadId = useRecoilValue(currentThreadIdState);
-  const sessionId = useRecoilValue(sessionIdState);
-  const client = useContext(ChainlitContext);
+  const currentThreadId = useValue(currentThreadIdState);
+  const sessionId = useValue(sessionIdState);
   const { lang, ready: langReady } = useI18n();
   // 完了・質問待ち・Plan 承認待ちのブラウザ通知（表示設定で ON のときだけ。notify.ts 参照）
   const { notifyRemoteComplete } = useBrowserNotify();
@@ -78,15 +76,7 @@ function App() {
     if (!isMobile) setMobileDrawer(null);
   }, [isMobile]);
 
-  const requireLogin = authData?.requireLogin ?? false;
-  const canConnect = authReady && (!requireLogin || isAuthenticated);
-
-  // ?thread=<id> があれば再開対象としてrecoil状態へ書き込んでからconnectする。
-  // useChatSession().connect は threadIdToResumeState を読むdebounce関数のため、
-  // setIdToResume 直後に同期的にconnectするとReactのstate反映タイミングと
-  // 競合し古い値（未指定）が送られるリスクがある。seeded で「recoilへの
-  // 書き込み確定後にのみconnectする」ことを保証する（Sidebar.tsx参照）。
-  const [seeded, setSeeded] = useState(false);
+  const canConnect = authReady && isAuthenticated;
 
   // 添付ファイルのstate。Composer（送信欄）とStarterPrompts（定型文ボタン）の
   // 両方から参照・送信できるよう、この階層で保持する（どちらから送信しても
@@ -97,7 +87,7 @@ function App() {
     (file: File, pastedText?: string) => {
       const entry: PendingAttachment = { name: file.name, uploading: true, pastedText };
       setAttachments((prev) => [...prev, entry]);
-      const { promise } = uploadFile(file, () => {});
+      const { promise } = chatApi.uploadFile(file, () => {}, sessionIdState.get());
       promise
         .then((fileRef) => {
           setAttachments((prev) => prev.map((a) => (a === entry ? { ...a, fileRef, uploading: false } : a)));
@@ -106,7 +96,7 @@ function App() {
           setAttachments((prev) => prev.filter((a) => a !== entry));
         });
     },
-    [uploadFile]
+    []
   );
 
   const handleAttach = useCallback(
@@ -144,11 +134,10 @@ function App() {
     setAttachments((prev) => [...restored, ...prev]);
   }, []);
 
+  // ?thread=<id> があれば、その会話を再開する（Sidebar.tsx参照）。下で接続する effect より先に決めておく。
   useEffect(() => {
     const threadId = new URLSearchParams(window.location.search).get('thread');
-    if (threadId) setIdToResume(threadId);
-    setSeeded(true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    if (threadId) threadIdToResumeState.set(threadId);
   }, []);
 
   // ブラウザのタブタイトルを public/settings/tab_title.md から読み込む
@@ -170,24 +159,24 @@ function App() {
   // ボタン・AI の応答言語に使う）。言語が確定する（i18n.tsx の ready）まで接続を待つ。
   const connectedLangRef = useRef(lang);
   useEffect(() => {
-    if (!canConnect || !seeded || !langReady) return;
+    if (!canConnect || !langReady) return;
     connectedLangRef.current = lang;
     connect({ userEnv: { LOCOHANE_LANG: lang } });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [canConnect, seeded, langReady]);
+  }, [canConnect, langReady]);
 
   // 接続中に表示設定で言語を切り替えたら、バックエンドのセッションにも伝える
   // （app.py の set_language。AI の応答言語は次の送信から切り替わる）。
   useEffect(() => {
     if (!sessionId || !langReady || connectedLangRef.current === lang) return;
     connectedLangRef.current = lang;
-    client
+    chatApi
       .callAction(
-        { id: '', name: 'set_language', payload: { lang }, label: '', tooltip: '', forId: '', onClick: () => {} },
+        { id: '', name: 'set_language', payload: { lang }, label: '', tooltip: '', forId: '' },
         sessionId
       )
       .catch(() => {});
-  }, [lang, langReady, sessionId, client]);
+  }, [lang, langReady, sessionId]);
 
   // ページを離れる（スレッド切り替え・新規チャット・再読み込み・タブを閉じる）時点で
   // Socket.IO 接続を明示的に閉じる。socket.io-client は既定ではページ離脱時に接続を
@@ -198,7 +187,7 @@ function App() {
   // 生成中に離れた場合もバックエンドの処理は on_chat_end 経由で継続する（切断の
   // 検知が早まるだけで、従来の遅れて検知された場合と同じ経路）。
   useEffect(() => {
-    const socket = session?.socket;
+    const socket = connection?.socket;
     if (!socket) return;
     const onPageHide = () => socket.close();
     // 戻る/進むでページが bfcache から復元された場合、閉じた接続は自動では
@@ -212,7 +201,7 @@ function App() {
       window.removeEventListener('pagehide', onPageHide);
       window.removeEventListener('pageshow', onPageShow);
     };
-  }, [session?.socket]);
+  }, [connection?.socket]);
 
   // 生成中に別スレッドへ移動すると、元のセッションはソケット切断され
   // ライブストリーミングが届かなくなる（バックエンド側の処理自体は
@@ -223,7 +212,7 @@ function App() {
   // 取り込む。
   //
   // 「他セッションで処理中」の判定は sessionIdState（このセッション自身の
-  // Chainlit セッションID）をバックエンドへ渡し、生成中セッションと突き合わせて
+  // セッションID）をバックエンドへ渡し、生成中セッションと突き合わせて
   // もらう（app.py の /locohane/threads/{id}/status 参照）。以前は
   // useChatData().loading で自分自身のターンを除外していたが、Plan Mode承認待ち
   // 等の一時的な "ask" 中は自分自身のターンでも loading が false になる
@@ -241,9 +230,9 @@ function App() {
   const [remoteGenerating, setRemoteGenerating] = useState(false);
   const wasRemoteGeneratingRef = useRef(false);
 
-  const setMessages = useSetRecoilState(messagesState);
-  const setDisplayElements = useSetRecoilState(elementState);
-  const setTasklistElements = useSetRecoilState(tasklistState);
+  const setMessages = messagesState.set;
+  const setDisplayElements = elementState.set;
+  const setTasklistElements = tasklistState.set;
 
   const syncThreadSnapshot = useCallback(
     async (threadId: string) => {
@@ -301,7 +290,7 @@ function App() {
   useAdaptivePolling(pollRemoteStatus, Boolean(currentThreadId && sessionId && config?.dataPersistence));
 
   // このセッションには生成中タスクへの参照（session.current_task）が無いため、
-  // Chainlit純正の stopTask は機能しない。代わりにバックエンドへ「このスレッドの
+  // stopTask（chat/connection.ts）は効かない。代わりにバックエンドへ「このスレッドの
   // 生成中タスクをcancel()して」と依頼する（app.pyの _stop_thread_generating参照）。
   // 停止を受け付けたら true（Composer.tsx は失敗したとき、停止で送り直す予定だった追加指示を元の扱いに戻す）。
   const stopRemoteGenerating = (): Promise<boolean> => {
@@ -404,7 +393,7 @@ function App() {
   // syncThreadSnapshot で表示件数ぶんの要素に丸ごと置き換わるため、ここに持っておき、消えたら足し直す
   // （足し直さないと、画面に残っている読み足したメッセージの画像・ファイルのリンクだけが消える）。
   const [olderElements, setOlderElements] = useState<IMessageElement[]>([]);
-  const displayElements = useRecoilValue(elementState);
+  const displayElements = useValue(elementState);
   useEffect(() => {
     setOlder(NO_STEPS);
     setOlderStatus(null);

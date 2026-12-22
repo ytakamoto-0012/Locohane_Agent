@@ -1,6 +1,4 @@
-import { addMessage } from '@chainlit/react-client';
-import type { IMessageElement, IStep, IThread, ITasklistElement } from '@chainlit/react-client';
-import { BACKEND_URL } from './chainlitClient';
+import { addMessage, BACKEND_URL, type IMessageElement, type IStep, type ITasklistElement, type IThread } from './chat';
 
 // 生成完了検知後、window.location.reload() の代わりにこのスレッドの最新
 // 永続化済み状態を1回だけ取り直すための軽量スナップショット取得。
@@ -13,7 +11,7 @@ export async function fetchThreadSnapshot(threadId: string): Promise<IThread> {
   return res.json() as Promise<IThread>;
 }
 
-// @chainlit/react-client 内部の resume_thread ソケットイベントハンドラ
+// chat/connection.ts の resume_thread のイベント
 // （steps を addMessage で1件ずつ積み上げてネスト構造を復元する処理）と
 // 同じ組み立て方をREST取得結果にも適用する。
 export function threadStepsToMessages(thread: IThread): IStep[] {

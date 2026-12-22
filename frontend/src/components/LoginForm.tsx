@@ -1,5 +1,5 @@
-import { useContext, useState } from 'react';
-import { ChainlitContext, useAuth } from '@chainlit/react-client';
+import { useState } from 'react';
+import { chatApi, useAuth } from '../chat';
 import { LANGUAGE_OPTIONS, useI18n } from '../i18n';
 
 /**
@@ -9,8 +9,7 @@ import { LANGUAGE_OPTIONS, useI18n } from '../i18n';
  * 空欄のまま送信できる必要がある）。
  */
 export function LoginForm() {
-  const chainlitApi = useContext(ChainlitContext);
-  const { setUserFromAPI } = useAuth();
+  const { refreshUser } = useAuth();
   const { lang, setLang, t } = useI18n();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -24,13 +23,13 @@ export function LoginForm() {
     try {
       const formData = new FormData();
       formData.append('username', username);
-      // chainlit(FastAPI の OAuth2PasswordRequestForm)は空文字列の password
+      // サーバー(FastAPI の OAuth2PasswordRequestForm)は空文字列の password
       // フィールドを「未指定」として 422 で弾くため、空欄のままでも送れるよう
       // ダミー値で埋める（[auth] require_password=false 運用では
       // password_auth_callback 側で値そのものは見ないため問題ない）。
       formData.append('password', password || ' ');
-      await chainlitApi.passwordAuth(formData);
-      await setUserFromAPI();
+      await chatApi.login(formData);
+      await refreshUser();
     } catch {
       setError(t('login.invalid'));
     } finally {
