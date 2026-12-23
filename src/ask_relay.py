@@ -108,6 +108,13 @@ def clear_pending_ask(thread_id: str, fut: asyncio.Future) -> None:
         pending_asks.pop(thread_id, None)
 
 
+def _current_session_id() -> str | None:
+    try:
+        return cl.context.session.id
+    except Exception:  # noqa: BLE001 - cl.context が無い環境（テスト等）
+        return None
+
+
 async def resolve_pending_ask(thread_id: str) -> None:
     """指定スレッドに未解決の応答待ちがあれば、今の実行コンテキスト
     （cl.context、＝現在このコルーチンに束縛されているセッション）で
@@ -123,9 +130,18 @@ async def resolve_pending_ask(thread_id: str) -> None:
     entry = pending_asks.get(thread_id)
     if entry is None or entry["future"].done():
         return
+    # 見ているだけの画面が繋ぎ直すと on_chat_resume がもう一度動く。出してある質問は src/ask_reconnect.py が
+    # 送り直すので、同じ画面に 2 つ出さない
+    shown: set[str] = entry.setdefault("shown", set())
+    session_id = _current_session_id()
+    if session_id is not None:
+        if session_id in shown:
+            return
+        shown.add(session_id)
     try:
         res = await entry["factory"]()
     except Exception:  # noqa: BLE001 - 引き継ぎ表示自体の失敗で元セッション側の待機を巻き込まない
+        shown.discard(session_id)
         logging.getLogger(__name__).warning("Failed to show the handover of a pending question [thread_id=%s]", thread_id, exc_info=True)
         return
     if not entry["future"].done():

@@ -43,6 +43,8 @@ def test_bundled_welcome_and_help_are_single_english_files() -> None:
 async def test_set_language_updates_session_and_resends_localized_ui(monkeypatch) -> None:
     session = _UserSession({"lang": "ja", "work_dir": None})
     monkeypatch.setattr(app.cl, "user_session", session)
+    ui = types.SimpleNamespace(user_env={"LOCOHANE_LANG": "ja"})
+    monkeypatch.setattr(app.cl, "context", types.SimpleNamespace(session=ui))
     sent: list[str] = []
     settings: list[str] = []
 
@@ -63,6 +65,8 @@ async def test_set_language_updates_session_and_resends_localized_ui(monkeypatch
 
     assert result == {"ok": True, "lang": "en"}
     assert session.get("lang") == "en"
+    # 会話を開き直しても、接続したときの言語に戻らない
+    assert ui.user_env == {"LOCOHANE_LANG": "en"}
     # グラフは次の on_message で組み直す（graph_lang と食い違うことで検知する）。
     assert session.get("graph_lang") is None
     assert sent[0].startswith(app.WORK_DIR_PREFIX)

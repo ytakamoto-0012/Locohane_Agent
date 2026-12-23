@@ -23,10 +23,18 @@ async function getWithRetry(path: string): Promise<any> {
   }
 }
 
+let lastIdentifier: string | undefined;
+
 /** ログイン中のユーザーを読み直す。 */
 async function refreshUser(get: (path: string) => Promise<any> = chatApi.get): Promise<void> {
   try {
     const user: IUser = await get('/user');
+    if (lastIdentifier !== undefined && user && user.identifier !== lastIdentifier) {
+      // 別の利用者でログインし直した。前の利用者の会話を画面に残さず、セッションも新しくする
+      window.location.replace(window.location.pathname);
+      return;
+    }
+    lastIdentifier = user?.identifier;
     userState.set((current) => (JSON.stringify(current) === JSON.stringify(user) ? current : user));
   } catch (error) {
     // 一時的な通信の失敗でログイン画面に戻さない

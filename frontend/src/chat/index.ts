@@ -8,7 +8,7 @@ export { useValue } from './store';
 export { BACKEND_URL, chatApi } from './api';
 export { useAuth, useConfig } from './auth';
 export { addMessage } from './messages';
-export { connect, replyMessage, sendMessage, stopTask } from './connection';
+export { connect, replyMessage, sendMessage, setUserEnv, stopTask } from './connection';
 
 export function useChatData() {
   const connection = useValue(connectionState);

@@ -8,7 +8,7 @@ import json
 import uuid
 from typing import Any, Optional
 
-from .common import spawn, utc_now
+from .common import spawn_in_order, utc_now
 from .config import config
 from .context import context, local_steps
 from .data import get_data_layer
@@ -71,7 +71,7 @@ class _MessageBase:
         """会話の保存を始める（終わりは待たない）。保存した内容の dict を返す。"""
         step_dict = self.to_dict()
         if not self.persisted and (data_layer := get_data_layer()):
-            spawn(data_layer.create_step(step_dict))
+            spawn_in_order(self.id, data_layer.create_step(step_dict))
             self.persisted = True
         return step_dict
 
@@ -86,13 +86,13 @@ class _MessageBase:
         self.streaming = False
         step_dict = self.to_dict()
         if data_layer := get_data_layer():
-            spawn(data_layer.update_step(step_dict))
+            spawn_in_order(self.id, data_layer.update_step(step_dict))
         await context.emitter.update_step(step_dict)
         return True
 
     async def remove(self) -> bool:
         if data_layer := get_data_layer():
-            spawn(data_layer.delete_step(self.id))
+            spawn_in_order(self.id, data_layer.delete_step(self.id))
         await context.emitter.delete_step(self.to_dict())
         return True
 

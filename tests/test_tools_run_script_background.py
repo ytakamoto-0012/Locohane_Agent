@@ -71,13 +71,13 @@ def _install_fake_message_with_updates(monkeypatch) -> tuple[list, list]:
 
 
 class _FakeStreamReader:
-    """asyncio.StreamReader の最小限フェイク。_read_stream_into が呼ぶ readline() のみ実装する。"""
+    """asyncio.StreamReader の最小限フェイク。_read_stream_into が呼ぶ read() のみ実装する。"""
 
     def __init__(self, lines: list, gate: asyncio.Event):
         self._lines = list(lines)
         self._gate = gate
 
-    async def readline(self) -> bytes:
+    async def read(self, _size: int = -1) -> bytes:
         if self._lines:
             return self._lines.pop(0)
         if not self._gate.is_set():
@@ -86,18 +86,18 @@ class _FakeStreamReader:
 
 
 class _RaisingStreamReader(_FakeStreamReader):
-    """一定回数の readline() の後に例外を送出するフェイク（異常系テスト用）。"""
+    """一定回数の read() の後に例外を送出するフェイク（異常系テスト用）。"""
 
     def __init__(self, lines: list, gate: asyncio.Event, raise_after: int = 0):
         super().__init__(lines, gate)
         self._raise_after = raise_after
         self._calls = 0
 
-    async def readline(self) -> bytes:
+    async def read(self, _size: int = -1) -> bytes:
         self._calls += 1
         if self._calls > self._raise_after:
             raise RuntimeError("boom")
-        return await super().readline()
+        return await super().read()
 
 
 class _FakeProcess:
@@ -491,3 +491,56 @@ async def test_execute_python_code_background_empty_code_creates_no_job(monkeypa
     assert result.startswith("Error:")
     assert tools._script_job._BACKGROUND_JOBS == {}
     assert "cmd" not in captured
+
+
+@pytest.mark.asyncio
+async def test_output_with_a_very_long_line_is_read_to_the_end() -> None:
+    # StreamReader.readline は 64KB を超える行で例外になる（改行の無い JSON など）
+    import sys
+
+    text = "あ" * 100_000
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        f"import sys; sys.stdout.buffer.write(('あ' * {len(text)}).encode('utf-8'))",
+        stdout=asyncio.subprocess.PIPE,
+    )
+    chunks: list[str] = []
+    await tools._script_job._read_stream_into(process.stdout, chunks)
+    await process.wait()
+    assert "".join(chunks) == text
+
+
+@pytest.mark.asyncio
+async def test_a_process_whose_output_cannot_be_read_is_stopped(monkeypatch, tmp_path) -> None:
+    _setup(monkeypatch, tmp_path)
+    _stub_prepare_script_execution(monkeypatch, ["python", "count.py"], tools._state._DEFAULT_WORKDIR)
+    fake_process = _FakeProcess(started_running=True)
+    fake_process.stdout = _RaisingStreamReader([], fake_process._gate)
+    _install_fake_subprocess(monkeypatch, fake_process)
+    result = await tools.run_script_background.ainvoke({"skill_name": "demo", "script_filename": "count.py"})
+    assert "boom" in result and fake_process.killed
+
+
+@pytest.mark.parametrize("module_name", ["_script_job", "_dispatch_agent_job"])
+def test_unread_results_are_kept_from_the_time_the_job_finished(monkeypatch, module_name) -> None:
+    # 開始から数えると、長く動いたジョブの結果が終わってすぐ消える
+    import importlib
+    import time
+    from types import SimpleNamespace
+
+    module = importlib.import_module(f"src.tools.{module_name}")
+    script = module_name == "_script_job"
+    monkeypatch.setattr(
+        tools._state,
+        "_SCRIPT_BACKGROUND_JOB_RETENTION_SECONDS" if script else "_DISPATCH_AGENT_BACKGROUND_JOB_RETENTION_SECONDS",
+        120,
+    )
+    now = time.monotonic()
+    jobs = {
+        "long": SimpleNamespace(status="completed", started_at=now - 1000, finished_at=now - 10),
+        "old": SimpleNamespace(status="completed", started_at=now - 1000, finished_at=now - 200),
+    }
+    monkeypatch.setattr(module, "_BACKGROUND_JOBS" if script else "_DISPATCH_AGENT_JOBS", jobs)
+    (module._purge_stale_background_jobs if script else module._purge_stale_dispatch_agent_jobs)()
+    assert list(jobs) == ["long"]

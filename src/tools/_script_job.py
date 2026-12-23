@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import codecs
+import contextlib
 import logging
 import shutil
 import subprocess
@@ -225,6 +227,8 @@ class _BackgroundJob:
     # 最短間隔（_state._SCRIPT_BACKGROUND_MIN_POLL_INTERVAL_SECONDS）を
     # サーバー側で強制するために使う。
     last_polled_at: float | None = None
+    # 終わった時刻（time.monotonic()）。受け取られていない結果を残す秒数は、ここから数える。
+    finished_at: float | None = None
 
 
 # run_script_background のジョブレジストリ。プロセス内メモリのみで永続化は
@@ -240,14 +244,24 @@ _JOB_OUTPUT_TAIL_CHARS: int = _state._SCRIPT_BACKGROUND_JOB_OUTPUT_TAIL_CHARS
 
 
 async def _read_stream_into(stream: "asyncio.StreamReader | None", chunks: list[str]) -> None:
-    """サブプロセスの stdout/stderr を EOF まで読み、行単位で chunks に追記する。"""
+    """サブプロセスの stdout/stderr を EOF まで読み、届いた分ずつ chunks に追記する。
+
+    readline は 64KB を超える行（改行の無い JSON など）で例外になるため使わない。
+    """
     if stream is None:
         return
-    while True:
-        line = await stream.readline()
-        if not line:
-            break
-        chunks.append(line.decode("utf-8", errors="replace"))
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    while data := await stream.read(65536):
+        chunks.append(decoder.decode(data))
+    chunks.append(decoder.decode(b"", final=True))
+
+
+async def _kill_job_process(process: "asyncio.subprocess.Process") -> None:
+    """ジョブのプロセスを子ごと止め、終わるまで待つ。"""
+    await asyncio.to_thread(kill_process_tree, getattr(process, "pid", None))
+    with contextlib.suppress(ProcessLookupError):  # 上で止まり終えている
+        process.kill()
+    await process.wait()
 
 
 def _format_background_job_progress(job: "_BackgroundJob", job_id: str) -> str:
@@ -340,9 +354,7 @@ async def _run_background_job(job: "_BackgroundJob", job_id: str) -> None:
                 timeout=_state._SCRIPT_BACKGROUND_MAX_RUNTIME_SECONDS,
             )
         except asyncio.TimeoutError:
-            await asyncio.to_thread(kill_process_tree, getattr(job.process, "pid", None))
-            job.process.kill()
-            await job.process.wait()
+            await _kill_job_process(job.process)
             if job.status != "killed":
                 job.status = "timeout"
             job.returncode = job.process.returncode
@@ -351,6 +363,7 @@ async def _run_background_job(job: "_BackgroundJob", job_id: str) -> None:
             if job.status != "killed":
                 job.status = "error"
                 job.error_message = f"{e}\n{traceback.format_exc()}"
+            await _kill_job_process(job.process)
             return
 
         job.returncode = job.process.returncode
@@ -358,11 +371,14 @@ async def _run_background_job(job: "_BackgroundJob", job_id: str) -> None:
             return
         job.status = "completed" if job.returncode == 0 else "failed"
     finally:
+        job.finished_at = time.monotonic()
         progress_task.cancel()
         try:
             await progress_task
         except asyncio.CancelledError:
             pass
+        except Exception:  # noqa: BLE001 - 進捗を出せなくても、結果の受け渡しと後始末は続ける
+            logger.debug("Failed to push the progress of a background job", exc_info=True)
         # execute_python_code_background が書き出した一時 .py ファイルの後始末。
         # run_script_background 由来のジョブでは tmp_path が None のため何もしない。
         if job.tmp_path is not None:
@@ -383,7 +399,7 @@ def _purge_stale_background_jobs() -> None:
     stale = [
         job_id
         for job_id, job in _BACKGROUND_JOBS.items()
-        if job.status != "running" and now - job.started_at > _state._SCRIPT_BACKGROUND_JOB_RETENTION_SECONDS
+        if job.status != "running" and now - (job.finished_at or job.started_at) > _state._SCRIPT_BACKGROUND_JOB_RETENTION_SECONDS
     ]
     for job_id in stale:
         _BACKGROUND_JOBS.pop(job_id, None)

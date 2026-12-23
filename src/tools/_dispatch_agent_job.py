@@ -126,6 +126,8 @@ class _DispatchAgentJob:
     # （time.monotonic()）。_BackgroundJob.last_polled_at と同じ理由づけ
     # （連続呼び出しの最短間隔をサーバー側で強制するため）。
     last_polled_at: float | None = None
+    # 終わった時刻（time.monotonic()）。受け取られていない結果を残す秒数は、ここから数える。
+    finished_at: float | None = None
     # dispatch_agent() がこのジョブの完了をまだ（安全上限内で）待っているとみなせる
     # 間は True。安全上限超過・停止ボタン等でジョブの完了を待たずに呼び出し元の
     # ターンが先に終わった場合、dispatch_agent() 側がジョブ完了より前に
@@ -412,12 +414,15 @@ async def _run_dispatch_agent_job(
             # 空の場合は例外の型名で補い、必ず何らかの手がかりを残す。
             job.error_message = f"{str(e) or type(e).__name__}\n{traceback.format_exc()}"
     finally:
+        job.finished_at = time.monotonic()
         if progress_task is not None:
             progress_task.cancel()
             try:
                 await progress_task
             except asyncio.CancelledError:
                 pass
+            except Exception:  # noqa: BLE001 - 進捗を出せなくても、結果の受け渡しと後始末は続ける
+                logger.debug("Failed to push the progress of a sub-agent", exc_info=True)
         _IN_SUBAGENT.reset(token)
         _SUBAGENT_RUN_ID.reset(run_id_token)
         _SUBAGENT_AGENT_TYPE.reset(agent_type_token)
@@ -459,7 +464,7 @@ def _purge_stale_dispatch_agent_jobs() -> None:
     stale = [
         job_id
         for job_id, job in _DISPATCH_AGENT_JOBS.items()
-        if job.status != "running" and now - job.started_at > _state._DISPATCH_AGENT_BACKGROUND_JOB_RETENTION_SECONDS
+        if job.status != "running" and now - (job.finished_at or job.started_at) > _state._DISPATCH_AGENT_BACKGROUND_JOB_RETENTION_SECONDS
     ]
     for job_id in stale:
         _DISPATCH_AGENT_JOBS.pop(job_id, None)

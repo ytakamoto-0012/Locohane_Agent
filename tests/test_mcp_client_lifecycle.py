@@ -210,3 +210,32 @@ def test_record_call_marks_connection_closed_as_disconnected(monkeypatch) -> Non
     mcp_client._record_call("s", "t", ok=False, error=mcp_client._error_text(err), disconnected=True)
     s = mcp_client._STATUS["s"]
     assert s["state"] == "disconnected" and s["failures"] == 1 and s["last_call"]["ok"] is False
+
+
+@pytest.mark.asyncio
+async def test_shutdown_closes_the_server_without_an_error(tmp_path, monkeypatch) -> None:
+    # 接続を開いたタスクと別のタスクで閉じると例外になり、サーバーの終了処理が途中で止まる
+    failures: list[tuple] = []
+    monkeypatch.setattr(mcp_client.logger, "debug", lambda *args, **_kwargs: failures.append(args))
+    settings_path = tmp_path / "settings.json"
+    # メモ帳などが付ける BOM があっても読める
+    settings_path.write_text(
+        json.dumps({"mcpServers": {"dummy": {"command": sys.executable, "args": [str(_FIXTURE_SERVER)]}}}),
+        encoding="utf-8-sig",
+    )
+    await mcp_client.init_mcp_tools(_make_config(settings_path))
+    assert any(t.name == "mcp__dummy__echo" for t in tools.get_all_tools())
+    await mcp_client.shutdown_mcp_tools()
+    assert not [args for args in failures if "shutting down" in str(args[0])]
+
+
+def test_tools_whose_names_collide_get_a_number() -> None:
+    def wrap(name: str):
+        tool = SimpleNamespace(name=name, description="d", input_schema={"type": "object", "properties": {}})
+        return mcp_client._wrap_mcp_tool("s", {}, tool, 1.0)
+
+    wrapped = [wrap("検索"), wrap("削除"), wrap("x" * 80), wrap("x" * 81), wrap("other")]
+    mcp_client._rename_duplicates(wrapped)
+    names = [t.name for t in wrapped]
+    assert names[:2] == ["mcp__s____", "mcp__s_____2"] and names[4] == "mcp__s__other"
+    assert len(set(names)) == 5 and max(map(len, names)) == 64

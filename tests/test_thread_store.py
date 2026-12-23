@@ -483,3 +483,39 @@ async def test_data_layer_delete_thread_reports_deleted_id(tmp_path) -> None:
         assert await thread_store.get_thread_detail(conn, "t1") is None
     finally:
         await conn.close()
+
+
+@pytest.mark.asyncio
+async def test_paging_does_not_skip_threads_updated_at_the_same_time(tmp_path) -> None:
+    conn = await thread_store.init_db(tmp_path / "chat_threads.sqlite")
+    try:
+        for i in range(5):
+            await conn.execute(
+                "INSERT INTO threads(id, owner, created_at, updated_at) VALUES (?, 'o', '2026', '2026')", (f"t{i}",)
+            )
+        seen: list[str] = []
+        cursor = None
+        while True:
+            page, cursor = await thread_store.list_threads_summary(conn, "o", 2, cursor)
+            seen += [t["id"] for t in page]
+            if not cursor:
+                break
+        assert seen == ["t4", "t3", "t2", "t1", "t0"]
+    finally:
+        await conn.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("thread_id", ["..", ".", "../memory"])
+async def test_deleting_a_thread_never_removes_folders_outside_elements(tmp_path, thread_id) -> None:
+    kept = [tmp_path / "data" / "memory" / "x.md", tmp_path / "data" / "elements" / "other" / "a.png"]
+    for path in kept:
+        path.parent.mkdir(parents=True)
+        path.write_text("x", encoding="utf-8")
+    conn = await thread_store.init_db(tmp_path / "chat_threads.sqlite")
+    try:
+        await thread_store.upsert_thread_stub(conn, thread_id, "me")
+        await thread_store.delete_thread_row(conn, thread_id, tmp_path / "data" / "elements")
+    finally:
+        await conn.close()
+    assert all(path.is_file() for path in kept)

@@ -8,6 +8,7 @@ import {
   elementState,
   messagesState,
   sessionIdState,
+  setUserEnv,
   tasklistState,
   threadIdToResumeState,
   useAuth,
@@ -170,6 +171,7 @@ function App() {
   useEffect(() => {
     if (!sessionId || !langReady || connectedLangRef.current === lang) return;
     connectedLangRef.current = lang;
+    setUserEnv({ LOCOHANE_LANG: lang });
     chatApi
       .callAction(
         { id: '', name: 'set_language', payload: { lang }, label: '', tooltip: '', forId: '' },

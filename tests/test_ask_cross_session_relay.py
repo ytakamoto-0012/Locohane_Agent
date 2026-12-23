@@ -359,3 +359,27 @@ async def test_already_connected_viewer_receives_ask_without_reconnect(monkeypat
     assert origin not in init_ws_context_calls, "生成元セッション自身へ中継する必要は無い"
     assert other_thread_viewer not in init_ws_context_calls, "無関係なスレッドを見ている閲覧者へ誤送信してはいけない"
     assert thread_id not in app._pending_asks
+
+
+@pytest.mark.asyncio
+async def test_a_question_is_shown_only_once_on_the_same_screen(monkeypatch) -> None:
+    # 見ているだけの画面が繋ぎ直すたびに on_chat_resume が動く
+    from src import ask_relay
+
+    thread_id = "shown-once-thread"
+    shown: list[str] = []
+    screen = "screen-1"
+    monkeypatch.setattr(ask_relay, "_current_session_id", lambda: screen)
+    future = asyncio.get_running_loop().create_future()
+
+    async def factory():
+        shown.append(screen)
+        return None
+
+    monkeypatch.setitem(ask_relay.pending_asks, thread_id, {"future": future, "factory": factory})
+    await ask_relay.resolve_pending_ask(thread_id)
+    future = ask_relay.pending_asks[thread_id]["future"] = asyncio.get_running_loop().create_future()
+    await ask_relay.resolve_pending_ask(thread_id)
+    screen = "screen-2"
+    await ask_relay.resolve_pending_ask(thread_id)
+    assert shown == ["screen-1", "screen-2"]

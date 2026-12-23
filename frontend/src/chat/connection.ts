@@ -32,7 +32,14 @@ function remove<T extends { id: string }>(state: State<T[]>, id: string): void {
   state.set((list) => (list.some((item) => item.id === id) ? list.filter((item) => item.id !== id) : list));
 }
 
-function open(userEnv: Record<string, string>): void {
+let userEnv: Record<string, string> = {};
+
+/** 接続時に送る値（表示言語など）を入れ替える。次に繋ぎ直すときから使う。 */
+export function setUserEnv(next: Record<string, string>): void {
+  userEnv = next;
+}
+
+function open(): void {
   const previous = connectionState.get()?.socket;
   previous?.removeAllListeners();
   previous?.close();
@@ -112,9 +119,10 @@ function open(userEnv: Record<string, string>): void {
 let timer: number | undefined;
 
 /** サーバーへ接続する。続けて呼ばれたら最後の 1 回だけ（開発時の StrictMode は effect を 2 回呼ぶ）。 */
-export function connect({ userEnv }: { userEnv: Record<string, string> }): void {
+export function connect(options: { userEnv: Record<string, string> }): void {
+  setUserEnv(options.userEnv);
   window.clearTimeout(timer);
-  timer = window.setTimeout(() => open(userEnv), 50);
+  timer = window.setTimeout(open, 50);
 }
 
 export function sendMessage(message: IStep, fileReferences: { id: string }[] = []): void {

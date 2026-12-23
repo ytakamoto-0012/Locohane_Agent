@@ -69,3 +69,17 @@ def test_list_skills_skips_skills_whose_name_differs_from_the_folder(skills_root
     listed = skill_tools.list_skills()
     assert "demo-skill: Demo." in listed
     assert "other-name" not in listed and "folder-name" not in listed
+
+
+def test_scripts_do_not_read_the_servers_stdin(skills_root, monkeypatch) -> None:
+    # 標準入力は MCP の通信路。スクリプトに渡すと、読まれた分の要求が消えて止まる
+    seen: dict = {}
+    real = skill_tools.subprocess.Popen
+
+    def popen(*args, **kwargs):
+        seen.update(kwargs)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(skill_tools.subprocess, "Popen", popen)
+    skill_tools.run_skill_script("demo-skill", "hello.py")
+    assert seen["stdin"] == skill_tools.subprocess.DEVNULL

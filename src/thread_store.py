@@ -381,6 +381,8 @@ async def save_thread(
     async with lock:
         cursor = await conn.execute("SELECT owner, metadata_json, tags_json FROM threads WHERE id = ?", (thread_id,))
         row = await cursor.fetchone()
+        if row is None:  # ここまで待つ間に削除された
+            return
         existing_owner, existing_metadata_json, existing_tags_json = row
         merged_metadata = json.loads(existing_metadata_json or "{}")
         if metadata:
@@ -413,7 +415,8 @@ def _remove_thread_elements_dir(elements_dir: Path, thread_id: str) -> None:
     persist_element_file が書いた実ファイルには触れないため、
     スレッド削除の都度ここで明示的に削除する。
     """
-    thread_dir = elements_dir / thread_id
+    # persist_element_file と同じ名前にする。ID をそのまま使うと ".." 等で elements の外を消しうる
+    thread_dir = elements_dir / _sanitize_filename_component(thread_id)
     try:
         shutil.rmtree(thread_dir, ignore_errors=True)
     except OSError:
@@ -668,7 +671,7 @@ async def list_threads_summary(
 ) -> tuple[list[dict[str, Any]], str | None]:
     """サイドバー表示用の軽量な一覧（{id,name,updatedAt}のみ）を返す。
 
-    before に渡した thread_id より updated_at が古いものだけを返す
+    before に渡した thread_id より後ろに並ぶものだけを返す
     （カーソルページネーション。フロントは戻り値の next_cursor を次回の
     before として渡す）。updated_at が同一時刻に揃うケース（短時間に複数
     スレッドが作成された場合。datetime.now() の分解能次第で起こりうる）に
@@ -677,7 +680,7 @@ async def list_threads_summary(
     params: list[Any] = [owner]
     query = "SELECT id, name, updated_at FROM threads WHERE owner = ?"
     if before:
-        query += " AND updated_at < (SELECT updated_at FROM threads WHERE id = ?)"
+        query += " AND (updated_at, rowid) < (SELECT updated_at, rowid FROM threads WHERE id = ?)"
         params.append(before)
     query += " ORDER BY updated_at DESC, rowid DESC LIMIT ?"
     params.append(limit + 1)

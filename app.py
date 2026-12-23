@@ -2048,6 +2048,11 @@ async def _resync_live_steps() -> None:
     steps: dict[str, cl.Step] = cl.user_session.get("live_steps") or {}
     for step in list(steps.values()):
         await step.update()
+    if cl.user_session.get("thread_id") in _generating_thread_ids:
+        answers: dict[str | None, cl.Message] = cl.user_session.get("live_answers") or {}
+        for answer in list(answers.values()):
+            if answer.streaming:
+                await cl.context.emitter.stream_start(answer.to_dict())
 
 
 class _ThreadIdLogFilter(logging.Filter):
@@ -3319,6 +3324,8 @@ async def on_set_language(action: cl.Action) -> dict:
     if lang == i18n.current_lang():
         return {"ok": True, "lang": lang}
     cl.user_session.set(i18n.SESSION_KEY, lang)
+    # 繋ぎ直しで会話を開き直すと _init_session_lang がこの値から決め直すので、接続時の言語に戻らないようにする
+    cl.context.session.user_env = {**(cl.context.session.user_env or {}), i18n.USER_ENV_KEY: lang}
     work_dir = cl.user_session.get("work_dir")
     await cl.Message(
         content=_format_work_dir_status(work_dir, cl.user_session.get("work_dir_access") if work_dir else None)
@@ -5149,6 +5156,8 @@ async def _on_message_impl(message: cl.Message) -> None:
         resync_steps: dict[str, cl.Step] = {}
         cl.user_session.set("live_steps", resync_steps)
         cl.user_session.set("live_thinking", None)
+        # 書いている途中の回答も、再接続のときに続きから出し直す（保存は書き終わってからのため、DB には無い）。
+        cl.user_session.set("live_answers", answers)
         # コンテキスト圧縮の安全点検知用: メインエージェントのtool_call idの
         # 集合と、対応する返却済みToolMessage。サブエージェント（dispatch_agent
         # 内部）呼び出しは対象外（_is_subagent_call参照）。
@@ -6090,9 +6099,9 @@ async def on_message(message: cl.Message) -> None:
         if conflicting_thread is not None and conflicting_thread != thread_id:
             logging.getLogger(__name__).info(
                 "on_message: rejected this message (thread_id=%s) without running it because another thread (thread_id=%s) of owner %s is generating",
-                owner,
-                conflicting_thread,
                 thread_id,
+                conflicting_thread,
+                owner,
             )
             await cl.Message(
                 content=i18n.t("notice.other_thread_busy"),

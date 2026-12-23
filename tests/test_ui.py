@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import re
+import types
 import uuid
 from pathlib import Path
 
@@ -148,3 +149,166 @@ def test_the_app_no_longer_needs_chainlit():
         files += (root / folder).rglob("*.py")
     pattern = re.compile(r"^\s*(import|from) chainlit\b", re.M)
     assert [f.name for f in files if pattern.search(f.read_text(encoding="utf-8-sig"))] == []
+
+
+@pytest.fixture
+def connected(monkeypatch):
+    """ログイン無しで接続し、sio が送った (イベント名, 宛先) を記録する。"""
+    sent: list[tuple[str, str]] = []
+
+    async def emit(event, _data, to):
+        sent.append((event, to))
+
+    monkeypatch.setattr(socket.sio, "emit", emit)
+    monkeypatch.setattr(socket, "require_login", lambda: False)
+    monkeypatch.setattr(socket, "get_data_layer", lambda: None)
+    for name in ("on_connected", "on_chat_start", "on_chat_resume"):
+        monkeypatch.setattr(socket.config.code, name, None)
+    session_id = str(uuid.uuid4())
+
+    async def connect(sid, **auth):
+        await socket.connect(sid, {}, {"sessionId": session_id, **auth})
+        return session.ws_sessions_id[session_id]
+
+    connect.sent = sent
+    yield connect
+    session.ws_sessions_id.pop(session_id, None)
+    for sid in ("sid-1", "sid-2"):
+        session.ws_sessions_sid.pop(sid, None)
+
+
+@pytest.mark.parametrize("thread_id", ["..", "../x", "a/b", "C:"])
+def test_unsafe_thread_ids_are_reported_as_not_found_and_never_used(connected, monkeypatch, thread_id):
+    # 会話の ID は画像などの置き場のフォルダ名になる
+    async def resume(_thread):
+        raise AssertionError("must not resume")
+
+    monkeypatch.setattr(socket.config.code, "on_chat_resume", resume)
+
+    async def run():
+        made = await connected("sid-1", threadId=thread_id)
+        assert made.thread_id != thread_id
+        await socket.connection_successful("sid-1")
+        assert made.thread_id != thread_id and made.thread_id_to_resume is None
+
+    asyncio.run(run())
+    assert "resume_thread_error" in [event for event, _ in connected.sent]
+
+
+def test_a_thread_that_cannot_be_opened_is_not_reused_for_the_new_chat(connected, monkeypatch):
+    class Layer:
+        async def get_thread(self, thread_id):
+            return {"id": thread_id, "userIdentifier": "someone-else", "metadata": {}}
+
+    async def resume(_thread):
+        raise AssertionError("must not resume")
+
+    monkeypatch.setattr(socket, "get_data_layer", lambda: Layer())
+    monkeypatch.setattr(socket.config.code, "on_chat_resume", resume)
+
+    async def run():
+        made = await connected("sid-1", threadId="someones-thread")
+        await socket.connection_successful("sid-1")
+        assert made.thread_id != "someones-thread" and not made.has_first_interaction
+
+    asyncio.run(run())
+
+
+def test_events_after_a_mid_turn_reconnect_go_to_the_new_connection(connected):
+    """app.py は生成中だけ session.emit を包み、終わると元に戻す。元の emit も新しい接続へ送ること。"""
+
+    async def run():
+        made = await connected("sid-1")
+        original = made.emit
+        made.emit = lambda event, data: original(event, data)
+        await connected("sid-2")
+        await made.emit("during", {})
+        made.emit = original
+        await made.emit("after", {})
+
+    asyncio.run(run())
+    assert connected.sent == [("during", "sid-2"), ("after", "sid-2")]
+
+
+def test_reconnecting_after_a_new_sign_in_uses_the_new_token(connected, monkeypatch):
+    user = types.SimpleNamespace(identifier="user_a")
+    tokens = iter(["old", "new"])
+
+    async def authenticate(_environ, _thread_id):
+        return user, next(tokens)
+
+    monkeypatch.setattr(socket, "require_login", lambda: True)
+    monkeypatch.setattr(socket, "_authenticate", authenticate)
+
+    async def run():
+        await connected("sid-1")
+        assert (await connected("sid-2")).token == "new"
+
+    asyncio.run(run())
+
+
+def test_reconnecting_mid_turn_does_not_open_the_thread_again(connected, monkeypatch):
+    # on_chat_resume は計画・作業フォルダなど、動いているターンが使っている値を作り直す
+    resumed: list[str] = []
+
+    class Layer:
+        async def get_thread(self, thread_id):
+            return {"id": thread_id, "userIdentifier": "anonymous", "metadata": {}, "steps": []}
+
+    async def resume(thread):
+        resumed.append(thread["id"])
+
+    monkeypatch.setattr(socket, "get_data_layer", lambda: Layer())
+    monkeypatch.setattr(socket.config.code, "on_chat_resume", resume)
+
+    async def run():
+        made = await connected("sid-1", threadId="t1")
+        await socket.connection_successful("sid-1")
+        made.has_first_interaction = True
+        made.current_task = asyncio.create_task(asyncio.sleep(60))
+        connected.sent.clear()
+        await connected("sid-2")
+        await socket.connection_successful("sid-2")
+        made.current_task.cancel()
+
+    asyncio.run(run())
+    assert resumed == ["t1"]
+    assert "resume_thread" in [event for event, _ in connected.sent]
+
+
+def test_a_second_message_does_not_end_the_turn_that_is_still_running(connected, monkeypatch):
+    async def run():
+        made = await connected("sid-1")
+        first = asyncio.create_task(asyncio.sleep(60))
+        made.current_task = first
+        monkeypatch.setattr(socket.config.code, "on_message", None)
+        for name in ("src.ui.message", "src.ui.step", "src.ui.emitter"):
+            monkeypatch.setattr(importlib.import_module(name), "get_data_layer", lambda: None)
+        await socket.message("sid-1", {"message": {"id": str(uuid.uuid4()), "type": "user_message", "name": "u", "output": "x"}})
+        second = made.current_task
+        await second
+        assert made.current_task is first
+        assert "task_end" not in [event for event, _ in connected.sent]
+        first.cancel()
+
+    asyncio.run(run())
+
+
+def test_writes_for_the_same_step_run_in_the_order_they_were_made():
+    done: list[str] = []
+
+    async def write(name, seconds):
+        await asyncio.sleep(seconds)
+        done.append(name)
+        if name == "create":
+            raise RuntimeError("the next write still runs")
+
+    async def run():
+        common.spawn_in_order("s1", write("create", 0.05))
+        other = common.spawn_in_order("s2", write("other", 0))
+        last = common.spawn_in_order("s1", write("delete", 0))
+        await asyncio.wait([other, last])
+
+    asyncio.run(run())
+    assert done == ["other", "create", "delete"]
+    assert not common._last_write

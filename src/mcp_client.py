@@ -223,7 +223,7 @@ def _parse_settings(path: Path) -> list[McpServerSpec]:
         logger.info("MCP settings file not found (skipped): %s", path)
         return []
 
-    data = json.loads(path.read_text(encoding="utf-8"))  # 構文エラーは呼び出し元へ伝播
+    data = json.loads(path.read_text(encoding="utf-8-sig"))  # 構文エラーは呼び出し元へ伝播
     servers = data.get("mcpServers", {}) if isinstance(data, dict) else {}
     if not isinstance(servers, dict):
         logger.warning("Skipping MCP because mcpServers is malformed: %s", path)
@@ -307,8 +307,12 @@ async def _run_server_lifecycle(
                 await session.initialize()
                 return session
 
-            session = await asyncio.wait_for(_connect(), timeout=connect_timeout)
-            tools_result = await asyncio.wait_for(session.list_tools(), timeout=connect_timeout)
+            # asyncio.wait_for は Python 3.11 では別のタスクで動かすため、閉じるときに「開いたタスクと違う」と
+            # 例外になり、サーバーを終わらせる処理が途中で止まる
+            async with asyncio.timeout(connect_timeout):
+                session = await _connect()
+            async with asyncio.timeout(connect_timeout):
+                tools_result = await session.list_tools()
             result_holder["session"] = session
             result_holder["tools"] = tools_result.tools
         except BaseException as exc:  # noqa: BLE001 - 起動失敗の全経路を握りつぶし呼び出し元へ伝える
@@ -341,6 +345,24 @@ def _sanitize_tool_name(server_name: str, tool_name: str) -> str:
     raw = f"{MCP_TOOL_NAME_PREFIX}{server_name}__{tool_name}"
     sanitized = re.sub(r"[^A-Za-z0-9_-]", "_", raw)
     return sanitized[:_TOOL_NAME_MAX_CHARS]
+
+
+def _rename_duplicates(tools: list[BaseTool]) -> None:
+    """名前が重なったツールの末尾に番号を付ける（"_2" から）。
+
+    日本語など使えない文字の置き換えと 64 文字での切り詰めで、別のツールが同じ名前になることがある。同じ名前の
+    ツールが並ぶと、推論サーバーが要求ごと断るか、片方しか呼べない。
+    """
+    used: set[str] = set()
+    for tool in tools:
+        base, n = tool.name, 2
+        while tool.name in used:
+            suffix = f"_{n}"
+            tool.name = base[: _TOOL_NAME_MAX_CHARS - len(suffix)] + suffix
+            n += 1
+        if tool.name != base:
+            logger.warning("Renamed an MCP tool because the name was already taken: %s -> %s", base, tool.name)
+        used.add(tool.name)
 
 
 def _wrap_mcp_tool(
@@ -485,6 +507,8 @@ async def init_mcp_tools(config: Config) -> None:
         )
 
     _LIFECYCLES = lifecycles
+    _rename_duplicates(all_wrapped)
+    _rename_duplicates(viewer_wrapped)
     tools_module.register_mcp_tools(all_wrapped)
     tools_module.register_cad_viewer_mcp_tools(viewer_wrapped)
 

@@ -44,6 +44,34 @@ def spawn(coro: Coroutine[Any, Any, Any]) -> asyncio.Task:
     return task
 
 
+_last_write: dict[str, asyncio.Task] = {}
+
+
+def spawn_in_order(key: str, coro: Coroutine[Any, Any, Any]) -> asyncio.Task:
+    """spawn と同じく待たずに走らせるが、同じ key のものは呼んだ順に 1 つずつ走らせる。
+
+    会話の Step の保存に使う。順序が入れ替わると、作ってすぐ消した Step が保存に残ったり、古い内容で上書きされたりする。
+    """
+    previous = _last_write.get(key)
+    if previous is not None and (previous.done() or previous.get_loop() is not asyncio.get_running_loop()):
+        previous = None
+
+    async def run() -> None:
+        if previous is not None:
+            await asyncio.wait([previous])
+        await coro
+
+    task = spawn(run())
+    _last_write[key] = task
+
+    def forget(done: asyncio.Task) -> None:
+        if _last_write.get(key) is done:
+            del _last_write[key]
+
+    task.add_done_callback(forget)
+    return task
+
+
 def _finished(task: asyncio.Task) -> None:
     _tasks.discard(task)
     if not task.cancelled() and task.exception() is not None:
