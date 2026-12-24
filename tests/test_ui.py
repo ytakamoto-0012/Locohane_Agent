@@ -234,7 +234,7 @@ def test_reconnecting_after_a_new_sign_in_uses_the_new_token(connected, monkeypa
     user = types.SimpleNamespace(identifier="user_a")
     tokens = iter(["old", "new"])
 
-    async def authenticate(_environ, _thread_id):
+    async def authenticate(_environ):
         return user, next(tokens)
 
     monkeypatch.setattr(socket, "require_login", lambda: True)
@@ -328,3 +328,121 @@ def test_the_upload_limit_is_told_to_the_screen_and_enforced(monkeypatch):
     server._check_upload(types.SimpleNamespace(size=limit, filename="a.gz", content_type="application/gzip"))
     with pytest.raises(HTTPException, match="File size too large"):
         server._check_upload(types.SimpleNamespace(size=limit + 1, filename="a.gz", content_type="application/gzip"))
+
+
+async def _run_ask(emitter, monkeypatch, answer):
+    """質問を 1 つ出し、画面へ送ったイベントの名前を返す。answer は画面からの返事。"""
+    sent: list[str] = []
+
+    async def emit(event, *_args):
+        sent.append(event)
+
+    monkeypatch.setattr(emitter.session, "emit", emit)
+    monkeypatch.setattr(emitter.session, "emit_call", answer)
+    spec = types.SimpleNamespace(type="action", timeout=5, to_dict=lambda: {}, step_id="q")
+    task = asyncio.create_task(emitter.send_ask_user({"id": "q"}, spec))
+    await asyncio.sleep(0.05)
+    return task, sent
+
+
+def test_a_withdrawn_question_leaves_the_screen(ui_session, monkeypatch):
+    async def never(*_args):
+        await asyncio.sleep(60)
+
+    async def run():
+        emitter = init_ws_context(ui_session).emitter
+        task, sent = await _run_ask(emitter, monkeypatch, never)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return sent
+
+    sent = asyncio.run(run())
+    assert "clear_ask" in sent
+    # この画面のターンは動いていない。「処理中」に戻すと、解く処理が無い
+    assert "task_start" not in sent
+
+
+def test_stop_reaches_every_overlapping_turn(ui_session):
+    async def run():
+        first, second, third = (asyncio.create_task(asyncio.sleep(60)) for _ in range(3))
+        for task in (first, second, third):
+            ui_session.begin_turn(task)
+        assert ui_session.current_task is third
+        assert ui_session.end_turn(third) and ui_session.current_task is second
+        assert ui_session.end_turn(first) and ui_session.current_task is second
+        assert not ui_session.end_turn(second)
+        for task in (first, second, third):
+            task.cancel()
+
+    asyncio.run(run())
+
+
+def test_the_end_hook_runs_only_when_the_session_is_removed(connected, monkeypatch):
+    ended: list[str] = []
+
+    async def on_end():
+        ended.append("end")
+
+    monkeypatch.setattr(socket.config.code, "on_chat_end", on_end)
+    monkeypatch.setattr(socket, "_delete_later", lambda _sid: asyncio.sleep(0))
+
+    async def run():
+        made = await connected("sid-1")
+        await socket.disconnect("sid-1")
+        assert ended == [] and session.ws_sessions_id[made.id] is made
+        await connected("sid-2")
+        await socket.clear_session("sid-2")
+        await socket.disconnect("sid-2")
+        assert ended == ["end"] and made.id not in session.ws_sessions_id
+
+    asyncio.run(run())
+
+
+def test_someone_elses_thread_looks_like_a_missing_one(connected, monkeypatch):
+    class Layer:
+        async def get_thread_author(self, thread_id):
+            if thread_id == "missing":
+                raise ValueError("not found")
+            return "user_b" if thread_id == "theirs" else "user_a"
+
+    async def authenticate(_environ):
+        return types.SimpleNamespace(identifier="user_a"), "token"
+
+    monkeypatch.setattr(socket, "require_login", lambda: True)
+    monkeypatch.setattr(socket, "_authenticate", authenticate)
+    monkeypatch.setattr(socket, "get_data_layer", lambda: Layer())
+
+    async def run():
+        user = types.SimpleNamespace(identifier="user_a")
+        assert await socket._is_someone_elses_thread("theirs", user)
+        assert not await socket._is_someone_elses_thread("mine", user)
+        assert not await socket._is_someone_elses_thread("missing", user)
+        made = await connected("sid-1", threadId="theirs")
+        assert made.thread_id != "theirs"
+
+    asyncio.run(run())
+
+
+def test_removing_an_element_waits_for_its_save(ui_session, monkeypatch):
+    done: list[str] = []
+
+    class Layer:
+        async def create_element(self, _element):
+            await asyncio.sleep(0.05)
+            done.append("create")
+
+        async def delete_element(self, _id, _thread_id=None):
+            done.append("delete")
+
+    module = importlib.import_module("src.ui.element")
+    monkeypatch.setattr(module, "get_data_layer", lambda: Layer())
+
+    async def run():
+        init_ws_context(ui_session)
+        element = module.CustomElement(name="X", props={})
+        await element.send(for_id="m")
+        await element.remove()
+
+    asyncio.run(run())
+    assert done == ["create", "delete"]

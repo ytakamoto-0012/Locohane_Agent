@@ -41,10 +41,10 @@ async def test_revoked_sign_in_is_refused_over_http(signed_in) -> None:
 async def test_revoked_sign_in_is_refused_with_one_info_line(signed_in, caplog) -> None:
     token, revoked = signed_in
     environ = {"HTTP_COOKIE": f"access_token={token}"}
-    assert (await socket._authenticate(environ, None))[0].identifier == "user_a"
+    assert (await socket._authenticate(environ))[0].identifier == "user_a"
     revoked["value"] = True
     with caplog.at_level(logging.INFO, logger="locohane.ui"), pytest.raises(ConnectionRefusedError):
-        await socket._authenticate(environ, None)
+        await socket._authenticate(environ)
     assert [r.levelno for r in caplog.records] == [logging.INFO]
     assert "no longer valid" in caplog.text
 
@@ -52,5 +52,5 @@ async def test_revoked_sign_in_is_refused_with_one_info_line(signed_in, caplog) 
 @pytest.mark.asyncio
 async def test_other_authentication_failures_stay_errors(signed_in, caplog) -> None:
     with caplog.at_level(logging.INFO, logger="locohane.ui"), pytest.raises(ConnectionRefusedError):
-        await socket._authenticate({"HTTP_COOKIE": "access_token=broken"}, None)
+        await socket._authenticate({"HTTP_COOKIE": "access_token=broken"})
     assert {r.levelno for r in caplog.records} == {logging.ERROR}

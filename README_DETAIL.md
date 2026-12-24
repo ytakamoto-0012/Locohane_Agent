@@ -467,7 +467,7 @@ Locohane/
 │   │   ├── export_model.py    # ビューアの「保存」: 色・隠した部品を反映した 3D モデルを STEP / DXF / 色付き STL に書き出す
 │   │   ├── stl_reader.py / mesh_data.py # STL（色付き含む）の読み込み・平面領域へのまとめ・ビューア用データの組み立て（numpy のみ）
 │   │   ├── timing.py         # CAD の変換の工程ごとの時間（ログに出す）
-│   │   ├── fastjson.py / unique_rows.py # 大きな JSON の速い読み書き（orjson、無ければ json）・np.unique(axis=0) の速い代わり
+│   │   ├── fastjson.py / unique_rows.py # 大きな JSON の速い読み書き（meteorjson、無ければ json）・np.unique(axis=0) の速い代わり
 │   │   └── formats.py         # 対応する拡張子
 │   ├── project_instructions.py # .locohane/LOCOHANE.md の読込
 │   ├── graph.py             # ReAct ループ（handwritten / prebuilt を切替）
@@ -2379,7 +2379,7 @@ three.js はビューアを開いたときだけ読み込む（`frontend/src/com
   分割の細かさの目安にする大きさ（面が 2000 を超えると頂点の外接箱。`_diag`）、表面積（面ごとの合計）、PMI の対象の照合（指す形の中身の一覧を 1 回だけ作る）を
   速い方法にしてある。STL（スキャンのような面の多いメッシュ）は、頂点の溶接（`np.unique(axis=0)` の代わりに列ごとの lexsort。`src/cad/unique_rows.py`）・
   平面領域分け・数値の丸め・境目の集計をまとめて計算する。数百 MB になるビューア用データの JSON の読み書き（サブプロセスの書き出し・アプリの読み直し・
-  パッケージ作成）は、orjson があれば使う（`src/cad/fastjson.py`。無い Python では標準の json で同じ値を書く）。75 万三角形のスキャン STL で、
+  パッケージ作成）は、meteorjson（orjson の互換フォーク）があれば使う（`src/cad/fastjson.py`。無い Python では標準の json で同じ値を書く）。75 万三角形のスキャン STL で、
   変換が約 30 秒 → 約 20 秒、パッケージ作成が約 3.5 秒 → 約 1 秒。変換中に画面を再読み込みすると、出てきたビューアが新しい画面に届かないことがある。
 - **キャッシュ**（`src/cad/viewer_cache.py`）: CAD ファイルから作ったビューア用データを `[cad_viewer] cache_dir`（既定 `${common_data_dir}/cad_cache`）に
   取っておき、同じファイルを同じ設定でもう一度開くときは形を読み直さずに使う（会話の `_tmp_` フォルダへ写してから使うので、自動保存が
@@ -4358,7 +4358,8 @@ Claude Code からは `/release` スキル（`.claude/skills/release/`）でこ�
 | `cadquery-ocp` に同梱の OpenCASCADE Technology（OCCT）本体の DLL | LGPL-2.1 + Open CASCADE Exception | 同上（パッケージのメタデータは Apache 2.0 のため、上の表では Apache 2.0 に数えている） |
 | `bidict` | MPL 2.0 | python-socketio の依存 |
 | `certifi` | MPL 2.0 | httpx・httpcore・requests の依存 |
-| `orjson` | MPL-2.0 AND (Apache-2.0 OR MIT) | langgraph-sdk・langsmith の依存 |
+| `orjson` | MPL-2.0 AND (Apache-2.0 OR MIT) | langsmith の依存 |
+| `meteorjson` | MPL-2.0 AND (Apache-2.0 OR MIT) | 3D ビューア用データの読み書き、langgraph-sdk の依存 |
 | `tqdm` | MPL-2.0 AND MIT | huggingface-hub・openai の依存 |
 
 「改変しない」とは次のことを指す（本プロジェクトのコードはいずれも守っている）。
@@ -4437,7 +4438,7 @@ LICENSEファイル・SKILL.mdのfrontmatter（`license`キー）を確認し、
 
 - [ ] 使用するモデル（GGUF/vLLM対応形式）の**ライセンス**を確認する（→ 上記「推論サーバー（llama.cpp / vLLM）の起動例」の注記）
 - [ ] 依存を追加・更新したら `tools/gen_licenses.py` で告知ファイルを再生成する
-- [ ] 上記「依存パッケージ」の**改変禁止のパッケージ**（`casadi`・OCCT・`bidict`・`certifi`・`orjson`・`tqdm`）を改変していない、
+- [ ] 上記「依存パッケージ」の**改変禁止のパッケージ**（`casadi`・OCCT・`bidict`・`certifi`・`meteorjson`・`orjson`・`tqdm`）を改変していない、
       LGPL のものを静的にリンクしていないことを確かめる
 - [ ] サードパーティ製Agent Skillsを追加した場合、そのスキル自体と追加依存
       パッケージのライセンスを個別に確認する（上記「サードパーティ製Agent

@@ -54,7 +54,7 @@ import anyio
 from langchain_core.tools import BaseTool, StructuredTool
 from mcp import ClientSession, MCPError, StdioServerParameters
 from mcp.client.stdio import get_default_environment, stdio_client
-from mcp.types import CONNECTION_CLOSED
+from mcp.types import CONNECTION_CLOSED, PaginatedRequestParams
 
 from . import tools as tools_module
 from .config import Config
@@ -250,7 +250,12 @@ def _parse_settings(path: Path) -> list[McpServerSpec]:
             logger.info("Skipping MCP server '%s' because disabled=true", name)
             _set_status(name, state="skipped", skip_reason="disabled", scope=scope)
             continue
-        env = _resolve_env(name, raw.get("env", {}) or {})
+        raw_env, raw_args = raw.get("env") or {}, raw.get("args") or []
+        if not isinstance(raw_env, dict) or not isinstance(raw_args, list):
+            logger.warning("Skipping MCP server '%s' because args must be a list and env an object", name)
+            _set_status(name, state="skipped", skip_reason="invalid", error="args must be a list and env an object")
+            continue
+        env = _resolve_env(name, raw_env)
         if env is None:
             continue
         # 接続は1台ずつ順に行うため、順番を待っているサーバーも「接続中」として見えるよう先に載せる
@@ -260,13 +265,25 @@ def _parse_settings(path: Path) -> list[McpServerSpec]:
             McpServerSpec(
                 name=name,
                 command=str(raw["command"]),
-                args=[str(a) for a in raw.get("args", [])],
+                args=[str(a) for a in raw_args],
                 env=env,
                 cwd=raw.get("cwd"),
                 scope=scope,
             )
         )
     return specs
+
+
+async def _list_all_tools(session: ClientSession) -> list[Any]:
+    """tools/list を最後のページまで読む（ツールの多いサーバーは分けて返す）。"""
+    result = await session.list_tools()
+    tools, seen = list(result.tools), set()
+    # 同じ続きの印を返し続けるサーバーで止まらなくならないようにする
+    while (cursor := result.next_cursor) and cursor not in seen:
+        seen.add(cursor)
+        result = await session.list_tools(params=PaginatedRequestParams(cursor=cursor))
+        tools += result.tools
+    return tools
 
 
 async def _run_server_lifecycle(
@@ -312,9 +329,9 @@ async def _run_server_lifecycle(
             async with asyncio.timeout(connect_timeout):
                 session = await _connect()
             async with asyncio.timeout(connect_timeout):
-                tools_result = await session.list_tools()
+                listed = await _list_all_tools(session)
             result_holder["session"] = session
-            result_holder["tools"] = tools_result.tools
+            result_holder["tools"] = listed
         except BaseException as exc:  # noqa: BLE001 - 起動失敗の全経路を握りつぶし呼び出し元へ伝える
             result_holder["error"] = exc
             return
@@ -385,6 +402,10 @@ def _wrap_mcp_tool(
         組み込みツール群と同じ "エラー: ..." 形式の文字列で返す。
     """
     name = _sanitize_tool_name(server_name, mcp_tool.name)
+    # 引数の無いツールは {"type": "object"} だけのことがある。LangChain は properties が無いと例外にする
+    schema = {**(mcp_tool.input_schema or {})}
+    schema["type"] = "object"
+    schema["properties"] = schema.get("properties") or {}
 
     async def _call(**kwargs: Any) -> str:
         session = session_holder.get("session")
@@ -425,7 +446,7 @@ def _wrap_mcp_tool(
     return StructuredTool(
         name=name,
         description=mcp_tool.description or f"(no description: {server_name}/{mcp_tool.name})",
-        args_schema=mcp_tool.input_schema,
+        args_schema=schema,
         coroutine=_call,
     )
 

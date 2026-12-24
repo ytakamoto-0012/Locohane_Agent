@@ -36,14 +36,14 @@ def test_fastjson_round_trip_and_nan_becomes_null() -> None:
     assert json.loads(fastjson.dumps(value).decode("utf-8")) == back
 
 
-def test_fastjson_without_orjson_gives_the_same_values(monkeypatch) -> None:
+def test_fastjson_without_meteorjson_gives_the_same_values(monkeypatch) -> None:
     value = {"x": [0.1, -0.0, 1e-7, float("nan")], "s": "日本語"}
-    with_orjson = fastjson.loads(fastjson.dumps(value))
-    monkeypatch.setattr(fastjson, "_orjson", None)
+    with_fast = fastjson.loads(fastjson.dumps(value))
+    monkeypatch.setattr(fastjson, "_fast", None)
     without = fastjson.loads(fastjson.dumps(value))
-    assert with_orjson == without == {"x": [0.1, -0.0, 1e-7, None], "s": "日本語"}
+    assert with_fast == without == {"x": [0.1, -0.0, 1e-7, None], "s": "日本語"}
 
 
-def test_fastjson_falls_back_for_values_orjson_cannot_write() -> None:
-    # 64 ビットを超える整数は orjson では書けないので標準の json で書く。
+def test_fastjson_falls_back_for_values_meteorjson_cannot_write() -> None:
+    # 64 ビットを超える整数は meteorjson では書けないので標準の json で書く。
     assert fastjson.loads(fastjson.dumps({"big": 2**70})) == {"big": 2**70}

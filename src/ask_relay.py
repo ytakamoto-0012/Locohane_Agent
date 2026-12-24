@@ -98,14 +98,28 @@ def register_pending_ask(thread_id: str, factory: Callable[[], Awaitable[Any]], 
     return fut
 
 
-def clear_pending_ask(thread_id: str, fut: asyncio.Future) -> None:
+# 取り下げた質問が画面から消えるのを待つ上限（秒）。
+_WITHDRAW_TIMEOUT_SECONDS = 5.0
+
+
+async def clear_pending_ask(thread_id: str, fut: asyncio.Future) -> None:
     """呼び出し元ツールの finally節から呼ぶ。同じ thread_id へ後続の
     ask系呼び出しが既に新しい応答待ちを登録している場合は誤って消さないよう、
     渡された Future が現在の登録と一致する場合のみ消す。
+
+    同じ質問を出し直していた他の画面からは、質問を取り下げる（答えても誰も待っていないため）。
+    次の質問の表示を取り下げの clear_ask が消さないよう、終わるまで待つ。
     """
     entry = pending_asks.get(thread_id)
-    if entry is not None and entry["future"] is fut:
-        pending_asks.pop(thread_id, None)
+    if entry is None or entry["future"] is not fut:
+        return
+    pending_asks.pop(thread_id, None)
+    fut.cancel()  # 答えが入っていれば何も起きない
+    tasks = [task for task in entry.get("tasks", ()) if not task.done()]
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.wait(tasks, timeout=_WITHDRAW_TIMEOUT_SECONDS)
 
 
 def _current_session_id() -> str | None:
@@ -138,12 +152,18 @@ async def resolve_pending_ask(thread_id: str) -> None:
         if session_id in shown:
             return
         shown.add(session_id)
+    # clear_pending_ask が取り下げられるよう、出している間だけ覚えておく
+    tasks: set[asyncio.Task] = entry.setdefault("tasks", set())
+    task = asyncio.current_task()
+    tasks.add(task)
     try:
         res = await entry["factory"]()
     except Exception:  # noqa: BLE001 - 引き継ぎ表示自体の失敗で元セッション側の待機を巻き込まない
         shown.discard(session_id)
         logging.getLogger(__name__).warning("Failed to show the handover of a pending question [thread_id=%s]", thread_id, exc_info=True)
         return
+    finally:
+        tasks.discard(task)
     if not entry["future"].done():
         entry["future"].set_result(res)
 

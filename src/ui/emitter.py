@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from typing import Any, Optional
 
@@ -128,5 +129,12 @@ class Emitter:
             if raise_on_timeout:
                 raise
             return None
+        except asyncio.CancelledError:
+            # 停止された・別の画面で答えた。質問を画面に残すと、もう誰も待っていない答えを入力させてしまう
+            await self.clear("clear_ask")
+            raise
         finally:
-            await self.task_start()
+            # この画面のターンが動いているときだけ「処理中」に戻す。別の画面のターンの質問を出しただけの画面では、
+            # 戻しても解く処理（task_end）が無く、「処理中」のままになる
+            if self.session.turn_in_progress:
+                await self.task_start()

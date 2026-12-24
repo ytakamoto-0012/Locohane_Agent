@@ -941,12 +941,11 @@ async def cleanup_old_threads(
         return 0
     cutoff = datetime.now(timezone.utc).timestamp() - retention_days * 86400
     cutoff_iso = datetime.fromtimestamp(cutoff, tz=timezone.utc).isoformat()
-    cursor = await conn.execute("SELECT id FROM threads WHERE updated_at < ?", (cutoff_iso,))
-    rows = await cursor.fetchall()
-    thread_ids = [row[0] for row in rows]
+    # 選ぶのと消すのを 1 文で行う。分けると、その間に更新された会話が、本体は残るのに添付と会話の状態だけ消える
+    cursor = await conn.execute("DELETE FROM threads WHERE updated_at < ? RETURNING id", (cutoff_iso,))
+    thread_ids = [row[0] for row in await cursor.fetchall()]
+    await conn.commit()
     if thread_ids:
-        await conn.execute("DELETE FROM threads WHERE updated_at < ?", (cutoff_iso,))
-        await conn.commit()
         logger.info("Deleted expired threads: %d", len(thread_ids))
         if elements_dir is not None:
             for thread_id in thread_ids:

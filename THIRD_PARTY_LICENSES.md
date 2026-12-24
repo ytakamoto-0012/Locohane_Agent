@@ -1,7 +1,7 @@
 # 第三者ライセンス告知 (THIRD_PARTY_LICENSES)
 
 本ファイルは Locohane が実行時に利用する第三者オープンソース
-パッケージとそのライセンスの一覧です（tools/gen_licenses.py で自動生成 / 生成日: 2026-12-23）。
+パッケージとそのライセンスの一覧です（tools/gen_licenses.py で自動生成 / 生成日: 2026-12-25）。
 対象は requirements.txt の直接依存から到達する実行時の推移的依存集合です。
 
 再生成:
@@ -16,12 +16,12 @@ python tools/gen_licenses.py
 | ライセンス種別 | パッケージ数 |
 |---|---:|
 | MIT | 64 |
-| Apache 2.0 | 37 |
+| Apache 2.0 | 38 |
 | BSD | 34 |
 | PSF | 4 |
 | MPL 2.0 | 2 |
 | LGPL | 1 |
-| **合計** | **142** |
+| **合計** | **143** |
 
 > 寛容ライセンス（MIT / Apache 2.0 / BSD / PSF / ISC）、ファイル単位の弱いコピーレフト（MPL 2.0）、
 > ライブラリ単位の弱いコピーレフト（LGPL）だけであれば、改変せず依存として利用する
@@ -31,7 +31,7 @@ python tools/gen_licenses.py
 > 使う限り商用利用できます。改変して配布する場合や、1 つの実行ファイルへ静的にまとめる場合は LGPL の条項に従ってください。
 > 各パッケージを改変する場合は当該ライセンス条項に従ってください。
 >
-> **改変禁止**: bidict, casadi, certifi, orjson, tqdm、および cadquery-ocp に同梱の OpenCASCADE 本体（LGPL / MPL 2.0）。
+> **改変禁止**: bidict, casadi, certifi, meteorjson, orjson, tqdm、および cadquery-ocp に同梱の OpenCASCADE 本体（LGPL / MPL 2.0）。
 > ファイルの書き換え・パッチ・フォーク版への差し替えをせず、LGPL のものは静的にリンクしないこと
 > （README_DETAIL.md「依存パッケージ（商用利用可）」の「改変禁止のパッケージ」参照）。
 
@@ -98,11 +98,11 @@ python tools/gen_licenses.py
 | langchain-core | 1.4.9 | MIT License | https://docs.langchain.com/ |
 | langchain-openai | 1.3.5 | MIT License | https://docs.langchain.com/oss/python/integrations/providers/openai |
 | langchain-protocol | 0.0.18 | MIT License | https://github.com/langchain-ai/agent-protocol/tree/main/streaming |
-| langgraph | 1.2.9 | MIT | https://docs.langchain.com/oss/python/langgraph/overview |
+| langgraph | 1.2.14 | MIT | https://docs.langchain.com/oss/python/langgraph/overview |
 | langgraph-checkpoint | 4.3.1 | MIT | https://github.com/langchain-ai/langgraph/tree/main/libs/checkpoint |
 | langgraph-checkpoint-sqlite | 3.1.2 | MIT | https://github.com/langchain-ai/langgraph/tree/main/libs/checkpoint-sqlite |
 | langgraph-prebuilt | 1.1.0 | MIT | https://github.com/langchain-ai/langgraph/tree/main/libs/prebuilt |
-| langgraph-sdk | 0.4.2 | MIT | https://github.com/langchain-ai/langgraph/tree/main/libs/sdk-py |
+| langgraph-sdk | 0.4.17 | MIT | https://github.com/langchain-ai/langgraph/tree/main/libs/sdk-py |
 | langsmith | 0.10.2 | MIT | https://smith.langchain.com/ |
 | llvmlite | 0.50.0 | BSD-2-Clause; Apache-2.0 WITH LLVM-exception (bundled LLVM) | http://llvmlite.readthedocs.io |
 | lxml | 6.1.1 | BSD-3-Clause | https://lxml.de/ |
@@ -111,6 +111,7 @@ python tools/gen_licenses.py
 | mcp | 2.4.1 | MIT License | https://modelcontextprotocol.io |
 | mcp-types | 2.4.1 | MIT License | https://modelcontextprotocol.io |
 | mdurl | 0.1.2 | MIT License | https://github.com/executablebooks/mdurl |
+| meteorjson | 3.13.0 | MPL-2.0 AND (Apache-2.0 OR MIT) | https://github.com/trailofbits/meteorjson |
 | more-itertools | 11.1.0 | MIT | https://github.com/more-itertools/more-itertools |
 | msgpack | 1.2.4 | Apache-2.0 | https://msgpack.org/ |
 | multidict | 6.7.1 | Apache License 2.0 | https://github.com/aio-libs/multidict |
@@ -135,7 +136,7 @@ python tools/gen_licenses.py
 | pygments | 2.20.0 | BSD-2-Clause | https://pygments.org |
 | pyjwt | 2.13.0 | MIT | https://github.com/jpadilla/pyjwt |
 | pyparsing | 3.3.2 | MIT | https://github.com/pyparsing/pyparsing/ |
-| pypdf | 6.21.4 | BSD-3-Clause | https://github.com/py-pdf/pypdf |
+| pypdf | 7.2.0 | BSD-3-Clause | https://github.com/py-pdf/pypdf |
 | pypdfium2 | 4.30.0 | (Apache-2.0 OR BSD-3-Clause) AND LicenseRef-PdfiumThirdParty | https://github.com/pypdfium2-team/pypdfium2 |
 | python-calamine | 0.9.0 | MIT | https://github.com/dimastbk/python-calamine |
 | python-dateutil | 2.9.0.post0 | BSD License; Apache Software License | https://github.com/dateutil/dateutil |

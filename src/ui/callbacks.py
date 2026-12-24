@@ -100,7 +100,8 @@ def on_chat_resume(func: Callable) -> Callable:
 
 
 def on_chat_end(func: Callable) -> Callable:
-    config.code.on_chat_end = _guard(func, with_task=True)
+    """セッションを消すときの処理。画面はもう無い。一時的な切断では呼ばない。"""
+    config.code.on_chat_end = _guard(func)
     return func
 
 

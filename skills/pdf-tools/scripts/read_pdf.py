@@ -18,7 +18,19 @@ from pathlib import Path
 
 from _common import setup_utf8_stdio, summarize_result, write_json_result
 from pypdf import PdfReader
-from pypdf.errors import FileNotDecryptedError, PdfReadError
+from pypdf.errors import FileNotDecryptedError
+
+
+def _read_metadata(reader: PdfReader) -> dict[str, str | None]:
+    """文書情報を返す（壊れていて読めない項目は None。本文は読めることが多いので、全体は失敗させない）。"""
+    metadata: dict[str, str | None] = {}
+    for key in ("title", "author", "subject"):
+        try:
+            value = getattr(reader.metadata, key, None)
+            metadata[key] = None if value is None else str(value)
+        except Exception:  # noqa: BLE001
+            metadata[key] = None
+    return metadata
 
 
 def main() -> int:
@@ -39,11 +51,11 @@ def main() -> int:
 
     try:
         reader = PdfReader(str(path))
-    except PdfReadError as e:
-        print(f"Could not load it as a PDF (it may be broken): {e}", file=sys.stderr)
-        return 1
     except OSError as e:
         print(f"Failed to read the file: {e}", file=sys.stderr)
+        return 1
+    except Exception as e:  # noqa: BLE001 - 壊れた PDF では PdfReadError 以外の例外も出る
+        print(f"Could not load it as a PDF (it may be broken): {e}", file=sys.stderr)
         return 1
 
     if reader.is_encrypted:
@@ -57,13 +69,11 @@ def main() -> int:
     except FileNotDecryptedError:
         print("The PDF is password-protected (decryption with an empty password failed).", file=sys.stderr)
         return 1
+    except Exception as e:  # noqa: BLE001 - ページの一覧が壊れている・暗号方式に対応していない等
+        print(f"Could not read the pages of the PDF (it may be broken): {e}", file=sys.stderr)
+        return 1
 
-    meta = reader.metadata
-    metadata = {
-        "title": getattr(meta, "title", None) if meta else None,
-        "author": getattr(meta, "author", None) if meta else None,
-        "subject": getattr(meta, "subject", None) if meta else None,
-    }
+    metadata = _read_metadata(reader)
 
     start_idx = max(args.start_page, 1) - 1
     end_idx = min(start_idx + max(args.max_pages, 1), total_pages)

@@ -5,6 +5,7 @@
 """
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -156,3 +157,39 @@ def test_sanitize_tool_name_truncates_to_64_chars() -> None:
     name = mcp_client._sanitize_tool_name("srv", long_tool_name)
 
     assert len(name) == 64
+
+
+def _parse(tmp_path, servers: dict):
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
+    return mcp_client._parse_settings(path)
+
+
+def test_parse_settings_skips_only_the_server_with_broken_args_or_env(tmp_path) -> None:
+    specs = _parse(
+        tmp_path,
+        {
+            "bad-args": {"command": "x", "args": "--flag"},
+            "bad-env": {"command": "x", "env": ["A=1"]},
+            "null": {"command": "x", "args": None, "env": None},
+        },
+    )
+    assert [(s.name, s.args) for s in specs] == [("null", [])]
+
+
+@pytest.mark.asyncio
+async def test_all_pages_of_the_tool_list_are_read() -> None:
+    pages = {None: (["a"], "2"), "2": (["b"], "3"), "3": (["c"], "2")}  # 最後は同じ印に戻る壊れたサーバー
+
+    class Session:
+        async def list_tools(self, params=None):
+            tools, cursor = pages[params.cursor if params else None]
+            return SimpleNamespace(tools=tools, next_cursor=cursor)
+
+    assert await mcp_client._list_all_tools(Session()) == ["a", "b", "c"]
+
+
+@pytest.mark.parametrize("schema", [{"type": "object"}, {}, {"type": "object", "properties": None}])
+def test_a_tool_without_arguments_can_be_wrapped(schema) -> None:
+    mcp_tool = SimpleNamespace(name="ping", description="", input_schema=schema)
+    assert mcp_client._wrap_mcp_tool("s", {}, mcp_tool, 1.0).args == {}

@@ -237,14 +237,17 @@ class AskActionMessage(_AskMessage):
 
     async def send(self) -> Optional[dict]:
         step_dict = self._prepare()
-        for action in self.actions:
-            await action.send(for_id=self.id)
         spec = AskActionSpec(
             type="action", step_id=self.id, timeout=self.timeout, keys=[action.id for action in self.actions]
         )
-        answer = await self._ask(step_dict, spec)
-        for action in self.actions:
-            await action.remove()
+        try:
+            for action in self.actions:
+                await action.send(for_id=self.id)
+            answer = await self._ask(step_dict, spec)
+        finally:
+            # 停止・別の画面での回答で取り下げられたとき（CancelledError）も消す
+            for action in self.actions:
+                await action.remove()
         self.content = "Timed out: no action was taken" if answer is None else f"**Selected:** {answer['label']}"
         await self.update()
         return answer
@@ -266,10 +269,12 @@ class AskElementMessage(_AskMessage):
 
     async def send(self) -> Optional[dict]:
         step_dict = self._prepare()
-        await self.element.send(for_id=self.id)
         spec = AskElementSpec(type="element", step_id=self.id, timeout=self.timeout, element_id=self.element.id)
-        answer = await self._ask(step_dict, spec)
-        await self.element.remove()
+        try:
+            await self.element.send(for_id=self.id)
+            answer = await self._ask(step_dict, spec)
+        finally:
+            await self.element.remove()
         if answer is None:
             self.content = "Timed out"
         else:

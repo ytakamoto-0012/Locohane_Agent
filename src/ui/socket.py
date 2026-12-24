@@ -69,8 +69,8 @@ def _user_env(raw: Any) -> dict[str, Any]:
     return env if isinstance(env, dict) else {}
 
 
-async def _authenticate(environ: dict[str, Any], thread_id: str | None) -> tuple[User | PersistedUser, str]:
-    """接続してきた利用者を確かめる。使えないログイン・他人の会話なら接続を断る。"""
+async def _authenticate(environ: dict[str, Any]) -> tuple[User | PersistedUser, str]:
+    """接続してきた利用者を確かめる。使えないログインなら接続を断る。"""
     user, token = None, None
     try:
         token = get_token_from_cookies(cookie_parser(environ.get("HTTP_COOKIE") or ""))
@@ -84,12 +84,17 @@ async def _authenticate(environ: dict[str, Any], thread_id: str | None) -> tuple
     if user is None or token is None:
         logger.error("Authentication failed in websocket connect.")
         raise ConnectionRefusedError("authentication failed")
-    if thread_id and (data_layer := get_data_layer()):
-        thread = await data_layer.get_thread(thread_id)
-        if thread and thread["userIdentifier"] != user.identifier:
-            logger.error("Authorization for the thread failed.")
-            raise ConnectionRefusedError("authorization failed")
     return user, token
+
+
+async def _is_someone_elses_thread(thread_id: str, user: User | PersistedUser) -> bool:
+    data_layer = get_data_layer()
+    if data_layer is None:
+        return False
+    try:
+        return await data_layer.get_thread_author(thread_id) != user.identifier
+    except ValueError:  # 無い会話
+        return False
 
 
 @sio.on("connect")
@@ -99,14 +104,18 @@ async def connect(sid: str, environ: dict[str, Any], auth: dict[str, Any] | None
     if not _SAFE_ID.fullmatch(session_id):
         raise ConnectionRefusedError("sessionId is missing or invalid")
     thread_id = str(auth.get("threadId") or "") or None
-    user, token = await _authenticate(environ, thread_id) if require_login() else (None, None)
+    user, token = await _authenticate(environ) if require_login() else (None, None)
+    usable_thread_id = thread_id if thread_id and _SAFE_ID.fullmatch(thread_id) else None
+    if usable_thread_id and user and await _is_someone_elses_thread(usable_thread_id, user):
+        logger.warning("Refused to open a thread that belongs to another user.")
+        usable_thread_id = None
 
     if session := WebsocketSession.get_by_id(session_id):
         if require_login() and not _same_owner(session, user):
             logger.error("Authorization for the session failed.")
             raise ConnectionRefusedError("authorization failed")
         logger.info(
-            "WebSocket reconnect: sid=%s thread_id=%s turn_in_progress=%s", sid, session.thread_id, _turn_in_progress(session)
+            "WebSocket reconnect: sid=%s thread_id=%s turn_in_progress=%s", sid, session.thread_id, session.turn_in_progress
         )
         session.restore(new_socket_id=sid)
         session.environ = environ
@@ -132,18 +141,14 @@ async def connect(sid: str, environ: dict[str, Any], auth: dict[str, Any] | None
         user_env=_user_env(auth.get("userEnv")),
         client_type=auth.get("clientType") or "webapp",
         environ=environ,
-        thread_id=thread_id if thread_id and _SAFE_ID.fullmatch(thread_id) else None,
+        thread_id=usable_thread_id,
         user=user,
         token=token,
         chat_profile=unquote(chat_profile) if chat_profile else None,
     )
-    # 形の合わない ID も「見つからない会話」として画面に知らせる。セッションの会話の ID には使わない
+    # 形の合わない ID・他人の会話も「見つからない会話」として画面に知らせる。セッションの会話の ID には使わない
     session.thread_id_to_resume = thread_id
     return True
-
-
-def _turn_in_progress(session: WebsocketSession) -> bool:
-    return session.current_task is not None and not session.current_task.done()
 
 
 def _start_chat(session: WebsocketSession) -> None:
@@ -160,7 +165,7 @@ async def connection_successful(sid: str) -> None:
     resumed = await _open_chat(context)
 
     # _open_chat は「処理中」を解くので、応答の途中で繋ぎ直したときは戻す（送信ボタンが出てしまうため）
-    if _turn_in_progress(session):
+    if session.turn_in_progress:
         await emitter.task_start()
     # イベントは送りっぱなしで、切れていた間のものは届いていない。更新（update_message）だけを送り直しても、
     # 切れている間に作られた Step は画面に無いままなので、保存済みの会話を丸ごと送る
@@ -181,7 +186,7 @@ async def _open_chat(context: Context) -> bool:
     await emitter.clear("clear_ask")
     await emitter.clear("clear_call_fn")
 
-    if session.restored and session.has_first_interaction and _turn_in_progress(session):
+    if session.restored and session.has_first_interaction and session.turn_in_progress:
         # 生成中に開き直すと、そのターンが使っているセッションの値（計画・作業フォルダ・途中の Step）が消える
         return False
     if session.restored and not session.has_first_interaction and not session.thread_id_to_resume:
@@ -212,11 +217,19 @@ async def clear_session(sid: str) -> None:
         session.to_clear = True
 
 
+async def _end_session(session: WebsocketSession) -> None:
+    """セッションを消す。on_chat_end は一時的な切断では呼ばない（繋ぎ直した後も使う値を片付けてしまうため）。"""
+    init_ws_context(session)
+    if config.code.on_chat_end:
+        await config.code.on_chat_end()
+    await session.delete()
+
+
 async def _delete_later(sid: str) -> None:
     await asyncio.sleep(config.project.session_timeout)
     # 繋ぎ直していれば、この sid のセッションはもう無い
     if session := WebsocketSession.get(sid):
-        await session.delete()
+        await _end_session(session)
 
 
 @sio.on("disconnect")
@@ -226,13 +239,10 @@ async def disconnect(sid: str) -> None:
         logger.info("WebSocket disconnected: sid=%s (unknown session)", sid)
         return
     logger.info(
-        "WebSocket disconnected: sid=%s thread_id=%s turn_in_progress=%s", sid, session.thread_id, _turn_in_progress(session)
+        "WebSocket disconnected: sid=%s thread_id=%s turn_in_progress=%s", sid, session.thread_id, session.turn_in_progress
     )
-    init_ws_context(session)
-    if config.code.on_chat_end:
-        await config.code.on_chat_end()
     if session.to_clear:
-        await session.delete()
+        await _end_session(session)
     else:
         spawn(_delete_later(sid))
 
@@ -248,10 +258,8 @@ async def stop(sid: str) -> None:
             await config.code.on_stop()
 
 
-async def process_message(
-    session: WebsocketSession, payload: dict[str, Any], previous: asyncio.Task | None = None
-) -> None:
-    """発言を処理する。previous は、この発言が届いたときに動いていた処理。"""
+async def process_message(session: WebsocketSession, payload: dict[str, Any]) -> None:
+    """発言を処理する。"""
     emitter = init_ws_context(session).emitter
     try:
         await emitter.task_start()
@@ -266,18 +274,15 @@ async def process_message(
         logger.exception("Failed to process a message")
         await ErrorMessage(author="Error", content=str(exc) or type(exc).__name__).send()
     finally:
-        if previous is not None and not previous.done():
-            # 生成中に届いて断った発言など。前の処理は続いているので、停止ボタンの対象と「処理中」の表示を戻す
-            if session.current_task is asyncio.current_task():
-                session.current_task = previous
-        else:
+        # 生成中に届いて断った発言などでは、前の処理が続いている。「処理中」の表示を解かない
+        if not session.end_turn(asyncio.current_task()):
             await emitter.task_end()
 
 
 @sio.on("client_message")
 async def message(sid: str, payload: dict[str, Any]) -> None:
     session = WebsocketSession.require(sid)
-    session.current_task = spawn(process_message(session, payload, session.current_task))
+    session.begin_turn(spawn(process_message(session, payload)))
 
 
 @sio.on("chat_settings_change")

@@ -52,7 +52,9 @@ class WebsocketSession:
         self.chat_profile = chat_profile
         self.chat_settings: dict[str, Any] = {}
 
+        # 停止ボタンで止める処理と、動いている処理すべて（生成中に届いた発言の処理が重なることがある）
         self.current_task: asyncio.Task | None = None
+        self.turns: list[asyncio.Task] = []
         self.chat_started = False
         # 最初の発言が済んだか。済むまで会話の保存は thread_queues に溜める（data.py）
         self.has_first_interaction = False
@@ -64,6 +66,23 @@ class WebsocketSession:
 
         ws_sessions_id[id] = self
         ws_sessions_sid[socket_id] = self
+
+    @property
+    def turn_in_progress(self) -> bool:
+        return self.current_task is not None and not self.current_task.done()
+
+    def begin_turn(self, task: asyncio.Task) -> None:
+        """task を停止ボタンの対象にする。"""
+        self.turns = [t for t in (*self.turns, self.current_task) if t is not None and not t.done()]
+        self.turns = [*dict.fromkeys(self.turns), task]
+        self.current_task = task
+
+    def end_turn(self, task: asyncio.Task | None) -> bool:
+        """task が終わる。ほかに動いている処理があれば停止ボタンの対象をそれに戻し、True を返す。"""
+        self.turns = [t for t in self.turns if t is not task and not t.done()]
+        if self.turns and self.current_task is task:
+            self.current_task = self.turns[-1]
+        return bool(self.turns)
 
     @property
     def files_dir(self) -> Path:

@@ -73,12 +73,6 @@ async def _ask_with_cross_session_relay(thread_id: str, factory, timeout: int):
     try:
         done, _pending = await asyncio.wait({local_ask_task, relay_future}, return_when=asyncio.FIRST_COMPLETED)
         if relay_future in done:
-            if not local_ask_task.done():
-                local_ask_task.cancel()
-                try:
-                    await local_ask_task
-                except BaseException:  # noqa: BLE001 - 取消済みタスクの後片付けのみ、例外は握りつぶしてよい
-                    pass
             return relay_future.result()
         local_result = local_ask_task.result()
         if local_result is not None:
@@ -103,4 +97,11 @@ async def _ask_with_cross_session_relay(thread_id: str, factory, timeout: int):
         except asyncio.TimeoutError:
             return None
     finally:
-        clear_pending_ask(thread_id, relay_future)
+        # 停止された（このコルーチンが取り消された）ときも、質問を画面に残さない。残すと、停止した後に
+        # 答えた利用者の画面が「処理中」に戻ったままになる。
+        if not local_ask_task.done():
+            local_ask_task.cancel()
+            await asyncio.wait([local_ask_task])
+        if not local_ask_task.cancelled():
+            local_ask_task.exception()  # 使わなかった結果の例外を「受け取られなかった」と警告させない
+        await clear_pending_ask(thread_id, relay_future)

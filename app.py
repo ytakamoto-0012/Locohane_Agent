@@ -80,7 +80,7 @@ import aiosqlite
 from src import ui as cl
 from src.ui import ContextNotFound, TextInput
 from src.ui.config import FILES_DIRECTORY
-from src.ui.session import WebsocketSession
+from src.ui.session import WebsocketSession, ws_sessions_id
 from src.ui.common import utc_now
 from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage, ToolMessage
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
@@ -2974,7 +2974,7 @@ if _config.thread_store_enabled:
 
 @cl.on_chat_end
 async def on_chat_end() -> None:
-    """タブを閉じる・切断された際に呼ばれるフック。
+    """セッションを消すときに呼ばれるフック（一時的な切断では呼ばれない。src/ui/socket.py の _end_session）。
 
     src/llm.py の _active_async_clients（セッションID→WeakSetの辞書）は、
     以前は「セッション終了」を検知する手段が無かったため、キー自体は
@@ -2995,8 +2995,7 @@ async def on_chat_end() -> None:
     以前はここで execute_python_code が作る `_tmp_<thread_id>`
     （src/tools.py の _resolve_exec_workdir() 参照）も即座に rmtree して
     いたが、廃止した。サイドバーで別スレッドへ切り替えるとソケットが
-    切断されこのフックが発火する（src/ui/socket.py の disconnect
-    ハンドラ）が、バックグラウンド処理自体は current_task がキャンセル
+    切断されるが、バックグラウンド処理自体は current_task がキャンセル
     されないため続行する。そのため生成中に別スレッドへ切り替えると、
     execute_python_code が使用中の `_tmp_<thread_id>` が処理の途中で
     消え、裏で継続中のPython実行がファイル欠落で失敗しうる不具合が
@@ -3006,7 +3005,12 @@ async def on_chat_end() -> None:
     （起動時cleanup_old_dirs + cleanup_run_cleanup_dirs_loop）に一本化する。
     """
     thread_id = cl.user_session.get("thread_id")
-    if thread_id is not None:
+    # 登録は thread_id ごとに、同じ会話を開いた画面で共有している。まだ使う画面・ターンがあるうちに消すと、
+    # 停止ボタンで LLM への接続を閉じられなくなり、並列数の制限と _tmp_ フォルダの名前も途中で変わる。
+    in_use = thread_id in _generating_thread_ids or any(
+        other is not cl.context.session and other.thread_id == thread_id for other in ws_sessions_id.values()
+    )
+    if thread_id is not None and not in_use:
         forget_session(thread_id)
         forget_session_tool_semaphores(thread_id)
         # 裏のグラフ構築（_start_background_graph_build）がまだ終わっていなければ、終わった時点でクライアントの

@@ -14,7 +14,7 @@ from pydantic import Field
 from pydantic.dataclasses import dataclass
 
 from .. import ask_reconnect
-from .common import spawn
+from .common import spawn_in_order
 from .context import context
 from .data import get_data_layer
 
@@ -103,7 +103,7 @@ class Element:
         if self.persisted and not self.updatable:
             return
         if data_layer := get_data_layer():
-            spawn(data_layer.create_element(self))
+            spawn_in_order(self.id, data_layer.create_element(self))
         if not self.url and (not self.chainlit_key or self.updatable):
             stored = await context.session.persist_file(
                 name=self.name, path=self.path, content=self.content, mime=self.mime or ""
@@ -120,7 +120,8 @@ class Element:
 
     async def remove(self) -> None:
         if data_layer := get_data_layer():
-            await data_layer.delete_element(self.id, self.thread_id)
+            # 投げっぱなしの保存を追い越すと、消したはずの要素が会話に残る
+            await spawn_in_order(self.id, data_layer.delete_element(self.id, self.thread_id))
         await context.emitter.emit("remove_element", {"id": self.id})
 
 

@@ -458,7 +458,7 @@ Locohane/
 │   │   ├── export_model.py    # the viewer's "Save": exports the 3D model with colors / hidden parts applied as STEP / DXF / colored STL
 │   │   ├── stl_reader.py / mesh_data.py # reading STL (including colored), grouping into planar regions, building viewer data (numpy only)
 │   │   ├── timing.py         # time per step of the CAD conversion (shown in the log)
-│   │   ├── fastjson.py / unique_rows.py # fast reading / writing of large JSON (orjson, else json), a fast np.unique(axis=0)
+│   │   ├── fastjson.py / unique_rows.py # fast reading / writing of large JSON (meteorjson, else json), a fast np.unique(axis=0)
 │   │   └── formats.py         # supported extensions
 │   ├── project_instructions.py # loading .locohane/LOCOHANE.md
 │   ├── graph.py             # ReAct loop (switches between handwritten / prebuilt)
@@ -2302,7 +2302,7 @@ So for B-rep shapes the tool returns numbers before pictures.
   (sum of the faces) and matching PMI targets (the contents of the referenced shape are listed once). For an STL (a mesh with many faces, such as a scan),
   welding vertices (a per-column lexsort instead of `np.unique(axis=0)`, `src/cad/unique_rows.py`), grouping planar regions, rounding numbers and
   collecting region borders are computed in bulk. Reading and writing the viewer data JSON, which can be hundreds of MB (written by the subprocess, read
-  back by the app, packaged for the browser), uses orjson when available (`src/cad/fastjson.py`; a Python without it writes the same values with the
+  back by the app, packaged for the browser), uses meteorjson (a compatible fork of orjson) when available (`src/cad/fastjson.py`; a Python without it writes the same values with the
   standard json). For a 750k-triangle scanned STL, the conversion went from about 30 s to about 20 s and packaging from about 3.5 s to about 1 s.
   Reloading the page during the conversion can keep the viewer from reaching the new page.
 - **Cache** (`src/cad/viewer_cache.py`): viewer data made from a CAD file is kept in `[cad_viewer] cache_dir` (default `${common_data_dir}/cad_cache`),
@@ -4165,7 +4165,8 @@ built in and distributed commercially.
 | OpenCASCADE Technology (OCCT) DLLs bundled in `cadquery-ocp` | LGPL-2.1 + Open CASCADE Exception | same as above (the package metadata says Apache 2.0, so the table above counts it as Apache 2.0) |
 | `bidict` | MPL 2.0 | dependency of python-socketio |
 | `certifi` | MPL 2.0 | dependency of httpx, httpcore and requests |
-| `orjson` | MPL-2.0 AND (Apache-2.0 OR MIT) | dependency of langgraph-sdk and langsmith |
+| `orjson` | MPL-2.0 AND (Apache-2.0 OR MIT) | dependency of langsmith |
+| `meteorjson` | MPL-2.0 AND (Apache-2.0 OR MIT) | reading / writing 3D viewer data; dependency of langgraph-sdk |
 | `tqdm` | MPL-2.0 AND MIT | dependency of huggingface-hub and openai |
 
 "Do not modify" means the following (the code of this project follows all of them).
@@ -4240,7 +4241,7 @@ packages, the licenses of those packages also need to be checked separately
 
 - [ ] Check the **license** of the model you use (GGUF / vLLM-compatible format) (-> the note in "Examples of starting the inference server (llama.cpp / vLLM)" above)
 - [ ] When adding or updating dependencies, regenerate the notice file with `tools/gen_licenses.py`
-- [ ] Make sure the **packages that must not be modified** in "Dependencies" above (`casadi`, OCCT, `bidict`, `certifi`, `orjson`, `tqdm`) are not modified,
+- [ ] Make sure the **packages that must not be modified** in "Dependencies" above (`casadi`, OCCT, `bidict`, `certifi`, `meteorjson`, `orjson`, `tqdm`) are not modified,
       and that the LGPL ones are not linked statically
 - [ ] When adding third-party Agent Skills, check the licenses of the skill itself and its additional dependent
       packages individually (see "Licenses of third-party Agent Skills" above)

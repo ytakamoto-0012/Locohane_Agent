@@ -383,3 +383,32 @@ async def test_a_question_is_shown_only_once_on_the_same_screen(monkeypatch) -> 
     screen = "screen-2"
     await ask_relay.resolve_pending_ask(thread_id)
     assert shown == ["screen-1", "screen-2"]
+
+
+@pytest.mark.asyncio
+async def test_stopping_withdraws_the_question_from_every_screen(monkeypatch) -> None:
+    """停止（待っている処理の取り消し）で、元の画面と、同じ質問を出し直した別の画面の両方から質問が消える。"""
+    thread_id = "stopped-thread"
+    app._pending_asks.pop(thread_id, None)
+    withdrawn: list[str] = []
+
+    async def factory():
+        name = "local" if not withdrawn_started else "viewer"
+        withdrawn_started.append(name)
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            withdrawn.append(name)
+            raise
+
+    withdrawn_started: list[str] = []
+    waiting = asyncio.create_task(tools._ask_relay_helper._ask_with_cross_session_relay(thread_id, factory, 30))
+    await asyncio.sleep(0.05)
+    viewer = asyncio.create_task(app._relay_pending_ask(thread_id))
+    await asyncio.sleep(0.05)
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+    assert withdrawn == ["local", "viewer"]
+    assert thread_id not in app._pending_asks
+    await asyncio.wait([viewer])

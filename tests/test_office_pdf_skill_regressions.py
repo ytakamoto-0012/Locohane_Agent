@@ -199,3 +199,35 @@ def test_reused_pid_is_not_terminated(excel_common, monkeypatch):
     assert not excel_common._is_same_tracked_process({"pid": 1})
     monkeypatch.setattr(excel_common, "process_identity", lambda pid: None)
     assert not excel_common._is_same_tracked_process({"pid": 1, "image": "excel.exe", "created": 100})
+
+
+def test_read_pdf_reads_japanese_and_explains_encrypted_and_broken_files(tmp_path):
+    from pypdf import PdfReader, PdfWriter
+
+    env = {"AGENT_DEFAULT_WORKDIR": str(tmp_path / "work")}
+
+    def read(path):
+        return _run(_PDF / "read_pdf.py", path, env_extra=env)
+
+    plain, _ = _create_pdf(tmp_path, "<h1>見出し</h1><p>日本語の本文です。</p>")
+
+    def encrypted(name, password, algorithm):
+        writer = PdfWriter(clone_from=PdfReader(str(plain)))
+        writer.encrypt(user_password=password, owner_password="owner", algorithm=algorithm)
+        writer.write(tmp_path / name)
+        return tmp_path / name
+
+    # 開くパスワードの無い暗号化（印刷だけを制限したもの等）は読める
+    for path in (plain, encrypted("aes.pdf", "", "AES-256"), encrypted("rc4.pdf", "", "RC4-128")):
+        proc = read(path)
+        assert proc.returncode == 0, proc.stderr
+        result = json.loads(Path(json.loads(proc.stdout)["result_path"]).read_text(encoding="utf-8"))
+        assert "日本語の本文です" in result["pages"][0]["text"]
+    proc = read(encrypted("locked.pdf", "secret", "AES-256"))
+    assert proc.returncode == 1 and "password-protected" in proc.stderr
+
+    raw = plain.read_bytes()
+    for name, data in {"empty": b"", "text": b"not a pdf", "head": raw[:200], "half": raw[: len(raw) // 2]}.items():
+        (tmp_path / f"{name}.pdf").write_bytes(data)
+        proc = read(tmp_path / f"{name}.pdf")
+        assert "Traceback" not in proc.stderr, name
