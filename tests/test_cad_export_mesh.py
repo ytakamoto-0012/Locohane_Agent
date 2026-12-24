@@ -276,6 +276,20 @@ def test_step_assembly_keeps_parts_names_and_colors(cq, tmp_path) -> None:
     assert data["mesh"]["colors"] is not None
 
 
+def test_single_surfaces_are_marked_as_elements_but_solids_are_not(cq, tmp_path) -> None:
+    from src.cad.export_mesh import Options, cad_file_to_viewer_data
+
+    assy = cq.Assembly(name="Assy")
+    assy.add(cq.Workplane().box(1, 1, 1), name="Cube")
+    assy.add(cq.Workplane().sphere(0.5), name="Ball", loc=cq.Location((3, 0, 0)))
+    assy.add(cq.Workplane(obj=cq.Workplane().box(1, 1, 1).faces(">Z").val()), name="Surface", loc=cq.Location((6, 0, 0)))
+    path = tmp_path / "assy.step"
+    assy.export(str(path))
+    data = cad_file_to_viewer_data(path, "STEP", Options(surface_analysis=False, selector_hints=False))
+    # 球は面が 1 枚でもソリッドなので部品。
+    assert {p["name"]: p.get("element", False) for p in data["parts"]} == {"Cube": False, "Ball": False, "Surface": True}
+
+
 def test_dxf_layers_become_parts_with_faces_and_free_curves(cq, tmp_path) -> None:
     ezdxf = pytest.importorskip("ezdxf")
     from src.cad.export_mesh import Options, cad_file_to_viewer_data

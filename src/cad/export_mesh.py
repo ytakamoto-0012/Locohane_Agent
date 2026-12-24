@@ -989,6 +989,14 @@ def _ids_in(shape: TopoDS_Shape, kind, index_map: TopTools_IndexedMapOfShape) ->
             yield idx
 
 
+def _is_element(part: Part) -> bool:
+    """部品と呼べない要素（サーフェース 1 枚・カーブ・点だけ）か。IGES は面 1 枚ずつが別の「部品」になることがあり、
+    ビューアの構成ツリーに並べても操作の役に立たないので、印を付けて行に出さない。DXF のレイヤーは要素にしない。"""
+    from OCP.TopAbs import TopAbs_FACE
+
+    return part.layer is None and not any(_solids(part.shape)) and _index_map(part.shape, TopAbs_FACE).Extent() <= 1
+
+
 def _part_info(pi: int, part: Part, face_part: np.ndarray, edge_part: np.ndarray) -> dict[str, Any]:
     shape = cq.Shape.cast(part.shape)
     bb = shape.BoundingBox()
@@ -1005,6 +1013,8 @@ def _part_info(pi: int, part: Part, face_part: np.ndarray, edge_part: np.ndarray
         info["color"] = hex_color(part.color)
     if part.layer is not None:
         info["layer"] = part.layer
+    if _is_element(part):
+        info["element"] = True
     try:
         info["volume"] = rnd(shape.Volume())
     except Exception:  # noqa: BLE001

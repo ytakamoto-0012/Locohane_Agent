@@ -1982,6 +1982,10 @@ and does not stop at the top or bottom; in exchange, the up direction is not kep
   use the color of their part / layer. "Same part / layer" appears only for models with parts.
 - **Panel (left sidebar)**: show / hide faces, edges and vertices; see and change the color (RGB) of the selected faces / parts; the part structure tree
   (STEP/IGES assemblies) or the layers (DXF: color, linetype, off / frozen / locked). Each part or layer can be hidden and recolored, and clicking its name selects it.
+  Drag the edge next to the 3D view (or use the arrow keys) to change the panel width and double-click it to reset (`SidebarResizer.tsx`;
+  remembered in the browser, not available in the phone layouts).
+  The tree lists parts only: elements that are just one surface, curves or points (such as IGES files split face by face) are left out, a
+  subassembly holding only such elements becomes one row, and a model with a single part shows no tree (`partTree.ts`).
   DXF layers that are off or frozen start hidden. Hidden elements are not picked by clicking, box selection or select all.
   Changed colors are not written to the original CAD file; they reach the LLM as `color_changes` (`{kind, id, from, to}`) in the selection file (the return value has only their count).
 - **Close**: "Close" under the viewer returns the selection, color changes and measurements to the main AI and closes the viewer (not an error; there is no Cancel).

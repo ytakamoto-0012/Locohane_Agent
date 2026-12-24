@@ -38,6 +38,8 @@ export interface CadItemInfo {
   part?: number;
   faces?: number[];
   edges?: number[];
+  /** 部品のうち、サーフェース 1 枚・カーブ・点だけのもの（構成ツリーに出さない）。 */
+  element?: boolean;
   /** DXF のレイヤーの設定（部品 = レイヤーのときだけ）。 */
   layer?: CadLayerSettings;
   selectors?: string[];

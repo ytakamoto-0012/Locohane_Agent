@@ -1317,6 +1317,28 @@
   font-size: 12px;
 }
 
+/* 左のサイドバーの幅はドラッグで変えられる（SidebarResizer.tsx）。つまみはサイドバーと 3D 表示のすき間（8px）に重ねる。 */
+.cad-sidebar-left {
+  width: var(--cad-sidebar-width, 230px);
+  max-width: 50%;
+}
+
+.cad-sidebar-resizer {
+  flex: 0 0 8px;
+  margin: 0 -8px;
+  border-radius: 4px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.cad-sidebar-resizer:hover,
+.cad-sidebar-resizer:active,
+.cad-sidebar-resizer:focus-visible {
+  background: var(--accent);
+  opacity: 0.5;
+  outline: none;
+}
+
 /* 左のサイドバーの「表示」「選択」のタブ（CadSidebar.tsx）。スクロールしても上端に残す。 */
 .cad-sidebar-tabs {
   position: sticky;
@@ -4021,9 +4043,14 @@
   .cad-sidebar,
   .cad-tools-panel {
     width: auto;
+    max-width: none;
     max-height: none;
     flex: 0 0 auto;
     overflow: visible;
+  }
+
+  .cad-sidebar-resizer {
+    display: none;
   }
 
   /* サイドバーのタブは、本体をスクロールしてもサイドバーの上端に残す。 */
@@ -4079,6 +4106,10 @@
   .cad-tools-panel {
     width: min(220px, 30vw);
     max-height: none;
+  }
+
+  .cad-sidebar-resizer {
+    display: none;
   }
 
   /* 下の説明欄・入力欄・ボタン列の高さを詰め、3D 表示に回す。 */

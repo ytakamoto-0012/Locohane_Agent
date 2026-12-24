@@ -6,10 +6,11 @@
  * - 比較モデル: ① 基準モデルと ②③④ 比較モデルの表示／非表示・色・① にする（入れ替え）
  * - 色: 選んだ面・部品の色（RGB）の表示と変更
  * - STEP: AP と版・PMI の一覧・製品の属性の表示と編集（CadStepPanel）
- * - 構成ツリー（STEP/IGES のアセンブリ）／レイヤー（DXF）: 部品ごとの表示／非表示・色・レイヤーの設定。名前のクリックで部品を選ぶ
+ * - 構成ツリー（STEP/IGES のアセンブリ）／レイヤー（DXF）: 部品ごとの表示／非表示・色・レイヤーの設定。名前のクリックで部品を選ぶ。
+ *   サーフェース等の要素は並べず、部品が 1 つだけのモデルではツリーを出さない（partTree.ts）
  * three.js は使わない（CadScene と違い、チャット画面の本体と一緒に読み込まれる）。
  */
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { useI18n } from '../../i18n';
 import type { MessageKey } from '../../i18n/messages';
 import {
@@ -21,12 +22,13 @@ import {
   sameSelection,
   type CadColorOverrides,
   type CadData,
-  type CadItemInfo,
   type CadKind,
   type CadSelection
 } from './cadData';
 import { CadStepPanel, type CadAttributeEdits } from './CadStepPanel';
 import { NumberInput } from './NumberInput';
+import { buildTree, type TreeNode } from './partTree';
+import { SidebarResizer, useSidebarWidth } from './SidebarResizer';
 
 // 色の無い面（テーマの既定色で描く）を変えるときの、色の入力の初期値。
 const DEFAULT_PICKER_COLOR = '#b9bfcb';
@@ -86,36 +88,6 @@ export interface CompareRow {
   error?: string;
 }
 
-interface TreeNode {
-  key: string;
-  name: string;
-  children: TreeNode[];
-  part?: CadItemInfo;
-}
-
-/** 部品の path（"組立/サブ組立/部品"）からツリーを作る。同じ名前の部品（同じ部品の別の配置）も別の葉にする。 */
-function buildTree(parts: CadItemInfo[], flat: boolean): TreeNode[] {
-  const root: TreeNode = { key: 'root', name: '', children: [] };
-  for (const part of parts) {
-    const names = flat ? [part.name ?? `#${part.id}`] : (part.path ?? part.name ?? `#${part.id}`).split('/');
-    let node = root;
-    names.slice(0, -1).forEach((name, depth) => {
-      let child = node.children.find((c) => !c.part && c.name === name);
-      if (!child) {
-        child = { key: `${node.key}/${depth}:${name}`, name, children: [] };
-        node.children.push(child);
-      }
-      node = child;
-    });
-    node.children.push({ key: `p${part.id}`, name: names[names.length - 1] || `#${part.id}`, children: [], part });
-  }
-  return root.children;
-}
-
-function leafIds(node: TreeNode): number[] {
-  return node.part ? [node.part.id] : node.children.flatMap(leafIds);
-}
-
 function TriCheckbox({ checked, mixed, onChange, label }: { checked: boolean; mixed: boolean; onChange: (v: boolean) => void; label: string }) {
   const ref = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -142,6 +114,7 @@ export function CadSidebar(props: Props) {
     props.onHiddenParts(next);
   };
 
+  const [width, setWidth] = useSidebarWidth();
   const [tab, setTab] = useState<'display' | 'selection'>('display');
   const tabs: { id: typeof tab; label: string }[] = [
     { id: 'display', label: t('cad.side.tabDisplay') },
@@ -149,69 +122,77 @@ export function CadSidebar(props: Props) {
   ];
 
   return (
-    <aside className="cad-sidebar" aria-label={t('cad.sidebar')}>
-      <div className="cad-sidebar-tabs" role="tablist" aria-label={t('cad.side.tabs')}>
-        {tabs.map((x) => (
-          <button
-            key={x.id}
-            type="button"
-            role="tab"
-            aria-selected={tab === x.id}
-            className={tab === x.id ? 'active' : ''}
-            onClick={() => setTab(x.id)}
-          >
-            {x.label}
-          </button>
-        ))}
-      </div>
-      {tab === 'selection' ? (
-        <div role="tabpanel">{props.selectionPanel}</div>
-      ) : (
-        <div role="tabpanel">
-          <section>
-            <h4>{t('cad.side.display')}</h4>
-            {kindRows
-              .filter((r) => r.has)
-              .map((r) => (
-                <label key={r.kind} className="cad-sidebar-row">
-                  <input type="checkbox" checked={props.kindVisible[r.kind]} onChange={(e) => props.onKindVisible(r.kind, e.target.checked)} />
-                  {t(`cad.kind.${r.kind}` as MessageKey)}
-                </label>
-              ))}
-          </section>
-          {props.compare && <CompareSection c={props.compare} />}
-          <ColorSection {...props} />
-          <CadStepPanel
-            data={data}
-            selection={props.selection}
-            attributeEdits={props.attributeEdits}
-            onAttributeEdits={props.onAttributeEdits}
-            onSelectItems={props.onSelectItems}
-          />
-          {tree.length > 0 && (
-            <section>
-              <h4>
-                {t(isDxf ? 'cad.side.layers' : 'cad.side.tree')}
-                <span className="cad-sidebar-actions">
-                  <button type="button" onClick={() => setHidden(parts.map((p) => p.id), false)}>
-                    {t('cad.side.showAll')}
-                  </button>
-                  <button type="button" onClick={() => setHidden(parts.map((p) => p.id), true)}>
-                    {t('cad.side.hideAll')}
-                  </button>
-                </span>
-              </h4>
-              <ul className="cad-tree" role="tree">
-                {tree.map((node) => (
-                  <TreeRow key={node.key} node={node} depth={0} sidebar={props} setHidden={setHidden} />
-                ))}
-              </ul>
-            </section>
-          )}
+    <>
+      <aside className="cad-sidebar cad-sidebar-left" style={{ '--cad-sidebar-width': `${width}px` } as CSSProperties} aria-label={t('cad.sidebar')}>
+        <div className="cad-sidebar-tabs" role="tablist" aria-label={t('cad.side.tabs')}>
+          {tabs.map((x) => (
+            <button
+              key={x.id}
+              type="button"
+              role="tab"
+              aria-selected={tab === x.id}
+              className={tab === x.id ? 'active' : ''}
+              onClick={() => setTab(x.id)}
+            >
+              {x.label}
+            </button>
+          ))}
         </div>
-      )}
-    </aside>
+        {tab === 'selection' ? (
+          <div role="tabpanel">{props.selectionPanel}</div>
+        ) : (
+          <div role="tabpanel">
+            <section>
+              <h4>{t('cad.side.display')}</h4>
+              {kindRows
+                .filter((r) => r.has)
+                .map((r) => (
+                  <label key={r.kind} className="cad-sidebar-row">
+                    <input type="checkbox" checked={props.kindVisible[r.kind]} onChange={(e) => props.onKindVisible(r.kind, e.target.checked)} />
+                    {t(`cad.kind.${r.kind}` as MessageKey)}
+                  </label>
+                ))}
+            </section>
+            {props.compare && <CompareSection c={props.compare} />}
+            <ColorSection {...props} />
+            <CadStepPanel
+              data={data}
+              selection={props.selection}
+              attributeEdits={props.attributeEdits}
+              onAttributeEdits={props.onAttributeEdits}
+              onSelectItems={props.onSelectItems}
+            />
+            {tree.length > 0 && (
+              <section>
+                <h4>
+                  {t(isDxf ? 'cad.side.layers' : 'cad.side.tree')}
+                  <span className="cad-sidebar-actions">
+                    <button type="button" onClick={() => setHidden(parts.map((p) => p.id), false)}>
+                      {t('cad.side.showAll')}
+                    </button>
+                    <button type="button" onClick={() => setHidden(parts.map((p) => p.id), true)}>
+                      {t('cad.side.hideAll')}
+                    </button>
+                  </span>
+                </h4>
+                <ul className="cad-tree" role="tree">
+                  {tree.map((node) => (
+                    <TreeRow key={node.key} node={node} depth={0} sidebar={props} setHidden={setHidden} />
+                  ))}
+                </ul>
+              </section>
+            )}
+          </div>
+        )}
+      </aside>
+      <SidebarResizer width={width} onWidth={setWidth} />
+    </>
   );
+}
+
+/** 組立の行に出す部品の数（行に出さない要素は数えない）。 */
+function partCount(node: TreeNode): number {
+  return node.children.length ? node.children.reduce((n, c) => n + partCount(c), 0) : 1;
 }
 
 function TreeRow({
@@ -227,7 +208,7 @@ function TreeRow({
 }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(depth < 2);
-  const ids = useMemo(() => leafIds(node), [node]);
+  const ids = node.ids;
   const hiddenCount = ids.filter((id) => sidebar.hiddenParts.has(id)).length;
   const visibleBox = (
     <TriCheckbox
@@ -240,19 +221,24 @@ function TreeRow({
   const indent = { paddingLeft: `${depth * 12}px` };
 
   if (!node.part) {
+    const hasChildren = node.children.length > 0;
     return (
-      <li role="treeitem" aria-expanded={open}>
+      <li role="treeitem" aria-expanded={hasChildren ? open : undefined}>
         <div className="cad-tree-row" style={indent}>
-          <button type="button" className="cad-tree-toggle" onClick={() => setOpen((x) => !x)}>
-            {open ? '▾' : '▸'}
-          </button>
+          {hasChildren ? (
+            <button type="button" className="cad-tree-toggle" onClick={() => setOpen((x) => !x)}>
+              {open ? '▾' : '▸'}
+            </button>
+          ) : (
+            <span className="cad-tree-toggle" />
+          )}
           {visibleBox}
           <span className="cad-tree-name" title={node.name}>
             {node.name}
           </span>
-          <span className="cad-tree-count">{ids.length}</span>
+          {hasChildren && <span className="cad-tree-count">{partCount(node)}</span>}
         </div>
-        {open && (
+        {hasChildren && open && (
           <ul role="group">
             {node.children.map((c) => (
               <TreeRow key={c.key} node={c} depth={depth + 1} sidebar={sidebar} setHidden={setHidden} />
