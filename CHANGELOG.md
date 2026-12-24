@@ -12,6 +12,8 @@
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-25
+
 ### 追加
 
 - 動画・音声ファイルを、対応しているモデルへそのまま渡して内容を読ませられるようにしました（`analyze_media` ツール）。チャットに添付するか、
@@ -33,7 +35,6 @@
   会話の末尾にも「下のパネルで回答してください」と案内を出し、パネルに隠れる部分までスクロールして読めるようにしました。
 - MCP の公式 SDK を 2.x（`mcp` 2.4.1）に、スキルの配布サーバーで使う `fastmcp` を 4.x（4.2.11）に上げました。以前は Chainlit が 1.x までしか
   許していませんでした。配布サーバーは、Agent Skills の仕様に合わないスキルを警告して飛ばします。
-
 - 3D ビューアを閉じるのは利用者だけになりました。右のパネルの AI は、メインの AI に頼む方がよい依頼では引き継ぎの提案をカードで出し、
   「引き継いで閉じる」か「このまま続ける」を選べます（依頼の文は直せます）。毎回の確認が要らないときは、パネルの「確認せずに引き継ぐ」を
   オンにします（そのビューアを閉じるまで有効）。
@@ -2521,7 +2522,8 @@ v0.1.1 の `config.ini`・データをそのまま使う場合は、以下を確
 
 - 最初の公開版です。
 
-[Unreleased]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.16.3...HEAD
+[Unreleased]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.17.0...HEAD
+[0.17.0]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.16.3...v0.17.0
 [0.16.3]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.16.2...v0.16.3
 [0.16.2]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.16.1...v0.16.2
 [0.16.1]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.16.0...v0.16.1
