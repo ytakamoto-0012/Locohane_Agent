@@ -68,9 +68,13 @@ def _build_user_prompt(skill_name: str, current_description: str, failed_queries
 
 def _cmd_start(args: argparse.Namespace) -> int:
     try:
-        failed_queries = json.loads(Path(args.failed_queries).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as e:
+        failed_queries = json.loads(Path(args.failed_queries).read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
         raise SkillCreatorError(f"Cannot read --failed-queries: {e}") from e
+    if not isinstance(failed_queries, list) or not all(isinstance(q, dict) for q in failed_queries):
+        raise SkillCreatorError(
+            'Make --failed-queries a JSON array in the form [{"query": "message", "should_trigger": true, "trigger_rate": 0.0}, ...].'
+        )
     ctx = draft_context()
     ref = resolve_draft(ctx, args.name, "write")
     fm = parse_frontmatter((ref.dir / "SKILL.md").read_text(encoding="utf-8", errors="replace")) or {}

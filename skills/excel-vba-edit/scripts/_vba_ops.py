@@ -149,6 +149,8 @@ def _syntax_error_message(detail: str) -> str:
 
 _INVALID_CONTINUE_RE = re.compile(r"\bContinue\s+(Do|For|While)\b", re.IGNORECASE)
 _STATEMENT_SEPARATOR_RE = re.compile(r":(?!=)")
+# 行番号（`10 For i = 1 To 3`。Erl で行を調べる古いコードにある）。付いた行だけ For 等と数えないと対応が崩れる
+_LINE_NUMBER_RE = re.compile(r"^\d+\s+")
 _SINGLE_LINE_IF_RE = re.compile(r"^If\b.*\bThen\b\s*\S", re.IGNORECASE)
 
 
@@ -159,6 +161,7 @@ def _split_statements(text: str) -> list[str]:
     名前付き引数の `:=` は区切りではない。1行 If（`If x Then a: b`）は Then 以降も If の中で
     ブロックを開閉しないので、行全体を1文として扱う。
     """
+    text = _LINE_NUMBER_RE.sub("", text)
     if _SINGLE_LINE_IF_RE.match(text):
         return [text]
     return [part.strip() for part in _STATEMENT_SEPARATOR_RE.split(text) if part.strip()]

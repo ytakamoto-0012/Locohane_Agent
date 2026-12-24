@@ -57,7 +57,7 @@ def _new_text(target: Path, args: argparse.Namespace) -> str:
         if not source.is_file():
             raise SkillCreatorError(f"--content-file not found: {source}")
         try:
-            return source.read_text(encoding="utf-8")
+            return source.read_text(encoding="utf-8-sig")
         except (OSError, UnicodeDecodeError) as e:
             raise SkillCreatorError(f"Cannot read --content-file: {e}") from e
     if args.new is None:

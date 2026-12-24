@@ -242,9 +242,9 @@ def parse_frontmatter(text: str) -> dict[str, str] | None:
     lines = text.splitlines()
     if not lines or lines[0].strip() != "---":
         return None
-    try:
-        end = lines.index("---", 1)
-    except ValueError:
+    # 区切りの行末の空白は許す（本体 src/skills.py の _FRONTMATTER_RE と同じ）
+    end = next((i for i, line in enumerate(lines[1:], 1) if line.rstrip(" \t") == "---"), None)
+    if end is None:
         return None
     result: dict[str, str] = {}
     for line in lines[1:end]:

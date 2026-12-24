@@ -242,13 +242,27 @@ def close_office_apps() -> None:
         return
     import pythoncom
 
-    for app in apps.values():
-        _quit(app)
+    for prog_id, app in apps.items():
+        _quit(prog_id, app)
     _office.apps = None
     pythoncom.CoUninitialize()
 
 
-def _quit(app) -> None:
+def _powerpoint_in_use(app) -> bool:
+    """利用者が使っている PowerPoint か（ウィンドウが見えている、またはプレゼンテーションが開いている）。
+
+    PowerPoint は 1 つの PC で 1 プロセスしか動かず、DispatchEx でも利用者が開いている PowerPoint につながる。
+    それを終了すると、保存していないプレゼンテーションも確認なしで閉じて内容が失われる。
+    """
+    try:
+        return bool(app.Visible) or app.Presentations.Count > 0
+    except Exception:  # noqa: BLE001 - 既に終了している等
+        return False
+
+
+def _quit(prog_id: str, app) -> None:
+    if prog_id == "PowerPoint.Application" and _powerpoint_in_use(app):
+        return
     try:
         app.Quit()
     except Exception:  # noqa: BLE001 - 既に終了している等
@@ -272,7 +286,9 @@ def _office_app(prog_id: str):
     # PowerPoint は Application.Visible = False の設定自体が COM エラーになる（Open(WithWindow=False) で隠す）。
     if prog_id != "PowerPoint.Application":
         app.Visible = False
-    app.DisplayAlerts = 0
+        app.DisplayAlerts = 0
+    elif not _powerpoint_in_use(app):
+        app.DisplayAlerts = 1  # ppAlertsNone（PowerPoint は 0 を渡すと確認画面を出す設定になる）
     # 取り込み元のファイルのマクロ（.xlsm の Workbook_Open 等）を実行しない（msoAutomationSecurityForceDisable）。
     # COM で開いたときの既定はマクロを有効にする（msoAutomationSecurityLow）ため、明示して止める。
     app.AutomationSecurity = 3
@@ -307,6 +323,8 @@ def _app_pid(prog_id: str, app) -> int | None:
             caption = f"locohane-{uuid.uuid4().hex}"
             app.Caption = caption
             hwnd = win32gui.FindWindow("OpusApp", caption)
+        elif _powerpoint_in_use(app):
+            return None  # 利用者の PowerPoint は、時間切れ・停止でも強制終了しない
         else:
             return _find_process("POWERPNT.EXE")
         return win32process.GetWindowThreadProcessId(hwnd)[1] if hwnd else None
@@ -387,7 +405,7 @@ def _release_office_app(prog_id: str, *, broken: bool) -> None:
     if apps is None:
         return
     if prog_id in apps and (broken or not getattr(_office, "keep", False)):
-        _quit(apps.pop(prog_id))
+        _quit(prog_id, apps.pop(prog_id))
     if not apps and not getattr(_office, "keep", False):
         import pythoncom
 

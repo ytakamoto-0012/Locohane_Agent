@@ -66,7 +66,7 @@ def _cmd_start(args: argparse.Namespace) -> int:
     if not eval_set_path.is_file():
         raise SkillCreatorError(f"eval-set not found: {eval_set_path}")
     try:
-        queries = json.loads(eval_set_path.read_text(encoding="utf-8"))
+        queries = json.loads(eval_set_path.read_text(encoding="utf-8-sig"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
         raise SkillCreatorError(f"Cannot read eval-set: {e}") from e
     if (

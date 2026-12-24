@@ -265,6 +265,9 @@ def group_planar_regions(triangles: np.ndarray, colors: np.ndarray | None = None
     keep = (sizes == 1) | (pair_a != pair_b)
     pair_b = np.where(sizes == 1, -1, pair_b)
     edge_rows = np.flatnonzero(keep)
+    if not len(edge_rows):
+        # 境目が 1 つも無い（つぶれた三角形だけ・同じ三角形が重なっているだけ等）。
+        return PlanarRegions(region, vertex_ids, vertices, normals, areas, {})
     pa, pb = pair_a[edge_rows], pair_b[edge_rows]
     # 組ごとに、辺を並べた順（安定な並べ替え）で線分を集める。
     by_pair = np.lexsort((pb, pa))

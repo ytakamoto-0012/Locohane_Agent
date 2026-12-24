@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import base64
 import math
+from collections import deque
 from typing import Any, Iterable, Sequence
 
 import numpy as np
@@ -1039,13 +1040,18 @@ def _axis_line_candidates(
     for eid, s, t in lines:
         for start, first_end in ((s, t), (t, s)):
             d = _unit(first_end - start)
-            # 深さ優先で、同じ直線の上を先へ延ばす（start から見て先へ進むエッジだけ）。
-            stack: list[tuple[list[int], np.ndarray]] = [([eid], first_end)]
-            while stack:
-                ids, end = stack.pop()
+            # 同じ直線の上を先へ延ばす（start から見て先へ進むエッジだけ）。同じ点から先は 1 回だけ延ばす。縫い合わせて
+            # いない面どうしの境目のように同じ線が 2 本ずつ重なっていると、選び方が 2 の（線の数）乗通りになり終わらなく
+            # なるため。幅優先なので、その点まで届く連なりのうちエッジの数が一番少ないものから延ばす。
+            queue: deque[tuple[list[int], np.ndarray]] = deque([([eid], first_end)])
+            visited: set[tuple[int, ...]] = set()
+            while queue:
+                ids, end = queue.popleft()
                 record(ids, start, end)
-                if len(ids) >= _AXIS_CHAIN_MAX_EDGES:
+                cell = tuple(np.floor(end / tol).astype(np.int64).tolist())
+                if len(ids) >= _AXIS_CHAIN_MAX_EDGES or cell in visited:
                     continue
+                visited.add(cell)
                 reach = float((end - start) @ d)
                 for nid, np_, nq in starting_at(end):
                     if nid in ids:
@@ -1060,7 +1066,7 @@ def _axis_line_candidates(
                     off = (nq - start) - d * float((nq - start) @ d)
                     if float(np.linalg.norm(off)) > tol:
                         continue
-                    stack.append((ids + [nid], nq))
+                    queue.append((ids + [nid], nq))
     return cands
 
 

@@ -145,7 +145,7 @@ def _convert_office_to_pdf(
     # 追加済み）から、Office COMプロセスのPID追跡ヘルパーをimportする。
     # 関数名はExcel由来だが、Hwnd取得の仕組み自体はWord/PowerPointのApplication
     # オブジェクトでも同様に動く（両方ともHwndプロパティを持つ）。
-    from excel_common import password_protected_error, record_excel_pid, release_excel_pid, wait_for_process_exit
+    from excel_common import password_protected_error, powerpoint_in_use, record_excel_pid, release_excel_pid, wait_for_process_exit
 
     # パスワード付きのファイルは Office がパスワード入力のダイアログで止まるため、起動する前に断る。
     protected = password_protected_error(path)
@@ -166,12 +166,18 @@ def _convert_office_to_pdf(
         # 起動直後に自セッションのPIDレジストリへ記録しておく（正常終了時は
         # 実終了を確認した上でfinallyで取り除く。残留した場合は
         # excel-vba-editスキルのedit_vba.py --recover-locksで後始末できる）。
-        recorded_pid = record_excel_pid(path, app)
+        # 利用者が開いている PowerPoint につながったときは記録しない（後始末で利用者の PowerPoint を止めないため）。
+        shared = tool == "pptx" and powerpoint_in_use(app)
+        if not shared:
+            recorded_pid = record_excel_pid(path, app)
         # PowerPointは Presentations.Open 前後を問わず Application.Visible = False の
         # 設定自体がCOMエラーになる（ウィンドウ非表示は Open(WithWindow=False) 側で行う）。
         if tool != "pptx":
             app.Visible = False
-        app.DisplayAlerts = 0  # wdAlertsNone
+        if tool != "pptx":
+            app.DisplayAlerts = 0  # wdAlertsNone
+        elif not shared:
+            app.DisplayAlerts = 1  # ppAlertsNone（PowerPoint は 0 を渡すと確認画面を出す設定になる）
         # COM で起動した Office の既定はマクロ有効（msoAutomationSecurityLow）で、開いただけで
         # Workbook_Open / Document_Open 等が走る（MsgBox ならここでハングする）。描画には不要なので止める。
         try:
@@ -225,6 +231,8 @@ def _convert_office_to_pdf(
                         0, str(sheet_pdf_path), Quality=0, IncludeDocProperties=True, IgnorePrintAreas=False, OpenAfterPublish=False
                     )
                 except Exception:
+                    # 印刷するものが無いシート等。呼び出し側が pdf_entries と比べて、画像の無いシートとして知らせる
+                    scale_by_sheet.setdefault(ws.Name, 1.0)
                     continue
                 pdf_entries.append((ws.Name, sheet_pdf_path))
             doc.Close(SaveChanges=False)
@@ -262,7 +270,8 @@ def _convert_office_to_pdf(
                 doc.Close()
             except Exception:
                 pass
-        if app is not None:
+        # 利用者が（描画の途中からでも）使っている PowerPoint は終了しない。
+        if app is not None and not (tool == "pptx" and powerpoint_in_use(app)):
             try:
                 app.Quit()
             except Exception:
@@ -459,6 +468,12 @@ def render_office_file(
                 " (10%). It does not fit on one page and is split into several pages. "
                 "Review the column widths in excel-edit (ws.column_dimensions, the unit is character width, 1-255)."
             )
+            warnings.append(msg)
+            print(msg, file=sys.stderr)
+        exported = {name for name, _pdf in pdf_entries}
+        missing_sheets = [name for name in scale_by_sheet if name not in exported]
+        if missing_sheets:
+            msg = "Warning: sheet " + ", ".join(missing_sheets) + " could not be exported, so it has no image (it may be empty)."
             warnings.append(msg)
             print(msg, file=sys.stderr)
 

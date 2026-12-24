@@ -57,10 +57,13 @@ def main() -> int:
         if not sep or not label or not path:
             raise SkillCreatorError(f"Specify --input as <label>=<path>: {item!r}")
         try:
-            results = json.loads(Path(path).read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as e:
+            results = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
             raise SkillCreatorError(f"Cannot read {path}: {e}") from e
-        inputs.append((label, _summarize(results if isinstance(results, list) else [results])))
+        results = results if isinstance(results, list) else [results]
+        if not all(isinstance(r, dict) for r in results):
+            raise SkillCreatorError(f"Not a results.json written by the evaluation (expected a list of result objects): {path}")
+        inputs.append((label, _summarize(results)))
 
     ctx = draft_context()
     ref = resolve_draft(ctx, args.name, "write")

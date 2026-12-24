@@ -456,6 +456,13 @@ def main() -> int:
                     "error": "timeout",
                     "detail": f"{e.timeout:.0f}秒でタイムアウトしました。",
                 }
+            except Exception as e:  # noqa: BLE001 - 読めないケースが1件あっても、ほかのケースの結果を残す
+                result = {
+                    "case_id": path.stem,
+                    "instance": instance_name,
+                    "error": "case_failed",
+                    "detail": f"{type(e).__name__}: {e}",
+                }
             if args.repeat > 1:
                 result["repeat_index"] = repeat_index
             with lock:

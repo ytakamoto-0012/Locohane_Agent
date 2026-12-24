@@ -193,6 +193,15 @@ def crease_normals(
     # つながる三角形の数（次数）が同じ頂点をまとめて、次数 × 次数 の向きの比べ合いを一度に計算する。
     for d in np.unique(counts):
         group = starts[counts == d]
+        if d * d > _CREASE_CHUNK * 36:
+            # 1 つの頂点に数千以上の三角形が集まる（細かい円板の中心等）と 1 つの表でもメモリーに収まらないので、行を分ける。
+            rows = max(1, _CREASE_CHUNK * 36 // int(d))
+            for s in group:
+                corners = order[s : s + d]
+                fn, w = face_n[ct[corners]], weighted[ct[corners]]
+                for r in range(0, int(d), rows):
+                    out[corners[r : r + rows]] = (fn[r : r + rows] @ fn.T >= cos_lim).astype(np.float64) @ w
+            continue
         step = max(1, _CREASE_CHUNK * 36 // int(d * d))
         for s in range(0, len(group), step):
             idx = order[group[s : s + step, None] + np.arange(d)]  # (n,d) の角

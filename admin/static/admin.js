@@ -139,6 +139,17 @@ function api(path, opts) {
   return promise;
 }
 
+/** 入力の形の誤り（422）は detail が {loc, msg} の配列で返る。そのまま Error に渡すと "[object Object]" になる。 */
+function errorDetailText(detail) {
+  if (typeof detail === "string") return detail;
+  const lines = [].concat(detail).map((d) => {
+    if (!d || !d.msg) return JSON.stringify(d);
+    const field = (d.loc || []).filter((x) => x !== "body").join(".");
+    return field ? `${field}: ${d.msg}` : d.msg;
+  });
+  return lines.join("\n");
+}
+
 async function apiRequest(path, opts) {
   opts = opts || {};
   const method = opts.method || "GET";
@@ -164,7 +175,7 @@ async function apiRequest(path, opts) {
     let detail = res.statusText;
     try {
       const data = await res.json();
-      if (data && data.detail) detail = data.detail;
+      if (data && data.detail) detail = errorDetailText(data.detail);
     } catch (e) {
       /* ignore */
     }
@@ -1002,6 +1013,7 @@ async function renderConfigEditor(container) {
   dirtyEdits = {};
   resetKeys = new Set();
   await Promise.all([loadConfigKeys(), loadConfigCandidates()]);
+  if (!container.isConnected) return; // 待つ間に別の画面・インスタンスへ移った（新しい画面の要素に二重に結び付けない）
   buildPresetList();
   buildSectionList();
   renderKeyList();
@@ -1150,7 +1162,9 @@ async function openConfigCopyModal() {
 }
 
 async function loadConfigKeys() {
-  const data = await api(`/api/instances/${encodeURIComponent(currentInstanceName)}/config`);
+  const name = currentInstanceName;
+  const data = await api(`/api/instances/${encodeURIComponent(name)}/config`);
+  if (name !== currentInstanceName) return; // 遅れて届いた前のインスタンスの設定で上書きしない
   configKeys = data.keys;
   configMtime = data.mtime;
   const note = $("#config-scope-note");
@@ -2824,6 +2838,7 @@ function buildUserRankCell(name, data) {
 async function renderUsers(container) {
   container.appendChild(clone("tpl-users"));
   const data = await api(`/api/instances/${encodeURIComponent(currentInstanceName)}/users`);
+  if (!container.isConnected) return; // 別のインスタンスの画面へ、このインスタンスのユーザーを並べない
   $("#users-inherited-note").textContent = data.inherited_from_project_env
     ? _t("プロジェクト直下 .env の AUTH_USERS（管理者設定）を継承しています。この画面からは変更・削除できません（このインスタンス専用のユーザーを追加すると、以後は専用のものだけが使われます）。")
     : _t("このインスタンス専用のユーザー設定です。");
@@ -2952,6 +2967,7 @@ async function renderUsers(container) {
 async function renderEnvVars(container) {
   container.appendChild(clone("tpl-env"));
   const data = await api(`/api/instances/${encodeURIComponent(currentInstanceName)}/env`);
+  if (!container.isConnected) return;
   const tbody = $("#env-tbody");
   tbody.innerHTML = "";
   for (const [key, value] of Object.entries(data.vars)) {
@@ -3672,6 +3688,7 @@ async function renderMemories(container, open) {
 async function renderBackups(container) {
   container.appendChild(clone("tpl-backups"));
   const data = await api(`/api/instances/${encodeURIComponent(currentInstanceName)}/backups`);
+  if (!container.isConnected) return;
   const tbody = $("#backups-tbody");
   tbody.innerHTML = "";
   if (data.backups.length === 0) {
@@ -3775,7 +3792,9 @@ async function loadPersona() {
   $("#persona-hint").textContent = _t(
     "システムプロンプトの Identity に差し込まれます（空欄の項目は差し込みません）。名前はチャット画面の AI の回答の上にも表示され、ウェルカムメッセージでは {ai_name} などで差し込めます。変更はインスタンスの再起動後に反映されます。性格は口調・言葉づかいにだけ反映され、手順や承認フローは変わりません。"
   );
-  const data = await api(`/api/instances/${encodeURIComponent(settingsTarget)}/config`);
+  const target = settingsTarget;
+  const data = await api(`/api/instances/${encodeURIComponent(target)}/config`);
+  if (target !== settingsTarget) return; // 遅れて届いた別のインスタンスの値を欄に入れない
   personaState = { keys: {}, mtime: data.mtime };
   for (const k of data.keys) {
     if (k.section === "persona" && PERSONA_KEYS.includes(k.key)) personaState.keys[k.key] = k;
@@ -3886,7 +3905,9 @@ async function loadSettings() {
   $("#settings-target-hint").textContent = settingsTarget
     ? _t("このインスタンスだけに適用されます。専用の設定が無い項目は、上部の「表示設定」タブの共通設定が使われます。")
     : _t("各インスタンスの既定値です。インスタンスごとに変えたい場合は、インスタンスの「設定」→「表示設定」タブで設定してください。");
+  const target = settingsTarget;
   const data = await api(`/api/settings${settingsQuery()}`);
+  if (target !== settingsTarget) return;
   const sourceLabel = (overridden) => (!settingsTarget ? "" : overridden ? _t("［このインスタンス専用］") : _t("［共通設定を使用中］"));
   $$(".settings-section[data-text]").forEach((section) => {
     const info = data.texts[section.dataset.text];

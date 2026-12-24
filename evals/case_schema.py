@@ -104,6 +104,29 @@ class EvalCase:
     verify_script: str | None = None
 
 
+def _str_list(raw: dict, key: str, path: Path) -> list[str]:
+    """raw[key] を文字列のリストにする。1件だけなら文字列・数値のままの書き方も認める。
+
+    list("合計") は ["合", "計"] になり、1文字ずつの緩い判定で合格していた。数値の項目は
+    文字列にしないと、回答との照合（`in`）が型エラーで止まる。
+    """
+    value = raw.get(key)
+    if value is None or value == "":
+        return []
+    items = value if isinstance(value, list) else [value]
+    if any(item is None or isinstance(item, (dict, list)) for item in items):
+        raise ValueError(f"{path}: {key} は文字列のリストである必要があります")
+    return [str(item) for item in items]
+
+
+def _args_by_tool(raw: dict, key: str, path: Path) -> dict[str, dict]:
+    """raw[key] を {ツール名: {引数キー: 値}} として検証して返す。"""
+    value = raw.get(key) or {}
+    if not isinstance(value, dict) or any(not isinstance(args, dict) for args in value.values()):
+        raise ValueError(f"{path}: {key} は {{ツール名: {{引数: 値}}}} の形である必要があります")
+    return dict(value)
+
+
 def load_case(path: Path) -> EvalCase:
     """yaml ファイルを読み込み、検証した上で EvalCase を返す。
 
@@ -130,7 +153,10 @@ def parse_case(text: str, path: Path) -> EvalCase:
     Raises:
         ValueError: load_case と同じ。
     """
-    data = yaml.safe_load(text)
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as e:
+        raise ValueError(f"{path}: YAML として読めません: {e}") from e
     if not isinstance(data, dict):
         raise ValueError(f"{path}: yaml のトップレベルがオブジェクトではありません")
 
@@ -152,12 +178,12 @@ def parse_case(text: str, path: Path) -> EvalCase:
         if not isinstance(expect_raw, dict):
             raise ValueError(f"{path}: expect はオブジェクトである必要があります")
         expect = Expect(
-            tool_called_any=list(expect_raw.get("tool_called_any", []) or []),
-            tool_not_called=list(expect_raw.get("tool_not_called", []) or []),
-            tool_call_args_contains=dict(expect_raw.get("tool_call_args_contains", {}) or {}),
-            tool_call_args_not_contains=dict(expect_raw.get("tool_call_args_not_contains", {}) or {}),
-            response_contains=list(expect_raw.get("response_contains", []) or []),
-            response_not_contains=list(expect_raw.get("response_not_contains", []) or []),
+            tool_called_any=_str_list(expect_raw, "tool_called_any", path),
+            tool_not_called=_str_list(expect_raw, "tool_not_called", path),
+            tool_call_args_contains=_args_by_tool(expect_raw, "tool_call_args_contains", path),
+            tool_call_args_not_contains=_args_by_tool(expect_raw, "tool_call_args_not_contains", path),
+            response_contains=_str_list(expect_raw, "response_contains", path),
+            response_not_contains=_str_list(expect_raw, "response_not_contains", path),
         )
 
     judge = data.get("judge")
@@ -183,8 +209,8 @@ def parse_case(text: str, path: Path) -> EvalCase:
         expect=expect,
         judge=judge,
         auto_approve=bool(data.get("auto_approve", True)),
-        scripted_text_answers=[str(a) for a in (data.get("scripted_text_answers", []) or [])],
-        scripted_choice_answers=[str(a) for a in (data.get("scripted_choice_answers", []) or [])],
+        scripted_text_answers=_str_list(data, "scripted_text_answers", path),
+        scripted_choice_answers=_str_list(data, "scripted_choice_answers", path),
         work_dir=str(data["work_dir"]) if data.get("work_dir") else None,
         env=env,
         timeout_seconds=int(data["timeout_seconds"]) if data.get("timeout_seconds") not in (None, "") else None,

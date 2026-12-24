@@ -893,7 +893,7 @@ async def _show_cad_viewer(
         # ビューアの「① にする」・ビューアの AI の並べ替え: モデル（① ② ③ ④）を order の順に並べ直して開き直す
         # （order[k] = 新しい k 番目に置く今のモデル。0 = ①、1..3 = ②③④）。
         # 位置を合わせていたら、並べ替えた後も合わせる（基準が変わると変換の向きも変わるので合わせ直す）。
-        swapped_align = "bestfit" if align == "bestfit" or (align_state is not None and align_state.changed) else "none"
+        swapped_align = "bestfit" if _is_aligned(align, align_state) else "none"
         current = [_model_source(data, data_path), *(_comparison_input(c) for c in _comparison_entries(data))]
         new_base = current[order[0]]
         new_models = [current[j] for j in order[1:]]
@@ -1007,7 +1007,7 @@ async def _prepare_open_model(target: "_SaveTarget", save_id: str, path_raw: str
     data = target.data
     models = _open_model_comparisons(data)
     align_state = _ALIGN_STATES.get(save_id)
-    align = "bestfit" if models and (target.align == "bestfit" or (align_state is not None and align_state.changed)) else "none"
+    align = "bestfit" if models and _is_aligned(target.align, align_state) else "none"
     previous, no_diff = "", ""
     if compare:
         src = data.get("source") or {}
@@ -2593,6 +2593,19 @@ class _AlignState:
 
 
 _ALIGN_STATES: dict[str, _AlignState] = {}
+
+
+def _is_aligned(align: str, state: _AlignState | None) -> bool:
+    """今のビューアで比較モデルを ① に合わせてあるか（① を替えて開き直すときに合わせ直すかを決める）。
+
+    開いたときの指定（align）ではなく今の位置合わせで見る（合わせた位置で保存したビューア用データを開いたとき・
+    「前のモデル」で戻ったときは align が "none" でも合わせてあり、リセットした後は合わせていない）。
+    """
+    if state is None:
+        return align == "bestfit"
+    return any(str(m.alignment.get("method") or "none") != "none" for m in state.models)
+
+
 # ブラウザから受け取る面の ID の数の上限（データム・部分ベストフィット）。
 _ALIGN_MAX_FACES = 200_000
 
@@ -2973,7 +2986,11 @@ async def align_viewer_model(payload: dict[str, Any]) -> dict[str, Any]:
             if old_id:
                 _VIEWER_PACKAGES.pop(old_id, None)
             if old_path is not None:
-                old_path.unlink(missing_ok=True)
+                # ブラウザが前の偏差をまだ読み込んでいると Windows では消せない（`_tmp_` に残るだけなので、結果は返す）。
+                try:
+                    old_path.unlink(missing_ok=True)
+                except OSError:
+                    logger.debug("show_cad_viewer: could not remove %s", old_path, exc_info=True)
             logger.info("show_cad_viewer: aligned %s by %s: %s", _MARKS[model.number], method, out["alignment"])
             results.append(
                 {"model": model.number, "values_id": model.values_id, "transform": out["transform"], "alignment": out["alignment"], "stats": out["stats"]}

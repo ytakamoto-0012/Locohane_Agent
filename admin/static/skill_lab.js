@@ -131,7 +131,9 @@ async function renderSkillLab() {
 async function renderSkillLabPanel(container, name) {
   stopMonitorPolling();
   container.innerHTML = "";
+  const seq = nextRequestSeq(container);
   const [themesData, src] = await Promise.all([api(labPath(name, "/themes")), api(labPath(name, "/sources"))]);
+  if (!isLatestRequest(container, seq)) return; // 続けて別のインスタンスを選んだ。両方の一覧を並べない
   const meta = (typeof instanceCache !== "undefined" ? instanceCache : []).find((i) => i.name === name);
   container.append(labPanelHeader(name, meta ? meta.display_name : name, themesData.labs));
   // インスタンス詳細の「スキル研究室」サブタブからも、チュートリアルを始められるようにする（上部のタブでは見出しに出しているので出さない）。
@@ -256,6 +258,7 @@ const THEME_SUBVIEWS = [
 async function renderThemeDetail(container, name, id, sub) {
   stopMonitorPolling();
   container.innerHTML = "";
+  nextRequestSeq(container); // 読み込み中のテーマ一覧が後から下に並ばないように
   const state = { name, id, sub: sub || "overview", data: null, sources: null };
   const header = el("div", { class: "theme-header" });
   const nav = el("nav", { class: "subtabs theme-subtabs" });
@@ -1094,12 +1097,12 @@ function originText(origin) {
 
 // 白紙のひな形。LLM が読むファイルのため、表示言語によらず英語で書く（同梱の skills/・agents/ と同じ）。
 function skillTemplate(name, desc) {
-  return `---\nname: ${name}\ndescription: ${(desc || "What it does, and for which instructions to use it.").replace(/\n/g, " ")}\n---\n\n# ${name}\n\n## Procedure\n\n1. \n`;
+  return `---\nname: ${name}\ndescription: ${yamlScalar(desc || "What it does, and for which instructions to use it.")}\n---\n\n# ${name}\n\n## Procedure\n\n1. \n`;
 }
 
 function agentTemplate(name, desc) {
   return (
-    `---\nname: ${name}\ndescription: ${(desc || "What work to delegate to this sub-agent.").replace(/\n/g, " ")}\ntools: read_skill, read_skill_file, run_script, Read, Grep\n---\n\n` +
+    `---\nname: ${name}\ndescription: ${yamlScalar(desc || "What work to delegate to this sub-agent.")}\ntools: read_skill, read_skill_file, run_script, Read, Grep\n---\n\n` +
     `You are a sub-agent that has been delegated a task by the main assistant.\n\n## Procedure\n\n1. \n\n## Final answer\n\n\n---\n\n## Skills\n\n{{skills}}\n\n### Skills/scripts callable with run_script (limited to this agent type)\n\n{{run_script_allowlist}}\n`
   );
 }

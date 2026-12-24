@@ -7,7 +7,7 @@
  * 頂点・直線のエッジ・円のエッジ・平面・円筒面・球面の上の点なら形の上の正確な点に合わせ（CadScene.measurePointAt）、
  * それ以外の曲面の点は表示用の三角形の上の点になるので approximate（概算）として示す。
  */
-import { toLocalPoint, type CadItemInfo, type CadLocalAxis, type CadSelection } from './cadData';
+import { sameSelection, toLocalPoint, type CadItemInfo, type CadLocalAxis, type CadSelection } from './cadData.ts';
 
 export type Vec3 = [number, number, number];
 
@@ -281,7 +281,7 @@ export function nearestOnPolyline(p: Vec3, points: Vec3[]): { point: Vec3; dista
  */
 export function measurePointEdge(info: CadItemInfo | undefined, a: MeasurePick, edge: MeasurePick, polyline: Vec3[]): MeasureOutcome {
   if (!info || !edge.item || edge.item.kind !== 'edge') return { error: 'notEdge' };
-  if (a.item && a.item.kind === 'edge' && a.item.id === edge.item.id) return { error: 'samePick' };
+  if (a.item && sameSelection(a.item, edge.item)) return { error: 'samePick' };
   const p = a.point;
   const g = typeof info.geomType === 'string' ? info.geomType : 'OTHER';
   // 表示用の折れ線は B-rep の線からトポロジーの細かさ程度ずれるので、足がエッジの上かはその程度の幅で見る。
@@ -360,7 +360,7 @@ export function isPlane(info: CadItemInfo | undefined): boolean {
  */
 export function measurePlanes(f1: CadItemInfo | undefined, f2: CadItemInfo | undefined, a: MeasurePick, b: MeasurePick): MeasureOutcome {
   if (!isPlane(f1) || !isPlane(f2)) return { error: 'notPlane' };
-  if (a.item && b.item && a.item.kind === b.item.kind && a.item.id === b.item.id) return { error: 'samePick' };
+  if (a.item && b.item && sameSelection(a.item, b.item)) return { error: 'samePick' };
   const n1 = unit(asVec3(f1!.normal)!)!;
   const n2 = unit(asVec3(f2!.normal)!)!;
   const c1 = asVec3(f1!.center)!;

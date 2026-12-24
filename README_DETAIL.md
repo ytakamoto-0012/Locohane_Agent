@@ -1992,7 +1992,7 @@ LLM へ返すツール `show_cad_viewer`（`src/tools/cad_viewer.py`）がある
 | IGES | `.iges` `.igs` | OCP の XCAF（`IGESCAFControl_Reader`。CadQuery 本体は IGES を読めない）。面どうしを縫い合わせる | 面・エッジ・頂点・部品 |
 | BREP | `.brep` `.brp` | CadQuery `importers.importBrep` | 面・エッジ・頂点 |
 | バイナリ BREP | `.bin` | CadQuery `importers.importBin` | 面・エッジ・頂点 |
-| DXF（2D） | `.dxf` | ezdxf + CadQuery の DXF 変換。閉じた輪郭は面、開いた線は単独のカーブ、POINT は単独の点、レイヤーは部品 | 面・エッジ・頂点・部品 |
+| DXF（2D） | `.dxf` | ezdxf + CadQuery の DXF 変換。閉じた輪郭は面、開いた線は単独のカーブ、POINT は単独の点、レイヤーは部品。ブロック参照は中の要素に開く | 面・エッジ・頂点・部品 |
 | STL | `.stl` | 自前の読み込み（numpy のみ。ASCII・バイナリ・色付きバイナリ）。B-rep を持たないので、隣り合い向きと色が同じ三角形を「面」（平面領域）、面の境目を「エッジ」にする | 面・エッジ |
 | ビューア用データ | `.json` | このツールが前に書き出したもの。同じ形を作り直さずにもう一度選ばせる | 元と同じ |
 

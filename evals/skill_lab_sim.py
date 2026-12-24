@@ -139,6 +139,12 @@ def main() -> int:
     if sim_root == source_root or source_root.is_relative_to(sim_root):
         raise SystemExit(f"The simulation root must not contain the real instances: {sim_root}")
     if sim_root.exists() and not args.keep:
+        # 消すのは前回の仮想研究室だけ（--root に別のフォルダを渡されても中身を消さない）
+        if any(sim_root.iterdir()) and not (sim_root / "instances" / APP).is_dir():
+            raise SystemExit(f"Not a previous simulation, so it will not be deleted. Specify an empty or new folder with --root: {sim_root}")
+        for label, source in (("--theme-dir", args.theme_dir), ("--assets-dir", args.assets_dir)):
+            if source is not None and source.resolve().is_relative_to(sim_root):
+                raise SystemExit(f"{label} is inside the previous simulation, which is deleted at start. Copy it elsewhere or add --keep: {source}")
         shutil.rmtree(sim_root)
     setup(sim_root, source_root, args.source_instance, args.lab, args)
     # 以後（評価の子プロセスも）仮想研究室のインスタンスだけを見る

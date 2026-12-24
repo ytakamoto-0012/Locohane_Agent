@@ -39,10 +39,15 @@ def read_text_with_fallback(path: Path) -> str:
     cp932 の順に読む（本体の src/tools/_file_tools_common.py と同じ順）。
 
     cp1252 の文書の多くは cp932 としてもエラーなく読めて文字化けに気付けないため、ANSI を先に試す。
+    UTF-16 の BOM があれば UTF-16 として読む（cp932 でも多くがエラーなく読めてしまうため先に調べる）。
+    先頭の BOM は本文に含めない（JSON として読めない・見出しと認識されない原因になる）。
     """
     data = path.read_bytes()
+    encodings = ("utf-8-sig", locale.getencoding(), "cp932")
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")) and not data.startswith(b"\xff\xfe\x00\x00"):
+        encodings = ("utf-16",)
     error: UnicodeDecodeError | None = None
-    for encoding in dict.fromkeys(("utf-8", locale.getencoding(), "cp932")):
+    for encoding in dict.fromkeys(encodings):
         try:
             return data.decode(encoding).replace("\r\n", "\n")
         except UnicodeDecodeError as e:

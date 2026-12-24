@@ -58,7 +58,7 @@ def _convert_office_to_pdf(path: Path, tool: str, thread_id: str) -> Path:
     # 追加済み）から、Office COMプロセスのPID追跡ヘルパーをimportする。
     # 関数名はExcel由来だが、Hwnd取得の仕組み自体はWord/PowerPointのApplication
     # オブジェクトでも同様に動く（両方ともHwndプロパティを持つ）。
-    from excel_common import password_protected_error, record_excel_pid, release_excel_pid, wait_for_process_exit
+    from excel_common import password_protected_error, powerpoint_in_use, record_excel_pid, release_excel_pid, wait_for_process_exit
 
     # パスワード付きのファイルは Office がパスワード入力のダイアログで止まるため、起動する前に断る。
     protected = password_protected_error(path)
@@ -78,12 +78,18 @@ def _convert_office_to_pdf(path: Path, tool: str, thread_id: str) -> Path:
         # 起動直後に自セッションのPIDレジストリへ記録しておく（正常終了時は
         # 実終了を確認した上でfinallyで取り除く。残留した場合は
         # excel-vba-editスキルのedit_vba.py --recover-locksで後始末できる）。
-        recorded_pid = record_excel_pid(path, app)
+        # 利用者が開いている PowerPoint につながったときは記録しない（後始末で利用者の PowerPoint を止めないため）。
+        shared = tool == "pptx" and powerpoint_in_use(app)
+        if not shared:
+            recorded_pid = record_excel_pid(path, app)
         # PowerPointは Presentations.Open 前後を問わず Application.Visible = False の
         # 設定自体がCOMエラーになる（ウィンドウ非表示は Open(WithWindow=False) 側で行う）。
         if tool != "pptx":
             app.Visible = False
-        app.DisplayAlerts = 0  # wdAlertsNone
+        if tool != "pptx":
+            app.DisplayAlerts = 0  # wdAlertsNone
+        elif not shared:
+            app.DisplayAlerts = 1  # ppAlertsNone（PowerPoint は 0 を渡すと確認画面を出す設定になる）
         # COM で起動した Office の既定はマクロ有効（msoAutomationSecurityLow）で、開いただけで
         # Document_Open 等が走る（MsgBox ならここでハングする）。描画には不要なので止める。
         try:
@@ -139,7 +145,8 @@ def _convert_office_to_pdf(path: Path, tool: str, thread_id: str) -> Path:
                 doc.Close()
             except Exception:
                 pass
-        if app is not None:
+        # 利用者が（描画の途中からでも）使っている PowerPoint は終了しない。
+        if app is not None and not (tool == "pptx" and powerpoint_in_use(app)):
             try:
                 app.Quit()
             except Exception:

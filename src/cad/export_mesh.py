@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Iterator
 
 import numpy as np
 
@@ -243,17 +243,97 @@ def _sew(part: Part) -> None:
     part.shape = sewed
 
 
+# ブロック参照の入れ子をたどる深さの上限（自分自身を含む壊れたブロックで止まらなくならないように）。
+_DXF_MAX_BLOCK_DEPTH = 16
+
+
+def _dxf_flatten(entities: Any, layer: str | None = None, depth: int = 0) -> Iterator[tuple[str, Any]]:
+    """DXF の要素を (レイヤー, 要素) に開く。ブロック参照（INSERT。配列を含む）は中の要素を置いた位置で、POLYLINE は線・円弧で返す。
+
+    ブロックの中のレイヤー "0" の要素は、CAD と同じくブロック参照のレイヤーに属する。
+    """
+    for el in entities:
+        own = el.dxf.get("layer", "0")
+        name = layer if layer is not None and own == "0" else own
+        kind = el.dxftype()
+        try:
+            if kind == "INSERT":
+                if depth >= _DXF_MAX_BLOCK_DEPTH:
+                    continue
+                for ref in el.multi_insert() if el.mcount > 1 else (el,):
+                    yield from _dxf_flatten(ref.virtual_entities(), name, depth + 1)
+            elif kind in ("POLYLINE", "LWPOLYLINE"):
+                for sub in el.virtual_entities():
+                    yield name, sub
+            else:
+                yield name, el
+        except Exception:  # noqa: BLE001 - 壊れた要素 1 つで図面全体を読めなくしない
+            continue
+
+
+def _dxf_edges(el: Any) -> list[cq.Edge]:
+    """線の要素 1 つを CadQuery のエッジにする（描けない種類・つぶれた線は空）。"""
+    from cadquery.occ_impl.importers.dxf import DXF_CONVERTERS
+
+    kind = el.dxftype()
+    if kind in ("CIRCLE", "ARC") and tuple(el.dxf.extrusion) != (0.0, 0.0, 1.0):
+        # 裏向き（押し出し方向が -Z 等）の円・円弧の座標は要素ごとの座標系で書かれているので、図面の座標に直す。
+        # CadQuery の変換は向きを見ないので、左右が逆の位置に出てしまう。
+        try:
+            if kind == "CIRCLE":
+                center = el.ocs().to_wcs(el.dxf.center)
+                return [cq.Edge.makeCircle(el.dxf.radius, cq.Vector(*center), cq.Vector(*el.dxf.extrusion))]
+            a0 = el.dxf.start_angle
+            sweep = (el.dxf.end_angle - a0) % 360 or 360
+            if sweep == 360:
+                return [cq.Edge.makeCircle(el.dxf.radius, cq.Vector(*el.ocs().to_wcs(el.dxf.center)), cq.Vector(*el.dxf.extrusion))]
+            pts = [cq.Vector(*p) for p in el.vertices([a0, a0 + sweep / 2, a0 + sweep])]
+            return [cq.Edge.makeThreePointArc(*pts)]
+        except Exception:  # noqa: BLE001 - つぶれた円弧
+            return []
+    if kind not in DXF_CONVERTERS:
+        return []
+    edges = list(DXF_CONVERTERS[kind](el))
+    if kind == "SPLINE" and not edges:
+        # 通過点だけのスプラインと、閉じた印が付いているが両端の節点が重なったスプラインは、CadQuery の変換が捨てる。
+        try:
+            spline = el.copy()
+            if not len(spline.control_points):
+                spline.apply_construction_tool(el.construction_tool())
+            spline.closed = False
+            edges = list(DXF_CONVERTERS[kind](spline))
+        except Exception:  # noqa: BLE001 - 点が足りない等
+            return []
+    return edges
+
+
+def _dxf_wires(edges: list[cq.Edge], tol: float) -> list[cq.Shape]:
+    """端の合うエッジをつないだワイヤー（cadquery の _dxf_convert と同じつなぎ方）。"""
+    from OCP.ShapeAnalysis import ShapeAnalysis_FreeBounds
+    from OCP.TopTools import TopTools_HSequenceOfShape
+
+    if not edges:
+        return []
+    edges_in, wires_out = TopTools_HSequenceOfShape(), TopTools_HSequenceOfShape()
+    for e in edges:
+        edges_in.Append(e.wrapped)
+    ShapeAnalysis_FreeBounds.ConnectEdgesToWires_s(edges_in, tol, False, wires_out)
+    return [cq.Shape.cast(w) for w in wires_out]
+
+
 def _load_dxf(path: str) -> list[Part]:
-    """DXF をレイヤーごとの部品として読む。閉じた輪郭は面、開いた線は単独カーブ、POINT は単独の点。"""
+    """DXF をレイヤーごとの部品として読む。閉じた輪郭は面、開いた線は単独カーブ、POINT は単独の点。ブロック参照は中の要素に開く。"""
     import ezdxf
-    from cadquery.occ_impl.importers.dxf import _dxf_convert
     from cadquery.occ_impl.shapes import sortWiresByBuildOrder
 
     doc = ezdxf.readfile(path)
     parts: list[Part] = []
-    for layer, entities in doc.modelspace().groupby(dxfattrib="layer").items():
+    by_layer: dict[str, list[Any]] = {}
+    for name, el in _dxf_flatten(doc.modelspace()):
+        by_layer.setdefault(name, []).append(el)
+    for layer, entities in by_layer.items():
         shapes: list[cq.Shape] = []
-        wires = _dxf_convert(entities, 1e-6)
+        wires = _dxf_wires([e for el in entities for e in _dxf_edges(el)], 1e-6)
         closed = [w for w in wires if w.IsClosed()]
         shapes.extend(w for w in wires if not w.IsClosed())
         if closed:

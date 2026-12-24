@@ -41,10 +41,15 @@ def read_text_with_fallback(path: Path) -> str:
     cp932 の順に読む（本体の src/tools/_file_tools_common.py と同じ順）。
 
     cp1252 の文書の多くは cp932 としてもエラーなく読めて文字化けに気付けないため、ANSI を先に試す。
+    UTF-16 の BOM があれば UTF-16 として読む（cp932 でも多くがエラーなく読めてしまうため先に調べる）。
+    先頭の BOM は本文に含めない（JSON として読めない・見出しと認識されない原因になる）。
     """
     data = path.read_bytes()
+    encodings = ("utf-8-sig", locale.getencoding(), "cp932")
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")) and not data.startswith(b"\xff\xfe\x00\x00"):
+        encodings = ("utf-16",)
     error: UnicodeDecodeError | None = None
-    for encoding in dict.fromkeys(("utf-8", locale.getencoding(), "cp932")):
+    for encoding in dict.fromkeys(encodings):
         try:
             return data.decode(encoding).replace("\r\n", "\n")
         except UnicodeDecodeError as e:
@@ -268,6 +273,19 @@ def wait_for_process_exit(pid: int, timeout_seconds: float = 3.0, poll_interval:
         if time_module.monotonic() >= deadline:
             return False
         time_module.sleep(poll_interval)
+
+
+def powerpoint_in_use(app) -> bool:
+    """利用者が使っている PowerPoint か（ウィンドウが見えている、またはプレゼンテーションが開いている）。
+
+    PowerPoint は 1 つの PC で 1 プロセスしか動かず、DispatchEx でも利用者が開いている PowerPoint につながる。
+    それを Quit すると、保存していないプレゼンテーションも確認なしで閉じて内容が失われる（実機で確認）。
+    自分が起動した PowerPoint は、ウィンドウが見えず、何も開いていない。
+    """
+    try:
+        return bool(app.Visible) or app.Presentations.Count > 0
+    except Exception:
+        return False
 
 
 def record_excel_pid(target_path, excel) -> int | None:
