@@ -232,6 +232,7 @@ def glob_search(
     file_matches.sort(key=lambda m: m[1], reverse=True)
     dir_matches.sort(key=lambda m: m[1], reverse=True)
 
+    head_limit = max(head_limit, 1)
     truncated_files = file_matches[:head_limit]
     truncated_dirs = [p for p, _ in dir_matches[:head_limit]]
 

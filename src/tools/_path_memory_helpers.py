@@ -99,7 +99,9 @@ def suggest_from_path_memory(query: str, top_k: int = 3) -> str:
     )
 
 
-_PATH_MEMORY_TEXT_TOKEN_RE = re.compile(r"(?<![\w@])@(\d+)\b")
+# 日本語は空白で区切らないため、「@12の画像」「画像@12を」のように文字が続いても検出する（英数字が続くもの・
+# メールアドレスの形だけ除く）。\w・\b は日本語の文字も単語とみなすので使わない。
+_PATH_MEMORY_TEXT_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_@.])@([0-9]+)(?![A-Za-z0-9_])")
 
 
 def _resolve_path_memory_tokens_in_text(text: str) -> str:
@@ -123,7 +125,12 @@ def _resolve_path_memory_tokens_in_text(text: str) -> str:
     def _replace(match: re.Match) -> str:
         token = match.group(0)
         resolved, error = _resolve_path_memory_token(token)
-        return token if error else resolved
+        if error:
+            return token
+        # 文字が直接続くとパスの終わりが分からなくなるため、空白で区切る（「@12の画像」→「C:\\a.png の画像」）。
+        before = " " if match.start() > 0 and text[match.start() - 1].isalnum() else ""
+        after = " " if match.end() < len(text) and text[match.end()].isalnum() else ""
+        return f"{before}{resolved}{after}"
 
     return _PATH_MEMORY_TEXT_TOKEN_RE.sub(_replace, text)
 

@@ -57,6 +57,8 @@ def read_file(
     if looks_binary(path):
         raise ValueError(f"Cannot read because it may be a binary file: {path}")
 
+    if limit < 1:
+        raise ValueError(f"limit must be 1 or more (got {limit}). To read the whole file, pass a large limit.")
     offset = max(offset, 0)
     try:
         size = path.stat().st_size

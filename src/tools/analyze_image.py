@@ -14,7 +14,7 @@ from ..images import to_data_url
 from .. import skill_drafts
 
 from . import _state
-from ._duplicate_guard import _record_and_check_duplicate
+from ._duplicate_guard import _record_and_check_duplicate, mtime_ns
 from ._path_memory_helpers import (
     _PATH_MEMORY_TOKEN_RE,
     _register_path_memory,
@@ -176,12 +176,12 @@ def analyze_image(relative_path: str, show_in_chat: bool = False) -> tuple[str, 
     # 呼ぶ実例あり。画像artifactはトークン消費が大きく、繰り返し会話へ積むと
     # コンテキストを大きく圧迫するため、2回目以降はartifactを積まない）。
     # 解決済みの絶対パスをキーにするため、`@N`や相対/絶対パスなど表記が違っても
-    # 同一ファイルなら重複として検知できる。ただし show_in_chat=True による
+    # 同一ファイルなら重複として検知できる（作り直して更新時刻が変わった画像は、別の画像として見せる）。ただし show_in_chat=True による
     # チャットUIへの表示要求はartifact再生成とは独立した操作のため、重複判定
     # 済みでも表示自体は必ず行う（表示だけ拒否すると、既に一度analyze_imageで
     # 内容を確認した画像を後から「表示して」と頼まれた際に何も表示されなくなる）。
     is_duplicate = _record_and_check_duplicate(
-        _duplicate_guard_session_key("analyze_image_call_signatures"), str(path)
+        _duplicate_guard_session_key("analyze_image_call_signatures"), f"{path}\x00{mtime_ns(path)}"
     )
     if is_duplicate and not show_in_chat:
         return (

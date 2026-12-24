@@ -324,7 +324,7 @@ def _build_table(node: _Node, styles: dict[str, ParagraphStyle], accent: colors.
     has_header = n_header > 0
 
     col_width = avail_width / n_cols
-    table = Table(rows, colWidths=[col_width] * n_cols, repeatRows=n_header)
+    table = Table(rows, colWidths=[col_width] * n_cols, repeatRows=n_header, splitInRow=1)
     style_cmds = [
         ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#CCCCCC")),
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
@@ -345,11 +345,12 @@ def _build_table(node: _Node, styles: dict[str, ParagraphStyle], accent: colors.
 
 def _build_callout(node: _Node, styles: dict[str, ParagraphStyle], accent: colors.Color, avail_width: float):
     # 中の段落・箇条書き・表は、それぞれのブロックのまま枠に入れる（1つの段落に連結しない）。
+    # 1ブロック1行にし、行の途中でも分けられるようにする（1行に全部入れると、1ページより長い囲みで生成が失敗する）。
     callout_styles = {**styles, "p": styles["callout_p"]}
     inner = _build_flowables(node.children, callout_styles, accent, avail_width - 20)
     if not inner:
         return None
-    table = Table([[inner]], colWidths=[avail_width])
+    table = Table([[f] for f in inner], colWidths=[avail_width], splitInRow=1)
     table.setStyle(
         TableStyle(
             [
@@ -357,8 +358,10 @@ def _build_callout(node: _Node, styles: dict[str, ParagraphStyle], accent: color
                 ("LINEBEFORE", (0, 0), (0, -1), 3, accent),
                 ("LEFTPADDING", (0, 0), (-1, -1), 10),
                 ("RIGHTPADDING", (0, 0), (-1, -1), 10),
-                ("TOPPADDING", (0, 0), (-1, -1), 8),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+                ("TOPPADDING", (0, 0), (-1, -1), 0),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+                ("TOPPADDING", (0, 0), (-1, 0), 8),
+                ("BOTTOMPADDING", (0, -1), (-1, -1), 8),
                 ("VALIGN", (0, 0), (-1, -1), "TOP"),
             ]
         )

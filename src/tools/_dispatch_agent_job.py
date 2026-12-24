@@ -79,7 +79,8 @@ def _make_rescue_on_cancelled(job: "_DispatchAgentJob"):
             return
         try:
             path = _scratch_notes_path_for_run(job.run_id)
-            with path.open("a", encoding="utf-8") as f:
+            # errors="replace": モデルの出力に片割れのサロゲートがあっても、退避を丸ごと失わないようにする。
+            with path.open("a", encoding="utf-8", errors="replace") as f:
                 f.write(dump)
                 f.write("\n")
         except Exception:  # noqa: BLE001 - パス解決・書き込みいずれの失敗でもCancelledErrorの伝播を妨げない

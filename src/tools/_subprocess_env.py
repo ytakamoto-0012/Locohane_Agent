@@ -12,7 +12,7 @@ import time
 
 from .. import skill_drafts
 from . import _state
-from ._safe_path import _safe_path
+from ._safe_path import _safe_path, find_script_entry
 from ._python_fs_guard import _python_fs_guard_preamble
 from ._workdir import _exec_tmp_name, _resolve_exec_workdir, _tmp_dir_parents
 
@@ -110,7 +110,8 @@ def _allowed_sandbox_dirs_for(skill_name: str, script_filename: str, tool_name: 
         if (
             not entry.allow_entries
             or skill_name in entry.allow_entries
-            or (skill_name, script_filename) in entry.allow_entries
+            # スクリプトの探し方（ファイル名部分だけ・大文字小文字を区別しない）と同じ規則で登録を引く
+            or find_script_entry(entry.allow_entries, skill_name, script_filename) is not None
             # ツール名の指定（[main_agent_tool_guard].allow_entries と同じ形式）は、どのスキルのスクリプトでも許可する。
             # 同期版の名前（run_script）はバックグラウンド版にも効くが、逆（run_script_background だけを書いたエントリで
             # 同期版を許す）は無い（execute_python_code 系と同じ。_python_fs_guard.py の _SANDBOX_TOOL_ALIASES）。

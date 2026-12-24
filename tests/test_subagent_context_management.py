@@ -170,7 +170,9 @@ class _ToolCallWithUsageThenFinalModel:
                 "total_tokens": self.total_tokens,
             }
             return msg
-        self.captured_second_input = list(messages)
+        # 短い最終応答は再試行されるので、2回目の入力だけを記録する（促しは次の1回の入力にだけ入る）。
+        if self.calls == 2:
+            self.captured_second_input = list(messages)
         return AIMessage(content="完了しました")
 
 

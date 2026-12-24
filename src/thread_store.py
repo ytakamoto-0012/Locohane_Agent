@@ -61,6 +61,8 @@ def _dumps(value: Any) -> str:
 # thread_id -> save_thread のメタデータ統合を直列化する Lock（save_thread 参照）。
 # 誰も参照しなくなった Lock は GC で自動的に消える（app.py の _chat_log_locks と同じ方式）。
 _save_thread_locks: "weakref.WeakValueDictionary[str, asyncio.Lock]" = weakref.WeakValueDictionary()
+# 利用者の識別子 -> update_user_metadata を直列化する Lock。
+_user_metadata_locks: "weakref.WeakValueDictionary[str, asyncio.Lock]" = weakref.WeakValueDictionary()
 
 # 他の接続（管理ツールの読み取り・埋め込み使用量の書き込み等）がロックを持っている間に待つ上限（ミリ秒）。
 # この接続はアプリ全体で1本を共有するため、待っている間は全員のスレッド操作が止まる。WAL にして
@@ -727,7 +729,7 @@ async def delete_step_row(conn: aiosqlite.Connection, step_id: str) -> None:
     await conn.commit()
 
 
-_WINDOWS_RESERVED_CHARS_RE = re.compile(r'[\\/:*?"<>|]')
+_WINDOWS_RESERVED_CHARS_RE = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 _WINDOWS_RESERVED_NAMES = {
     "CON", "PRN", "AUX", "NUL",
     *(f"COM{i}" for i in range(1, 10)),
@@ -919,14 +921,19 @@ async def get_user_metadata(conn: aiosqlite.Connection, identifier: str) -> dict
 
 async def update_user_metadata(conn: aiosqlite.Connection, identifier: str, values: dict) -> None:
     """users 行の metadata_json へ values を統合する（行が無ければ作る。匿名モードの "anonymous" 等）。"""
-    merged = await get_user_metadata(conn, identifier)
-    merged.update(values)
-    await conn.execute(
-        "INSERT INTO users (id, identifier, created_at, metadata_json) VALUES (?, ?, ?, ?) "
-        "ON CONFLICT(identifier) DO UPDATE SET metadata_json = excluded.metadata_json",
-        (identifier, identifier, _now(), _dumps(merged)),
-    )
-    await conn.commit()
+    # 読んでから書くまでの間に別の設定の保存が割り込むと、片方が消える（save_thread と同じ）ため直列化する。
+    lock = _user_metadata_locks.get(identifier)
+    if lock is None:
+        lock = _user_metadata_locks[identifier] = asyncio.Lock()
+    async with lock:
+        merged = await get_user_metadata(conn, identifier)
+        merged.update(values)
+        await conn.execute(
+            "INSERT INTO users (id, identifier, created_at, metadata_json) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(identifier) DO UPDATE SET metadata_json = excluded.metadata_json",
+            (identifier, identifier, _now(), _dumps(merged)),
+        )
+        await conn.commit()
 
 
 # 削除したスレッドの ID を受け取り、スレッドDBの外にある同じスレッドのデータ（LangGraph の

@@ -2705,10 +2705,11 @@ async def _on_stop_cleanup(thread_id: str) -> None:
                 describe_current_task(),
                 exc_info=True,
             )
-            await cl.Message(
-                content=i18n.t("notice.session_reinit_failed"),
-                type="system_message",
-            ).send()
+    if not rebuild_ok:
+        await cl.Message(
+            content=i18n.t("notice.session_reinit_failed"),
+            type="system_message",
+        ).send()
     logging.getLogger(__name__).info(
         "on_stop: force-closed the LLM client of session thread_id=%s and rebuilt the graph%s%s",
         thread_id,
@@ -3918,6 +3919,8 @@ def _build_user_llm_text(
 
 
 _TABLE_LINE_RE = re.compile(r"^[ \t]{0,3}\|")
+# コードブロックの囲み。箇条書きの中のもの（字下げ）も数える。
+_CODE_FENCE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
 
 
 def _ensure_blank_line_before_tables(text: str) -> str:
@@ -3929,18 +3932,31 @@ def _ensure_blank_line_before_tables(text: str) -> str:
     表が `<table>` ではなく直前の `<li>` に取り込まれ、セル内の
     `![alt](パス)` も `<img src="">` — src が空文字列 — になり画像ごと
     消える）。空行の挿入はMarkdownの意味を変えない安全な正規化なので、
-    LLMの出力形式に関わらず常に適用する。
+    LLMの出力形式に関わらず常に適用する。コードブロック（``` ・ ~~~）の中は、書いたとおりに
+    表示・コピーされる場所なので触らない。
     """
     lines = text.split("\n")
     out: list[str] = []
+    fence: str | None = None  # 開いているコードブロックの囲み（"```" 等）
     for line in lines:
-        if _TABLE_LINE_RE.match(line) and out and out[-1].strip() != "" and not _TABLE_LINE_RE.match(out[-1]):
+        fence_match = _CODE_FENCE_RE.match(line)
+        if fence is not None:
+            if (
+                fence_match
+                and fence_match.group(1).startswith(fence)
+                and not line[fence_match.end() :].strip()
+            ):
+                fence = None
+        elif fence_match and not (fence_match.group(1)[0] == "`" and "`" in line[fence_match.end() :]):
+            fence = fence_match.group(1)
+        elif _TABLE_LINE_RE.match(line) and out and out[-1].strip() != "" and not _TABLE_LINE_RE.match(out[-1]):
             out.append("")
         out.append(line)
     return "\n".join(out)
 
 
-_MARKDOWN_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\(([^()]+)\)")
+# パスには1段までの丸括弧を許す（同名のアップロードに付ける `名前 (2).png` 等）。
+_MARKDOWN_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\(((?:[^()]|\([^()]*\))+)\)")
 
 
 async def _embed_local_images_as_session_urls(text: str) -> str:
@@ -3983,6 +3999,8 @@ async def _embed_local_images_as_session_urls(text: str) -> str:
         if raw in replacements:
             continue
         alt, href = m.group(1), m.group(2).strip()
+        if href.startswith("<") and href.endswith(">"):  # 空白を含むパスの書き方 ![alt](<C:\a b.png>)
+            href = href[1:-1].strip()
         if not href or href.startswith(("http://", "https://", "data:", "/")):
             continue
         path = Path(href)
@@ -5691,7 +5709,7 @@ async def _on_message_impl(message: cl.Message) -> None:
                 type="system_message",
             ).send()
             await _send_interrupted_marker("recursion_limit")
-            await _remove_message_ids_if_present(graph, config, loop_nudge_ids)
+            await _remove_message_ids_if_present(graph, config, loop_nudge_ids + empty_nudge_ids)
             await turn_injections.sync_with_state(graph, config)
             return
         except _PlanDeniedInterrupt as e:
@@ -5709,6 +5727,7 @@ async def _on_message_impl(message: cl.Message) -> None:
             await _aclose_event_stream(event_stream)
             pending_injections = turn_injections.pending_messages(await graph.aget_state(config))
             await graph.aupdate_state(config, {"messages": [e.tool_message, *pending_injections]}, as_node="tools")
+            await _remove_message_ids_if_present(graph, config, loop_nudge_ids + empty_nudge_ids)
             await turn_injections.sync_with_state(graph, config)
             return
         except _CompactionCheckpoint as exc:
@@ -5798,6 +5817,7 @@ async def _on_message_impl(message: cl.Message) -> None:
                         recovered_count,
                     )
                 await turn_injections.drop_undisplayed(graph, config)
+                await _remove_message_ids_if_present(graph, config, loop_nudge_ids + empty_nudge_ids)
             except _CheckpointerTimeout:
                 # checkpointerのロックが固着している可能性が高いが、
                 # この例外を伝播させるとCancelledErrorが消える。
@@ -5806,6 +5826,12 @@ async def _on_message_impl(message: cl.Message) -> None:
                 # 再検知され、その時のturn_broken_exc処理で自己修復する）。
                 logging.getLogger(__name__).debug(
                     "Checkpointer operation timed out while handling CancelledError",
+                    exc_info=True,
+                )
+            except Exception:  # noqa: BLE001
+                # 同じ理由で、他の失敗でも中断の表示と元のCancelledErrorの伝播は行う。
+                logging.getLogger(__name__).warning(
+                    "on_message: failed to repair the checkpoint while handling CancelledError",
                     exc_info=True,
                 )
             await _send_interrupted_marker("stopped")
@@ -5930,7 +5956,7 @@ async def _on_message_impl(message: cl.Message) -> None:
                 ),
                 type="system_message",
             ).send()
-            await _remove_message_ids_if_present(graph, config, loop_nudge_ids)
+            await _remove_message_ids_if_present(graph, config, loop_nudge_ids + empty_nudge_ids)
             return
 
         if turn_broken_exc is not None:
@@ -5988,6 +6014,7 @@ async def _on_message_impl(message: cl.Message) -> None:
                 type="system_message",
             ).send()
             await _send_interrupted_marker("connection_error")
+            await _remove_message_ids_if_present(graph, config, loop_nudge_ids + empty_nudge_ids)
             return
 
         await _close_all_outputs(thinkings, answers)

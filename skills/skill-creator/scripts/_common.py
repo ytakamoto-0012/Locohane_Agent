@@ -196,6 +196,42 @@ def validate_name_description(name: object, description: object, dir_name: str |
     return None
 
 
+# 引用符なしの値の先頭に書くと、YAML が別の意味に取る文字。
+_YAML_SPECIAL_START = tuple("[]{}&*!|>%@`\"'#,")
+_YAML_BLOCK_RE = re.compile(r"^[|>][+-]?[0-9]?[+-]?$")
+
+
+def _plain_scalar_problem(value: str) -> str | None:
+    """引用符なしで frontmatter に書いた値を YAML が読めない（途中で切れる）理由 or None。"""
+    if ": " in value or value.endswith(":"):
+        return "it contains a colon followed by a space"
+    if " #" in value:
+        return "' #' starts a comment"
+    if value.startswith(_YAML_SPECIAL_START) or value.startswith(("- ", "? ", ": ")):
+        return f"it starts with {value[0]!r}"
+    return None
+
+
+def yaml_scalar(value: str) -> str:
+    """frontmatter の1行に書く値。そのまま書くと YAML が壊れる・途中で切れるときだけ二重引用符で囲む。"""
+    text = " ".join(value.split())
+    return json.dumps(text, ensure_ascii=False) if _plain_scalar_problem(text) else text
+
+
+def _raw_description_problem(text: str) -> str | None:
+    """SKILL.md の description の書き方が YAML として読めない理由 or None（本体は読めないスキルを一覧に出さない）。"""
+    for line in text.splitlines()[1:]:
+        if line.strip() == "---":
+            return None
+        if not line.startswith("description:"):
+            continue
+        value = line.partition(":")[2].strip()
+        if not value or _YAML_BLOCK_RE.match(value) or (len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'"):
+            return None
+        return _plain_scalar_problem(value)
+    return None
+
+
 def parse_frontmatter(text: str) -> dict[str, str] | None:
     """先頭の `---\\n...\\n---` ブロックから name/description/license を拾う。
 
@@ -218,7 +254,10 @@ def parse_frontmatter(text: str) -> dict[str, str] | None:
         key, value = key.strip(), value.strip()
         if key in ("name", "description", "license") and value:
             if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-                value = value[1:-1]
+                try:
+                    value = str(json.loads(value)) if value[0] == '"' else value[1:-1].replace("''", "'")
+                except json.JSONDecodeError:
+                    value = value[1:-1]
             result[key] = value
     return result
 
@@ -228,9 +267,13 @@ def validate_skill_md(skill_dir: Path) -> str | None:
     skill_md = skill_dir / "SKILL.md"
     if not skill_md.is_file():
         return f"SKILL.md not found: {skill_md}"
-    fm = parse_frontmatter(skill_md.read_text(encoding="utf-8", errors="replace"))
+    text = skill_md.read_text(encoding="utf-8", errors="replace")
+    fm = parse_frontmatter(text)
     if fm is None:
         return "frontmatter (the --- block at the top) not found"
+    problem = _raw_description_problem(text)
+    if problem:
+        return f"the description line is not valid YAML ({problem}). Wrap the whole description in double quotes"
     return validate_name_description(fm.get("name"), fm.get("description"), skill_dir.name)
 
 

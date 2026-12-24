@@ -20,6 +20,7 @@
 
 from __future__ import annotations
 
+import codecs
 import contextlib
 import hashlib
 import json
@@ -339,8 +340,14 @@ def list_files(directory: Path) -> list[dict]:
 
 
 def _is_text(path: Path) -> bool:
+    """先頭 4096 バイトが UTF-8 として読めるか。
+
+    読んだ範囲の終わりが日本語などの文字の途中になっても、バイナリ扱いにしない。
+    """
+    with path.open("rb") as f:
+        head = f.read(4097)
     try:
-        path.read_bytes()[:4096].decode("utf-8")
+        codecs.getincrementaldecoder("utf-8")().decode(head[:4096], final=len(head) <= 4096)
     except UnicodeDecodeError:
         return False
     return True

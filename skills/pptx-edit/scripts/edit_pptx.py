@@ -676,7 +676,7 @@ def op_duplicate_slide(ctx: EditContext, op: dict) -> None:
     # insert_after省略時は「複製元スライドの“現在の”ライブ位置の直後」に置く。
     # source_numをそのまま使うと、このバッチ内で先行opによりスライドが
     # 既にずれている場合に誤った位置へ挿入してしまう。
-    insert_after = int(op["insert_after"]) if "insert_after" in op else ctx.current_position(source_num)
+    insert_after = int(op["insert_after"]) if op.get("insert_after") is not None else ctx.current_position(source_num)
     count = int(op.get("count", 1))
     if count < 1:
         raise ValueError("Specify count as 1 or more")

@@ -34,6 +34,27 @@ def _candidate_encodings() -> tuple[str, ...]:
     return tuple(dict.fromkeys(("utf-8", locale.getencoding(), "cp932")))
 
 
+def bom_encoding(data: bytes) -> str | None:
+    """UTF-16 の BOM で始まるデータの文字コード（メモ帳の「UTF-16」、PowerShell 5 の `>`、Excel の「Unicode テキスト」）。
+
+    cp932 は UTF-16 の多くをエラー無しで読めて文字化けに気付けないため、他の候補より先に調べる。
+    復号した本文の先頭には BOM（U+FEFF）が残る（書き戻しで BOM を保つため）。UTF-32 は対象外。
+    """
+    if data.startswith(codecs.BOM_UTF32_LE):
+        return None
+    if data.startswith(codecs.BOM_UTF16_LE):
+        return "utf-16-le"
+    if data.startswith(codecs.BOM_UTF16_BE):
+        return "utf-16-be"
+    return None
+
+
+def text_encodings_for(data: bytes) -> tuple[str, ...]:
+    """data を本文として読むときに順に試す文字コード。"""
+    bom = bom_encoding(data)
+    return (bom,) if bom else _candidate_encodings()
+
+
 def format_size(size_bytes: int) -> str:
     """バイト数を "1.2 GB" のような短い表記にする（ツール結果の文言用）。"""
     size = float(size_bytes)
@@ -107,7 +128,8 @@ def expand_braces(pattern: str) -> list[str]:
     if not match:
         return [pattern]
     prefix, options, rest = pattern[: match.start()], match.group(1).split(","), pattern[match.end() :]
-    return [f"{prefix}{opt}{tail}" for opt in options for tail in expand_braces(rest)]
+    # 組み合わせた全体をもう一度展開する（_BRACE_GROUP_RE は一番内側の括弧に一致するので、入れ子の外側が残る）。
+    return list(dict.fromkeys(x for opt in options for x in expand_braces(f"{prefix}{opt}{rest}")))
 
 
 def split_text_lines(text: str) -> list[str]:
@@ -171,7 +193,7 @@ def detect_stream_encoding(path: Path) -> str | None:
                 non_ascii_found += 1
                 if non_ascii_found >= _STREAM_ENCODING_NON_ASCII_SAMPLES:
                     break
-    for encoding in _candidate_encodings():
+    for encoding in text_encodings_for(samples[0] if samples else b""):
         try:
             codecs.lookup(encoding)
         except LookupError:
@@ -192,7 +214,11 @@ def iter_text_lines(path: Path, encoding: str, max_line_chars: int = STREAM_MAX_
     そこで切り、末尾に "…" を付けて残りを読み捨てる。
     """
     # 先頭の BOM は本文に含めない（1行目が `^...` に一致しなくなるため）
-    with open(path, encoding="utf-8-sig" if encoding == "utf-8" else encoding, errors="replace", newline=None) as f:
+    if encoding == "utf-8":
+        encoding = "utf-8-sig"
+    elif encoding in ("utf-16-le", "utf-16-be"):
+        encoding = "utf-16"
+    with open(path, encoding=encoding, errors="replace", newline=None) as f:
         while True:
             line = f.readline(max_line_chars)
             if not line:
@@ -231,16 +257,26 @@ def is_link_dir(entry: os.DirEntry) -> bool:
         return True
 
 
+def is_link_path(path: str) -> bool:
+    """is_link_dir のパス版（os.walk のように DirEntry が無い走査で使う）。"""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return True
+    return stat.S_ISLNK(st.st_mode) or getattr(st, "st_reparse_tag", 0) in _LINK_REPARSE_TAGS
+
+
 def read_text_with_fallback(path: Path) -> str:
     """UTF-8 で読めなければ OS の ANSI コードページ（日本語版 Windows なら cp932、英語版なら cp1252 等）、
     CP932（Shift-JIS系）の順にフォールバックして読む。どれでも読めなければ UnicodeDecodeError を送出する。
 
     ANSI コードページを CP932 より先に試すのは、cp1252 の文書（"Größe" 等）の多くが CP932 としても
     エラーなく読めてしまい、文字化けに気付けないため。逆に Shift-JIS の日本語は句読点・括弧の先頭
-    バイト 0x81 が cp1252 に無いため、英語版 Windows でも多くは CP932 へ進んで正しく読める。"""
+    バイト 0x81 が cp1252 に無いため、英語版 Windows でも多くは CP932 へ進んで正しく読める。
+    UTF-16 の BOM があれば UTF-16 として読む（bom_encoding）。"""
     data = path.read_bytes()
     error: UnicodeDecodeError | None = None
-    for encoding in dict.fromkeys(("utf-8", locale.getencoding(), "cp932")):
+    for encoding in text_encodings_for(data):
         try:
             text = data.decode(encoding)
             break
@@ -257,10 +293,17 @@ def read_text_with_fallback(path: Path) -> str:
 
 
 def looks_binary(path: Path) -> bool:
-    """先頭1024バイトに NUL バイトが含まれるかでバイナリらしさを判定する。"""
+    """先頭1024バイトに NUL バイトが含まれるかでバイナリらしさを判定する。
+
+    UTF-16 のテキストは英数字が NUL を含むため、BOM があるものは復号した文字の制御文字で判定する。
+    """
     try:
         with open(path, "rb") as f:
             chunk = f.read(1024)
+        encoding = bom_encoding(chunk)
+        if encoding:
+            text = chunk.decode(encoding, errors="replace")
+            return any(c < " " and c not in "\t\n\r\f\v" for c in text)
         return b"\x00" in chunk
     except OSError:
         return False

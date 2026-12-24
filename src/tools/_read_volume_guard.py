@@ -37,6 +37,7 @@ from langchain_core.messages import AIMessage, ToolMessage
 
 from . import _state
 from ._ask_echo import ASK_TIMEOUT_MESSAGE
+from ._file_tools_common import is_link_path
 from ..i18n import t
 
 logger = logging.getLogger(__name__)
@@ -66,7 +67,8 @@ def count_source_files(root: Path, max_entries: int = _MAX_SCAN_ENTRIES) -> dict
     seen = 0
     truncated = False
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if not d.startswith(("_tmp_", "."))]
+        # ジャンクションは os.walk がたどってしまい、自分の親を指すものがあると同じファイルを何度も数える。
+        dirnames[:] = [d for d in dirnames if not d.startswith(("_tmp_", ".")) and not is_link_path(os.path.join(dirpath, d))]
         for name in filenames:
             seen += 1
             if seen > max_entries:

@@ -15,9 +15,9 @@ from __future__ import annotations
 
 import difflib
 import json
-import locale
 import logging
 import os
+import re
 import threading
 from pathlib import Path
 
@@ -27,7 +27,7 @@ from langchain_core.tools import tool
 from .. import skill_drafts
 from ..fs_replace import replace_with_retry
 from . import _state
-from ._file_tools_common import looks_binary
+from ._file_tools_common import looks_binary, text_encodings_for
 from ._path_memory_helpers import _register_path_memory, _resolve_path_memory_token
 from ._python_fs_guard import _exec_guard_roots
 from ._workdir import _foreign_tmp_dir_error, _resolve_exec_workdir
@@ -77,9 +77,9 @@ def _resolve_write_path(file_path: str, tool_name: str = "Write") -> tuple[Path 
 
 
 def _read_keeping_format(path: Path) -> tuple[str, str, str]:
-    """(本文（改行は \\n にそろえる）, 文字コード, 元の改行) を返す。書き戻しで形式を保つため。"""
+    """(本文（改行はファイルのまま）, 文字コード, 多い方の改行) を返す。書き戻しで形式を保つため。"""
     data = path.read_bytes()
-    for encoding in dict.fromkeys(("utf-8", locale.getencoding(), "cp932")):
+    for encoding in text_encodings_for(data):
         try:
             text = data.decode(encoding)
             break
@@ -89,17 +89,27 @@ def _read_keeping_format(path: Path) -> tuple[str, str, str]:
             continue
     else:
         raise ValueError(f"Cannot decode the file as text: {path}")
-    newline = "\r\n" if "\r\n" in text else "\n"
-    return text.replace("\r\n", "\n").replace("\r", "\n"), encoding, newline
+    crlf = text.count("\r\n")
+    newline = "\r\n" if crlf and crlf >= text.count("\n") - crlf else "\n"
+    return text, encoding, newline
 
 
-def _write_text(path: Path, text: str, encoding: str, newline: str) -> None:
-    """同じフォルダの一時ファイルへ書いてから置き換える（書きかけの内容を他から読ませない）。"""
+def _any_newline_pattern(old: str) -> re.Pattern:
+    """old（改行は \\n）に、どの改行（\\r\\n・\\r・\\n）で書かれていても一致する正規表現。"""
+    return re.compile("(?:\r\n|\r|\n)".join(re.escape(part) for part in old.split("\n")))
+
+
+def _normalize_newlines(text: str) -> str:
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _write_text(path: Path, text: str, encoding: str) -> None:
+    """（改行は text のまま）同じフォルダの一時ファイルへ書いてから置き換える（書きかけの内容を他から読ませない）。"""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
         with open(tmp, "w", encoding=encoding, newline="") as f:
-            f.write(text.replace("\n", newline) if newline != "\n" else text)
+            f.write(text)
         # 置き換え先をウイルス対策・エディタが一瞬開いていると WinError 5 になるので、少し待ってやり直す。
         replace_with_retry(tmp, path)
     finally:
@@ -197,7 +207,7 @@ def _write_locked(path: Path, content: str, overwrite: bool) -> str:
     if path.exists() and looks_binary(path):
         return f"Error: {path} is a binary file; Write only writes text files."
     try:
-        _write_text(path, content, "utf-8", "\n")
+        _write_text(path, content, "utf-8")
     except (OSError, UnicodeEncodeError) as e:
         return f"Error: could not write the file: {e}"
     logger.info("Write: %s (%d chars)", path, len(content))
@@ -251,9 +261,10 @@ def _edit_locked(path: Path, old_string: str, new_string: str, replace_all: bool
     if old_string == new_string:
         return "Error: old_string and new_string are the same."
     try:
-        text, encoding, newline = _read_keeping_format(path)
+        raw, encoding, newline = _read_keeping_format(path)
     except (OSError, ValueError) as e:
         return f"Error: {e}"
+    text = _normalize_newlines(raw)
     old = old_string.replace("\r\n", "\n")
     new = new_string.replace("\r\n", "\n")
     count = text.count(old)
@@ -266,8 +277,11 @@ def _edit_locked(path: Path, old_string: str, new_string: str, replace_all: bool
         )
     first_index = text.index(old)
     updated = text.replace(old, new) if replace_all else text.replace(old, new, 1)
+    # 元の本文の一致した所だけを置き換える。改行が混在するファイルでも、触っていない行の改行は変えない。
+    new_raw = new.replace("\n", newline)
+    updated_raw = _any_newline_pattern(old).sub(lambda _m: new_raw, raw, count=0 if replace_all else 1)
     try:
-        _write_text(path, updated, encoding, newline)
+        _write_text(path, updated_raw, encoding)
     except UnicodeEncodeError as e:
         # 元の文字コード（cp932 等）で表せない文字を new_string に入れた。一時ファイルに書くため元のファイルは無事。
         bad = e.object[e.start : e.end] if isinstance(e.object, str) else ""

@@ -24,6 +24,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import shutil
 import threading
 from dataclasses import dataclass, field
@@ -39,6 +40,8 @@ from .. import overrides
 from ..ini_catalog import find_key, parse_file
 from . import sources, themes
 from admin.i18n import t as _t
+
+logger = logging.getLogger(__name__)
 
 PROMOTION_LOG = PROJECT_ROOT / "evals" / "promotion_log.md"
 PROMOTE_HISTORY_DIR = PROJECT_ROOT / "evals" / "history" / "promote"
@@ -487,6 +490,24 @@ def _promote(
     return record
 
 
+def _read_draft_meta(meta_path: Path) -> dict:
+    """ドラフトの来歴（_draft_meta.json）を読む。無い・壊れているときは空の辞書。
+
+    来歴が壊れていても、そのドラフトの取り込み・差し戻し・削除はできるようにする。
+    """
+    if not meta_path.is_file():
+        return {}
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    except ValueError as e:
+        logger.warning("ドラフトの来歴を読めないため、空として扱います: %s (%s)", meta_path, e)
+        return {}
+    if not isinstance(meta, dict):
+        logger.warning("ドラフトの来歴の形が違うため、空として扱います: %s", meta_path)
+        return {}
+    return meta
+
+
 def archive_draft(draft: Path, archive_dir: Path, *, extra: dict | None = None, status: str = "promoted") -> Path:
     """ドラフト（と <owner>/_workspace/<skill>/）を archive_dir/<owner>/<skill>_<日時>/ へ移す。
 
@@ -497,7 +518,7 @@ def archive_draft(draft: Path, archive_dir: Path, *, extra: dict | None = None, 
     dest = archive_dir / owner / f"{draft.name}_{now_stamp()}"
     dest.parent.mkdir(parents=True, exist_ok=True)
     meta_path = draft / DRAFT_META_FILENAME
-    meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
+    meta = _read_draft_meta(meta_path)
     meta.update({"status": status, f"{status}_at": themes.now_iso(), "archived_from": str(draft), **(extra or {})})
     # 先に移してから、移した先の来歴に「昇格済み」を書く。以前は移す前に書いていたため、移せなかった
     # （作成者がファイルを開いている等）ドラフトが、元の場所に残ったまま作成者の一覧から消えていた。
@@ -581,7 +602,7 @@ def _return_to_creators(directory: Path, *, reason: str, apply_fixes: bool, reje
                     _t("ドラフト {0}/{1} へ修正を写せませんでした（ドラフトは元のままです。作成者がファイルを開いていないか確かめてください。差し戻し済み: {2}）: {3}", src.get('owner'), name, returned or _t('なし'), e)
                 ) from e
         meta_path = draft / DRAFT_META_FILENAME
-        meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
+        meta = _read_draft_meta(meta_path)
         if apply_fixes and meta.get("tryouts"):
             meta["tryouts"] = []
             meta["tryouts_reset_at"] = themes.now_iso()
@@ -632,7 +653,7 @@ def _replace_draft_with(draft: Path, work: Path) -> None:
 def mark_imported(draft: Path, theme_id: str) -> None:
     """取り込んだドラフトの来歴に、研究室のテーマを記録する（作成者の list_drafts.py に出る）。"""
     meta_path = draft / DRAFT_META_FILENAME
-    meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
+    meta = _read_draft_meta(meta_path)
     meta["lab"] = {"theme_id": theme_id, "imported_at": themes.now_iso()}
     meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -647,7 +668,7 @@ def unmark_imported(directory: Path, only: str | None = None) -> None:
         meta_path = Path(src["origin"]) / DRAFT_META_FILENAME
         if not meta_path.is_file():
             continue
-        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        meta = _read_draft_meta(meta_path)
         if (meta.get("lab") or {}).get("theme_id") == data["id"]:
             meta.pop("lab", None)
             meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")

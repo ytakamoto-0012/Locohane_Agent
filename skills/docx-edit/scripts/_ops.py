@@ -196,7 +196,8 @@ def op_find_replace(ctx: DocEditContext, op: dict) -> dict:
     old_text = op["old_text"]
     if not old_text:
         raise ValueError("old_text cannot be an empty string")
-    new_text = op.get("new_text", "")
+    new_text = op.get("new_text")
+    new_text = "" if new_text is None else str(new_text)  # null は「削除」（空文字列への置換）として扱う
     track = bool(op.get("track_changes", False))
     occurrence = op.get("occurrence", "all")
     if occurrence not in ("all", "first"):

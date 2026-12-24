@@ -162,15 +162,15 @@ def _save(registry_path: Path, entries: list[dict]) -> None:
     """一時ファイルへ書いてから差し替える（読み込み側が書きかけの JSON を見ないように）。"""
     registry_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = registry_path.with_name(f"{registry_path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    tmp.write_text(json.dumps(entries, ensure_ascii=False, indent=2), encoding="utf-8")
-    for _ in range(_REPLACE_RETRIES):
-        try:
-            os.replace(tmp, registry_path)
-            return
-        except PermissionError:
-            # Windows では読み込み中のファイルへは差し替えられないため、読み終わるのを待つ。
-            time.sleep(_RETRY_INTERVAL_SECONDS)
     try:
+        tmp.write_text(json.dumps(entries, ensure_ascii=False, indent=2), encoding="utf-8")
+        for _ in range(_REPLACE_RETRIES):
+            try:
+                os.replace(tmp, registry_path)
+                return
+            except PermissionError:
+                # Windows では読み込み中のファイルへは差し替えられないため、読み終わるのを待つ。
+                time.sleep(_RETRY_INTERVAL_SECONDS)
         os.replace(tmp, registry_path)
     finally:
         with contextlib.suppress(OSError):
@@ -227,10 +227,31 @@ def register_many(
 
     Returns:
         paths と同じ順・同じ件数のインデックス（1始まり）の一覧。上限に達して
-        登録できなかったパスは None。ロック取得がタイムアウトしたら全て None。
+        登録できなかったパスは None。ロック取得がタイムアウトした・レジストリを読み書きできない
+        （ディスク容量不足等）なら全て None（`@N` が付かないだけで、呼び出し元のツールの結果は失わせない）。
     """
     if not paths:
         return []
+    try:
+        return _register_many(thread_id, paths, path_memory_dir, max_entries, description)
+    except OSError as e:
+        logger.warning("Path memory registration failed: %s", e)
+        return [None] * len(paths)
+
+
+def _is_encodable(path: str) -> bool:
+    """UTF-8 で保存できるか（片割れのサロゲートを含むファイル名は、レジストリへ書けない）。"""
+    try:
+        path.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _register_many(
+    thread_id: str, paths: list[str], path_memory_dir: Path, max_entries: int, description: str | None
+) -> list[int | None]:
+    """register_many の本体（読み書きの OSError は送出する）。"""
     # 実在確認はロックの外で済ませる。UNC パス数百件ではロック中に数秒〜数十秒かかり、
     # その間に来た別の登録がロック待ち（_LOCK_TIMEOUT_SECONDS）で諦めて None になり、
     # パスに `@N` が付かないまま黙って進んでいたため。
@@ -256,7 +277,7 @@ def register_many(
                     changed = True
                 indexes.append(i + 1)
                 continue
-            if len(entries) >= max_entries:
+            if len(entries) >= max_entries or not _is_encodable(path):
                 indexes.append(None)
                 continue
             entries.append({"path": path, "valid": valid, "description": description})

@@ -501,12 +501,18 @@ class BackupManager:
             if self.job is not None and self.job.state == "running":
                 raise BackupBusy(_t("バックアップは実行中です。"))
             job = self.job = BackupJob(actor=actor, trigger=trigger)
-        audit.append(self.audit_log_path, {"instance": "-", "actor": actor, "remote_addr": "-", "action": "data_backup_start", "trigger": trigger})
-        logger.info("Data backup: started (trigger=%s, actor=%s, dest=%s).", trigger, actor, settings.dest_dir)
+        try:
+            audit.append(self.audit_log_path, {"instance": "-", "actor": actor, "remote_addr": "-", "action": "data_backup_start", "trigger": trigger})
+            logger.info("Data backup: started (trigger=%s, actor=%s, dest=%s).", trigger, actor, settings.dest_dir)
+            if not wait:
+                threading.Thread(target=self._run, args=(job, settings, sources, warnings), name="data-backup", daemon=True).start()
+        except Exception as exc:
+            # 始められなかったときに running のまま残すと、以後ずっと「実行中」になって始められない。
+            job.state, job.error = "error", f"{type(exc).__name__}: {exc}"
+            job.finished_at = datetime.now().isoformat(timespec="seconds")
+            raise
         if wait:
             self._run(job, settings, sources, warnings)
-        else:
-            threading.Thread(target=self._run, args=(job, settings, sources, warnings), name="data-backup", daemon=True).start()
         return job
 
     def _run(self, job: BackupJob, settings: BackupSettings, sources: list[Source], warnings: list[str]) -> None:

@@ -7,6 +7,7 @@ skills/ 配下の読み取りスクリプト（read_pdf.py 等）は CLI とし�
 
 from __future__ import annotations
 
+import codecs
 from contextlib import contextmanager
 import csv
 from dataclasses import dataclass
@@ -155,6 +156,9 @@ def _is_encrypted_office(path: Path, data: bytes | None) -> bool:
 def _decode_text(data: bytes) -> str:
     """UTF-8（BOM 付き含む）→ OS の ANSI コードページ（日本語版 Windows なら cp932、英語版なら cp1252 等）
     → CP932 の順に読む（ANSI を先にする理由は src/tools/_file_tools_common.py の read_text_with_fallback）。"""
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)) and not data.startswith(codecs.BOM_UTF32_LE):
+        # cp932 は UTF-16 の多くをエラー無しで読めてしまうため、先に調べる。
+        return data.decode("utf-16", errors="replace")
     for encoding in dict.fromkeys(("utf-8-sig", locale.getencoding(), "cp932")):
         try:
             return data.decode(encoding)

@@ -21,13 +21,38 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def count_revisions(doc) -> dict:
-    """文書body内の w:ins / w:del の件数を返す（read_docx.py から利用）。"""
+# Word は文の移動を w:moveFrom（元の場所）と w:moveTo（移動先）で記録する。元の場所は削除、移動先は挿入と同じ扱い。
+_INSERTED_TAGS = ("w:ins", "w:moveTo")
+_DELETED_TAGS = ("w:del", "w:moveFrom")
+_MOVE_RANGE_TAGS = ("w:moveFromRangeStart", "w:moveFromRangeEnd", "w:moveToRangeStart", "w:moveToRangeEnd")
+
+
+def _revision_roots(doc) -> list:
+    """変更履歴が入りうる部分（本文と、すべてのヘッダー・フッター）の要素。
+
+    find_replace はヘッダー・フッターも変更履歴付きで置換するため、本文だけを見ると
+    件数・受け入れ・却下からヘッダー・フッターの分が漏れる。
+    """
+    from docx.opc.constants import RELATIONSHIP_TYPE as RT
+
+    roots = [doc.element.body]
+    for rel in doc.part.rels.values():
+        if rel.reltype in (RT.HEADER, RT.FOOTER) and not rel.is_external:
+            roots.append(rel.target_part.element)
+    return roots
+
+
+def _iter_tags(doc, tags: tuple) -> list:
     from docx.oxml.ns import qn
 
-    body = doc.element.body
-    insertion_count = sum(1 for _ in body.iter(qn("w:ins")))
-    deletion_count = sum(1 for _ in body.iter(qn("w:del")))
+    names = [qn(tag) for tag in tags]
+    return [el for root in _revision_roots(doc) for el in root.iter(*names)]
+
+
+def count_revisions(doc) -> dict:
+    """本文・ヘッダー・フッターの挿入／削除（移動を含む）の件数を返す（read_docx.py から利用）。"""
+    insertion_count = len(_iter_tags(doc, _INSERTED_TAGS))
+    deletion_count = len(_iter_tags(doc, _DELETED_TAGS))
     return {
         "has_pending_revisions": bool(insertion_count or deletion_count),
         "insertion_count": insertion_count,
@@ -45,13 +70,11 @@ def _next_revision_id(doc) -> int:
     from docx.oxml.ns import qn
 
     max_id = 0
-    body = doc.element.body
-    for tag in ("w:ins", "w:del"):
-        for el in body.iter(qn(tag)):
-            try:
-                max_id = max(max_id, int(el.get(qn("w:id"), "0")))
-            except ValueError:
-                pass
+    for el in _iter_tags(doc, _INSERTED_TAGS + _DELETED_TAGS):
+        try:
+            max_id = max(max_id, int(el.get(qn("w:id"), "0")))
+        except ValueError:
+            pass
     return max_id + 1
 
 
@@ -179,41 +202,39 @@ def _remove_row_or_element(revision) -> None:
         parent.remove(revision)
 
 
+def _unwrap(revision) -> None:
+    """残す側の変更履歴の印だけを外し、中身をその場に残す。"""
+    for child in list(revision):
+        revision.addprevious(child)
+    revision.getparent().remove(revision)
+
+
+def _remove_move_ranges(doc) -> None:
+    for marker in _iter_tags(doc, _MOVE_RANGE_TAGS):
+        marker.getparent().remove(marker)
+
+
 def accept_all_changes(doc) -> dict:
-    from docx.oxml.ns import qn
-
-    body = doc.element.body
-    accepted_ins = accepted_del = 0
-
-    for ins in list(body.iter(qn("w:ins"))):
-        for child in list(ins):
-            ins.addprevious(child)
-        ins.getparent().remove(ins)
-        accepted_ins += 1
-
-    for del_el in list(body.iter(qn("w:del"))):
-        _remove_row_or_element(del_el)
-        accepted_del += 1
-
-    return {"accepted_ins": accepted_ins, "accepted_del": accepted_del}
+    inserted = _iter_tags(doc, _INSERTED_TAGS)
+    for el in inserted:
+        _unwrap(el)
+    deleted = _iter_tags(doc, _DELETED_TAGS)
+    for el in deleted:
+        _remove_row_or_element(el)
+    _remove_move_ranges(doc)
+    return {"accepted_ins": len(inserted), "accepted_del": len(deleted)}
 
 
 def reject_all_changes(doc) -> dict:
     from docx.oxml.ns import qn
 
-    body = doc.element.body
-    rejected_ins = rejected_del = 0
-
-    for ins in list(body.iter(qn("w:ins"))):
-        _remove_row_or_element(ins)
-        rejected_ins += 1
-
-    for del_el in list(body.iter(qn("w:del"))):
-        for del_text in list(del_el.iter(qn("w:delText"))):
+    inserted = _iter_tags(doc, _INSERTED_TAGS)
+    for el in inserted:
+        _remove_row_or_element(el)
+    deleted = _iter_tags(doc, _DELETED_TAGS)
+    for el in deleted:
+        for del_text in list(el.iter(qn("w:delText"))):
             del_text.tag = qn("w:t")
-        for child in list(del_el):
-            del_el.addprevious(child)
-        del_el.getparent().remove(del_el)
-        rejected_del += 1
-
-    return {"rejected_ins": rejected_ins, "rejected_del": rejected_del}
+        _unwrap(el)
+    _remove_move_ranges(doc)
+    return {"rejected_ins": len(inserted), "rejected_del": len(deleted)}

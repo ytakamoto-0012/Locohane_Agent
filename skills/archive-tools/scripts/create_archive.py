@@ -23,6 +23,27 @@ from pathlib import Path
 from _common import CREATE_FORMATS, create_format_from_name, register_output_path, setup_utf8_stdio
 
 
+def _descendants(folder: Path) -> list[Path]:
+    """folder の下のファイル・フォルダを名前順に返す。
+
+    Python 3.11 の rglob はジャンクションを普通のフォルダとしてたどるため、自分の親を指すものがあると
+    同じファイルを何重にも格納してしまう。自分を含むフォルダを指すリンクの中には入らない。
+    """
+    found: list[Path] = []
+
+    def walk(current: Path, ancestors: frozenset[str]) -> None:
+        for p in sorted(current.iterdir()):
+            found.append(p)
+            if not p.is_dir():
+                continue
+            real = os.path.normcase(os.path.realpath(p))
+            if real not in ancestors:
+                walk(p, ancestors | {real})
+
+    walk(folder, frozenset({os.path.normcase(os.path.realpath(folder))}))
+    return found
+
+
 def _collect(inputs: list[Path], output: Path) -> list[tuple[Path, str]]:
     """(実ファイル/フォルダ, アーカイブ内の名前) の列を返す。出力ファイル自身は含めない。"""
     items: list[tuple[Path, str]] = []
@@ -31,7 +52,7 @@ def _collect(inputs: list[Path], output: Path) -> list[tuple[Path, str]]:
         base = src.parent
         candidates = [src]
         if src.is_dir():
-            candidates += sorted(src.rglob("*"))
+            candidates += _descendants(src)
         for p in candidates:
             if p.resolve() == output:
                 continue
@@ -91,6 +112,9 @@ def main() -> int:
         items = _collect(inputs, output)
     except ValueError as e:
         print(str(e), file=sys.stderr)
+        return 1
+    except OSError as e:
+        print(f"Cannot read the input: {e}", file=sys.stderr)
         return 1
 
     if not items:

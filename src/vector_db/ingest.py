@@ -546,6 +546,23 @@ class _PathFilter:
         return not self.includes or _matches_keywords(root, path, False, self.includes)
 
 
+# Python では FileNotFoundError になるが、ファイルが消えたのではなく共有に届かないことを表す Windows のエラー
+# （ERROR_BAD_NETPATH・ERROR_BAD_NET_NAME）。
+_SHARE_UNREACHABLE_WINERRORS = frozenset({53, 67})
+
+
+def _is_gone(e: OSError, root: Path) -> bool:
+    """走査中のエラーが「そのパスが本当に無くなった」ものか（共有の切断・権限等で読めないだけなら False）。
+
+    取り込み元フォルダごと見えなくなったときも False（切断を「全部消えた」と扱うと、取り込み済みの内容を消してしまう）。
+    """
+    if not isinstance(e, (FileNotFoundError, NotADirectoryError)):
+        return False
+    if getattr(e, "winerror", None) in _SHARE_UNREACHABLE_WINERRORS:
+        return False
+    return root.is_dir()
+
+
 def _read_directory(
     directory: Path, recursive: bool, allowed: set[str], root: Path | None = None, path_filter: _PathFilter = _PathFilter(),
     unreadable: list[str] | None = None,
@@ -559,7 +576,7 @@ def _read_directory(
         entries = list(os.scandir(directory))
     except OSError as e:
         logger.warning("vector_db ingest: cannot read folder: %s: %s", directory, e)
-        if unreadable is not None and not isinstance(e, (FileNotFoundError, NotADirectoryError)):
+        if unreadable is not None and not _is_gone(e, root):
             unreadable.append(str(directory))
         return [], []
     files: list[tuple[str, FileStat]] = []
@@ -574,7 +591,7 @@ def _read_directory(
             logger.warning("vector_db ingest: skipping a file or folder whose name is not valid Unicode: %r", entry.path)
             continue
         except OSError as e:
-            if unreadable is not None and not isinstance(e, FileNotFoundError):
+            if unreadable is not None and not _is_gone(e, root):
                 unreadable.append(entry.path)
             continue
         if is_dir:

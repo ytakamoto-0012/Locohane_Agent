@@ -27,6 +27,7 @@ from _common import (
     run_main,
     validate_name_description,
     write_meta,
+    yaml_scalar,
 )
 
 # 最初の版は SKILL.md だけの短いものにする（評価で失敗が出たところだけ足して育てる）。
@@ -110,7 +111,7 @@ def main() -> int:
         raise SkillCreatorError(f"A draft with the same name already exists: {ref.full_name}")
 
     ref.dir.mkdir(parents=True)
-    skill_md = SKILL_MD_TEMPLATE.format(name=args.name, description=args.description)
+    skill_md = SKILL_MD_TEMPLATE.format(name=args.name, description=yaml_scalar(args.description))
     if args.with_script:
         skill_md += SCRIPT_STEP
     (ref.dir / "SKILL.md").write_text(skill_md, encoding="utf-8")

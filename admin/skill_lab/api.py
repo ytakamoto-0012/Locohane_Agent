@@ -539,7 +539,11 @@ def build_router(
                 if not (body.request or "").strip():
                     raise themes.ThemeError(_t("何をさせたいかを書いてください。"))
                 task_id = themes.add_task(
-                    directory, "draft_asset", {"asset_type": body.asset_type, "name": body.name, "request": body.request}, actor=user
+                    directory,
+                    "draft_asset",
+                    {"asset_type": body.asset_type, "name": body.name, "request": body.request},
+                    actor=user,
+                    lang=current_lang(),
                 )
                 _audit(request, user, name, "skill_lab_task", theme=theme_id, task="draft_asset", asset=body.name)
                 return {"task_id": task_id}

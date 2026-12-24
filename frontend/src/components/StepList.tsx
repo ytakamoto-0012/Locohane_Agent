@@ -53,13 +53,18 @@ export function StepList({ steps }: { steps: IStep[] }) {
   // 再開は「ほぼ最下部に戻ったとき」のみ、解除は「大きく離れたとき」のみ
   // 行う非対称な判定(MessagePane.tsx と同じ方式)。中間の範囲では現状を
   // 維持し、handleWheel による解除直後に勝手に再開されないようにする。
+  // 解除は上へ動いたときだけ。中身が一度に伸びると、追従が追いつく前の scroll イベントで最下部から
+  // 離れて見えるため、距離だけで判定すると操作していないのに追従が切れる。
+  const lastScrollTopRef = useRef(0);
   const handleScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
+    const movedUp = el.scrollTop < lastScrollTopRef.current;
+    lastScrollTopRef.current = el.scrollTop;
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     if (distanceFromBottom <= AUTO_SCROLL_ENGAGE_THRESHOLD_PX) {
       setAutoScrollBoth(true);
-    } else if (distanceFromBottom > AUTO_SCROLL_DISENGAGE_THRESHOLD_PX) {
+    } else if (movedUp && distanceFromBottom > AUTO_SCROLL_DISENGAGE_THRESHOLD_PX) {
       setAutoScrollBoth(false);
     }
   };

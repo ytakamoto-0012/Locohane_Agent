@@ -682,6 +682,8 @@ async def run_subagent(
     # 圧縮/nudgeが起きたら次の反復の頭でTrueになり、その反復の判定を終えたら
     # 次回に持ち越さないよう毎回リセットする。
     just_compacted_or_nudged = False
+    # 圧縮前の書き出しの促しを足した、次の1回だけの入力（無ければ messages をそのまま使う）。
+    nudged_input: list | None = None
     hallucination_retry_used = False
     # 全く同じ応答（ツール呼び出し）を繰り返すループ（src/tool_loop_guard.py）を検知して
     # 注意メッセージを入れた回数。thinking_loop_guard_max_retries を超えたら打ち切る。
@@ -717,6 +719,7 @@ async def run_subagent(
         for iteration in range(1, max_iterations + 1):
             check_final_answer_strictly = just_compacted_or_nudged
             just_compacted_or_nudged = False
+            llm_input, nudged_input = nudged_input or messages, None
             tool_loop = detect_tool_call_loop(messages, config)
             if tool_loop is not None:
                 if tool_loop_retries >= config.thinking_loop_guard_max_retries:
@@ -748,7 +751,7 @@ async def run_subagent(
                     )
                 )
                 tool_loop_retries += 1
-            llm_input = messages
+                llm_input = messages
             _set_activity(ACTIVITY_THINKING)
             try:
                 response, model, empty_retries_exhausted = await _invoke_with_timeout_retry(
@@ -971,9 +974,11 @@ async def run_subagent(
                 # subagent.pyから一度も呼ばれておらず
                 # [context_compaction.subagent].pre_note_thresholdが死んだ設定に
                 # なっていた実装漏れを修正）。
-                before_pre_note = messages
-                messages = maybe_append_precompact_note_nudge(messages, compaction_config)
-                if messages is not before_pre_note:
+                # 促しは次の1回の入力にだけ足し、履歴には残さない（メイン側と同じ）。履歴へ足すと、書き出すまで
+                # 毎回同じ文が溜まるうえ、末尾が HumanMessage になって同じツール呼び出しの繰り返しを検知できなくなる。
+                with_nudge = maybe_append_precompact_note_nudge(messages, compaction_config)
+                if with_nudge is not messages:
+                    nudged_input = with_nudge
                     just_compacted_or_nudged = True
 
         logger.warning("dispatch_agent: stopping because the maximum number of iterations (%d) was reached", max_iterations)

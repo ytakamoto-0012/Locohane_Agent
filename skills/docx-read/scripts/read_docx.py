@@ -59,6 +59,9 @@ def main() -> int:
     parser.add_argument("--offset", type=int, default=0)
     parser.add_argument("--limit", type=int, default=300)
     args = parser.parse_args()
+    if args.limit < 1:
+        print(f"--limit must be 1 or more: {args.limit}", file=sys.stderr)
+        return 1
 
     path = Path(args.docx_path)
     if not path.exists():

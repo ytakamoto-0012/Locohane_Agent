@@ -8,7 +8,7 @@ from langchain_core.tools import tool
 
 from .. import media
 from . import _state
-from ._duplicate_guard import _record_and_check_duplicate
+from ._duplicate_guard import _record_and_check_duplicate, mtime_ns
 from ._state import _duplicate_guard_session_key
 from .analyze_image import file_ref, resolve_readable_file
 
@@ -45,7 +45,7 @@ def analyze_media(path: str) -> tuple[str, dict | None]:
     # 記録は画像と同じ場所に置く（圧縮後のリセット等を共用する）。モデルのサーバーに断られたファイルは、
     # 設定を直した後にもう一度試せるように通す。
     rejected = media.was_rejected(file_path)
-    duplicate = _record_and_check_duplicate(_duplicate_guard_session_key("analyze_image_call_signatures"), str(file_path))
+    duplicate = _record_and_check_duplicate(_duplicate_guard_session_key("analyze_image_call_signatures"), f"{file_path}\x00{mtime_ns(file_path)}")
     if duplicate and not rejected:
         return (
             f"Error: this {kind} has already been loaded once: {path}. It is still in the conversation; refer to it there.",
