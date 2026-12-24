@@ -108,8 +108,8 @@ python tools/gen_licenses.py
 | lxml | 6.1.1 | BSD-3-Clause | https://lxml.de/ |
 | markdown-it-py | 4.2.0 | MIT License | https://github.com/executablebooks/markdown-it-py |
 | matplotlib | 3.11.2 | Python Software Foundation License | https://matplotlib.org |
-| mcp | 2.4.0 | MIT License | https://modelcontextprotocol.io |
-| mcp-types | 2.4.0 | MIT License | https://modelcontextprotocol.io |
+| mcp | 2.4.1 | MIT License | https://modelcontextprotocol.io |
+| mcp-types | 2.4.1 | MIT License | https://modelcontextprotocol.io |
 | mdurl | 0.1.2 | MIT License | https://github.com/executablebooks/mdurl |
 | more-itertools | 11.1.0 | MIT | https://github.com/more-itertools/more-itertools |
 | msgpack | 1.2.4 | Apache-2.0 | https://msgpack.org/ |

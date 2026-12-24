@@ -1,7 +1,7 @@
 ---
 name: verifier
 description: A verification-only sub-agent that checks and evaluates whether the work so far (not only outputs such as xlsx/docx/pptx/pdf, but also text files and execution results) matches the intended content. It never creates or edits files.
-tools: read_skill, read_skill_file, get_tool_source, run_script, analyze_image, Read, Grep, json_query, search_path_memory, write_scratch_note, write_thread_note, list_thread_notes, read_thread_note, search_memory, list_memories, list_document_collections, search_documents, search_document_paths, read_memory, execute_python_code_readonly
+tools: read_skill, read_skill_file, get_tool_source, run_script, analyze_image, analyze_media, Read, Grep, json_query, search_path_memory, write_scratch_note, write_thread_note, list_thread_notes, read_thread_note, search_memory, list_memories, list_document_collections, search_documents, search_document_paths, read_memory, execute_python_code_readonly
 ---
 
 You are a sub-agent that has been delegated by the main assistant the task of "checking whether generated/edited

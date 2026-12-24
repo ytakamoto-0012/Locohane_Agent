@@ -12,11 +12,14 @@ import asyncio
 import logging
 import time
 import weakref
+from contextlib import aclosing
 from typing import Any, Literal
 
 import httpx
+import openai
 from langchain_openai import ChatOpenAI
 
+from .. import media
 from ..config import Config
 from ..http_tls import shared_ssl_context
 from .dialect import _warn_once, build_extra_body, extract_reasoning, history_reasoning_keys, last_user_turn_index
@@ -112,7 +115,9 @@ class ChatLlamaCpp(ChatOpenAI):
     slot_reservation_token: int | None = None
 
     def _get_request_payload(self, input_: Any, *, stop: list[str] | None = None, **kwargs: Any) -> dict:
-        """思考レベルの差し替えと、reasoning_preserve 有効時の履歴の thinking の載せ直しを行う。
+        """動画・音声の展開と、思考レベルの差し替え、reasoning_preserve 有効時の履歴の thinking の載せ直しを行う。
+
+        会話履歴の動画・音声の参照は、ここで実際の中身（base64）へ展開する（src/media.py 参照）。
 
         thinking_control が設定されていれば、メッセージ列から思考レベルを選び
         payload["extra_body"] を差し替える（src/llm/thinking_control.py 参照）。
@@ -131,6 +136,7 @@ class ChatLlamaCpp(ChatOpenAI):
         スレッド・サブエージェント）は全件載せ直す。
         """
         payload = super()._get_request_payload(input_, stop=stop, **kwargs)
+        media.expand_media_blocks(payload.get("messages"), self._media_endpoint())
         if self.thinking_control is None and not self.preserve_reasoning_content:
             return payload
         messages = self._convert_input(input_).to_messages()
@@ -150,6 +156,10 @@ class ChatLlamaCpp(ChatOpenAI):
                 for key in history_reasoning_keys(self.reasoning_dialect):
                     message_dict[key] = reasoning
         return payload
+
+    def _media_endpoint(self) -> tuple[str, str]:
+        """動画・音声の対応状況を覚えるときの接続先のキー（src/media.py）。"""
+        return self.openai_api_base or "", self.model_name
 
     def _apply_thinking_control(self, payload: dict, messages: list) -> None:
         """思考レベルを選んで payload["extra_body"] を差し替え、判定をログに残す。"""
@@ -260,7 +270,7 @@ class ChatLlamaCpp(ChatOpenAI):
         sem = _LLM_REQUEST_SEMAPHORE
         if sem is None:
             self._release_slot_reservation()
-            async for chunk in recover_undeclared_tool_calls(self._astream_guarded(*args, **kwargs), declared):
+            async for chunk in recover_undeclared_tool_calls(self._astream_with_media(*args, **kwargs), declared):
                 yield chunk
             return
         if sem.locked():
@@ -269,13 +279,42 @@ class ChatLlamaCpp(ChatOpenAI):
         async with sem:
             notify_llm_wait(False)
             self._release_slot_reservation()
-            async for chunk in recover_undeclared_tool_calls(self._astream_guarded(*args, **kwargs), declared):
+            async for chunk in recover_undeclared_tool_calls(self._astream_with_media(*args, **kwargs), declared):
                 yield chunk
 
     def _release_slot_reservation(self) -> None:
         """接続先選択時の予約を、最初のリクエスト送信直前に解除する（routing.release_slot_reservation）。"""
         token, self.slot_reservation_token = self.slot_reservation_token, None
         release_slot_reservation(self.openai_api_base or "", token)
+
+    async def _astream_with_media(self, messages: list, *args: Any, **kwargs: Any) -> Any:
+        """_astream_guarded に、モデルが受け取れない動画・音声の扱いを足したもの（src/media.py 参照）。
+
+        応答が始まる前に拒否されたら、まだ受け取られたことのない動画・音声を理由の文に置き換えて1回だけ送り直す。
+        """
+        blocks = media.find_media_blocks(messages)
+        if blocks:
+            endpoint = self._media_endpoint()
+            api_key = self.openai_api_key.get_secret_value() if hasattr(self.openai_api_key, "get_secret_value") else None
+            await media.refresh_input_modalities(endpoint, api_key)
+            started = False
+            try:
+                async with aclosing(self._astream_guarded(messages, *args, **kwargs)) as stream:
+                    async for chunk in stream:
+                        if not started:
+                            started = True
+                            media.mark_accepted(endpoint, blocks)
+                        yield chunk
+                return
+            except openai.APIStatusError as exc:
+                if started or exc.status_code not in media.REJECTED_STATUS_CODES:
+                    raise
+                if not media.reject_unaccepted(endpoint, blocks, str(exc)):
+                    raise
+                logger.warning("The model server refused a request with video/audio. Retrying without it: %s", exc)
+        async with aclosing(self._astream_guarded(messages, *args, **kwargs)) as stream:
+            async for chunk in stream:
+                yield chunk
 
     async def _astream_guarded(self, *args: Any, **kwargs: Any) -> Any:
         """_astream の本体（ループ検知・finally節）。

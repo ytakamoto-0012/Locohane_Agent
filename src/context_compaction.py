@@ -28,6 +28,7 @@ from .message_history import (
     truncate_tool_messages,
 )
 from .images import IMAGE_REFS_KEY
+from .media import is_media_block
 from .skills import skill_content_name
 from .llm import (
     LLM_CONNECTION_ERRORS,
@@ -593,7 +594,7 @@ def content_to_text(content: object, image_refs: list[str] | None = None) -> str
         content: メッセージの content。
         image_refs: content 内の画像ブロックと同じ順の参照（`@N 絶対パス` 等。
             メッセージの additional_kwargs[images.IMAGE_REFS_KEY]）。画像は
-            `[画像: <参照>]` になり、参照が無い画像は `[画像]` になる。
+            `[image: <参照>]` になり、参照が無い画像は `[image]` になる（動画・音声は video / audio）。
     """
     if isinstance(content, str):
         return content
@@ -608,7 +609,8 @@ def content_to_text(content: object, image_refs: list[str] | None = None) -> str
             parts.append(str(block.get("text", "")))
         else:
             ref = next(refs, None)
-            parts.append(f"[image: {ref}]" if ref else "[image]")
+            kind = block["kind"] if is_media_block(block) else "image"
+            parts.append(f"[{kind}: {ref}]" if ref else f"[{kind}]")
     return "\n".join(parts)
 
 

@@ -11,6 +11,7 @@ from .get_tool_source import get_tool_source
 from .check_work_dir_status import check_work_dir_status
 from .write_scratch_note import write_scratch_note
 from .analyze_image import analyze_image
+from .analyze_media import analyze_media
 from .run_script import run_script
 from .read_tool import read_tool
 from .file_edit_tools import edit_tool, write_tool
@@ -57,6 +58,7 @@ _SUBAGENT_TOOLS: list = [
     get_tool_source,
     check_work_dir_status,
     analyze_image,
+    analyze_media,
     read_tool,
     write_tool,
     edit_tool,
@@ -97,6 +99,7 @@ _BASE_TOOLS: list[BaseTool] = [
     get_tool_source,
     check_work_dir_status,
     analyze_image,
+    analyze_media,
     read_tool,
     glob_tool,
     grep_tool,

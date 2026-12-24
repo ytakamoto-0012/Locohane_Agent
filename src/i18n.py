@@ -330,6 +330,7 @@ MESSAGES: dict[str, dict[str, str]] = {
     "tool.read_skill_file": {"ja": "ファイル読み込み", "en": "Read file"},
     "tool.run_script": {"ja": "スクリプト実行", "en": "Run script"},
     "tool.analyze_image": {"ja": "画像解析", "en": "Analyze image"},
+    "tool.analyze_media": {"ja": "動画・音声の解析", "en": "Analyze video/audio"},
     "tool.dispatch_agent": {"ja": "サブエージェント実行", "en": "Run sub-agent"},
     "tool.dispatch_agent_batch": {"ja": "サブエージェント一括実行", "en": "Run sub-agents (batch)"},
     "tool.AskUserQuestion": {"ja": "ユーザーへの質問（自由記述）", "en": "Ask user (free text)"},

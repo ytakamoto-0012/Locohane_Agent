@@ -278,6 +278,7 @@ LLM は `read_skill`/`read_skill_file`/`run_script` という**ビルトイン�
 | `search_path_memory` | 現在の会話のパスメモリー（`@N`）から、ファイル名等に似たパスを類似検索する（文字bigram＋コサイン類似度、読み取り専用）。パスを受け取る各ツールは `@N` 単体に加え、フォルダの `@N` に子パスを続けた `@N/ファイル名` も解決する |
 | `provide_download` | 既存のファイルをチャット画面にダウンロードボタンとして提示する |
 | `analyze_image` | 画像ファイルをLLMへ視覚情報として見せ、LLM自身が内容を解析・説明・判断する（Vision対応モデル向け）。`show_in_chat=True` を指定すると、解析と同時にチャット画面へもプレビュー表示する（「表示して」「見せて」にはこちらを使う。表示だけして中身を見ない、という呼び方はできない）。回答本文（Markdownテーブルのセル等）の中に画像を組み込みたい場合は、ツールを使わず回答テキストへ直接 `![説明](絶対パス)` と書けばよい（送信直前に自動でブラウザから取得可能なURLへ変換される。`app.py` の `_embed_local_images_as_session_urls`） |
+| `analyze_media` | 動画・音声ファイルをLLMへそのまま渡し、LLM自身が見て・聞いて解析する（動画・音声に対応したモデルと推論サーバー向け）。会話履歴にはファイルの参照だけを残し、リクエストを送る直前に動画は `video_url`、音声は `input_audio` へ展開する（`src/media.py`）。サーバーが `/v1/models` で対応する入力を申告していてそこに無い種類は送らず、サーバーに拒否されたファイルは理由の文に置き換えて送り直す（置き換えた理由はLLMがユーザーへ伝える）。大きさの上限は `[media] max_file_mb` |
 | `dispatch_agent` | タスクをサブエージェント（`src/subagent.py`）へ委譲し最終回答のみ受け取る。`agent_type` 引数でサブエージェントの種別を必ず指定する（暗黙の既定値は無い）。種別定義は `agents/*.md`（ClaudeCode の `.claude/agents/*.md` 相当）。`.locohane/agents/*.md` ともマージ走査され、同名は `.locohane/agents` 側が優先される。任意の `orchestrator_skill` 引数（複数SKILLを横断的に使うオーケストレーター役SKILL.mdのスキル名）を指定すると、そのSKILL.md本文全体がtaskの先頭へ機械的に注入され、必須ルール・禁止事項の要約時の脱落を防ぐ（詳細は `skills/SKILLS_README.md` 7節）。任意の `model` 引数で `[llm].sub_url` のモデル名を指定でき、`agents/*.md` の frontmatter `model` より優先される（存在しないモデル名は無視）。完了までの間、進捗（経過時間・反復回数）をチャットへ直接通知しながら待つため、LLM自身がポーリングする必要は無い。設定した安全上限（`[subagent].background_inline_wait_max_seconds`）を超えてもなお完了しない場合のみ `job_id` を返してターンを終える |
 | `dispatch_agent_batch` | フォルダ内の多数のファイルへ同じ処理を行う作業を、複数のサブエージェントへ並列に委譲する。`pattern`（`path`からの相対。`/`を含まなければ直下のみ、`*/ocr_md/*.md`・`**/*.jpg`のように階層を含めればサブフォルダも探索。`{a,b}`展開可。`..`等で`path`の外に出るファイルは対象外）に一致するファイルを`path`からの相対パス順に取得し、`group_size`件ずつに分けて各グループの task 末尾へ担当ファイルの絶対パスを機械的に付け足し、`dispatch_agent` と同じジョブ基盤（`[subagent].max_parallel` のセマフォ・進捗通知・停止ボタン対応）で並列実行する。`pattern` の代わりに `files`（`@N`・絶対パスのリスト。前段の explore が検索で見つけた、複数フォルダに散らばるファイル）を渡すこともでき、その場合は渡された順に分け、各グループには「担当ファイルだけを開き、確認した事実を出典付きで返す」指示を付ける（情報探索の2段階目。`[subagent].lookup_files_per_agent` 参照）。LLMは1回呼ぶだけでよく、1応答で複数の `dispatch_agent` を並べる必要が無い（低パラメータモデルでは並列発行が安定しないため）。戻り値はグループごとの状態と最終回答の先頭400文字（`files` 指定時は1500文字）のみで、全文は thread note に保存する。「エラー」「打ち切り」「強制終了」「未実行」のグループには再委任用に担当ファイルの一覧も載せる。進捗通知はグループごとではなく全グループを集約した1件のみ。1回あたりのグループ数は `[subagent].batch_max_groups` まで（既定50、0以下で無制限。超える場合は起動前にエラー）。安全上限（`background_inline_wait_max_seconds`）超過時は完了済みグループの結果と実行中グループの `job_id` を返す（実行中グループのStepは「バックグラウンド」バッジで閉じる）。LLMのタイムアウト・通信エラーで打ち切られたグループが `[subagent].batch_stop_after_unreachable_groups` 件に達すると、残りのグループは起動せず「未実行」として返す。停止ボタンで中断した場合は、完了済みグループの結果と未完了グループの担当ファイルを thread note に保存し、次のターンの案内にその topic を載せる |
 | `check_dispatch_agent_job` / `stop_dispatch_agent_job` | 上記の安全上限超過フォールバック時のみ使う、ジョブの状況確認・強制終了 |
@@ -494,6 +495,7 @@ Locohane/
 │   ├── cleanup.py           # 不要ファイルの自動削除
 │   ├── files.py             # ファイルアップロード処理
 │   ├── images.py            # 画像処理・Data URL変換
+│   ├── media.py             # 動画・音声をLLMへ渡す（送信直前の展開・未対応時の置き換え）
 │   ├── tool_labels.py       # ツールの表示名（UIのStepバッジとサブエージェントの進捗表示で共有）
 │   ├── i18n.py              # チャット画面向けの表示言語（システム通知・ボタン等の文言、応答言語の指示）
 │   ├── log_rotation.py      # app.log の日時ローテーション
@@ -741,7 +743,9 @@ Locohane で使うモデルとして、Qwen3.6-35B-A3B（unsloth の GGUF・`UD-
 
 - `--n-cpu-moe 99` で MoE のエキスパートをすべて CPU 側（RAM）に置き、`--n-gpu-layers 99` で残りの層を GPU に載せる。
   VRAM が少なくても動く代わりに、RAM を多く使う。
-- `--mmproj` は画像入力用。画像を使わないなら外してよい。
+- `--mmproj` は画像・動画・音声の入力用。使わないなら外してよい。
+- 動画を読ませる（`analyze_media`）には、動画に対応した版の llama-server と、`ffmpeg`・`ffprobe` が要る（PATH に置くか `--video-ffmpeg-dir` で指定する）。
+  音声は wav・mp3・flac を読める。対応している入力は `/v1/models` の `architecture.input_modalities` で確かめられる。
 - `--parallel 1` で同時に処理するリクエストを 1 件にする。メインとサブエージェントや複数の利用者からのリクエストは、
   順番待ちになる。
 - `--threads`/`--threads-batch` は CPU のコア数に合わせて変える。
@@ -2929,6 +2933,7 @@ Claude Code から `/tune-prompt system_prompt` のように実行する。
 | `[images]` | `inline_preview_max_long_side_pixels` | 回答本文（Markdownテーブルのセル等）へ直接埋め込む画像プレビューの長辺ピクセル数の上限。`analyze_image`の`show_in_chat=True`と同じセッションファイル配信経路で渡すためVision向け設定より小さくても差し支えなく、表示帯域・ディスク使用量を抑える目的で別に小さい値を使う | `IMAGE_INLINE_PREVIEW_MAX_LONG_SIDE_PIXELS` |
 | `[images]` | `inline_preview_jpeg_quality` | 上記プレビューの再エンコード品質（1-95） | `IMAGE_INLINE_PREVIEW_JPEG_QUALITY` |
 | `[images]` | `inline_preview_min_long_side_pixels` | 上記プレビューの長辺ピクセル数の下限。これより小さい画像はこの値まで拡大してから埋め込む（`0`で拡大なし） | `IMAGE_INLINE_PREVIEW_MIN_LONG_SIDE_PIXELS` |
+| `[media]` | `max_file_mb` | `analyze_media` でLLMへ渡す動画・音声ファイル1件の大きさの上限（MB、既定50。`0`以下で無制限） | `MEDIA_MAX_FILE_MB` |
 | `[scripts]` | `timeout` | `run_script`/`execute_python_code` 共通のタイムアウト秒 | `SCRIPT_TIMEOUT` |
 | `[scripts]` | `python` | `.py` 実行に使う Python。空欄なら本体を起動している Python（`python_env.bat` の `PYTHON_DIR`） | `SCRIPT_PYTHON` |
 | `[scripts]` | `code_execution_enabled` | `execute_python_code` ツール自体の有効/無効 | `CODE_EXECUTION_ENABLED` |

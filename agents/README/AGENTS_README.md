@@ -54,7 +54,7 @@ model: QWEN3.6_35B-A3B      # 任意。[llm].sub_url の接続先の model 名�
 read_skill, read_skill_file, provide_download,
 run_script, run_script_background, check_script_job, stop_script_job,
 execute_python_code, execute_python_code_background, execute_python_code_readonly,
-get_tool_source, check_work_dir_status, analyze_image,
+get_tool_source, check_work_dir_status, analyze_image, analyze_media,
 read_tool(=Read), write_tool(=Write), edit_tool(=Edit), glob_tool(=Glob), grep_tool(=Grep),
 json_query, search_path_memory, write_scratch_note,
 write_thread_note, list_thread_notes, read_thread_note,

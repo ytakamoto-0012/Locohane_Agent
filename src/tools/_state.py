@@ -218,6 +218,7 @@ _LOOKUP_TOOL_NAMES = frozenset(
         "get_tool_source",
         "get_plan_status",
         "analyze_image",
+        "analyze_media",
         "help",
         # 読み取り専用のスクリプト実行も、結果次第で委譲の中身が変わる（委譲と並行して動かさない）。
         "run_script",

@@ -570,6 +570,8 @@ class Config:
             ピクセル数の上限。0以下、または画像の長辺が既にこの値以下の
             場合は縮小しない（src/images.py の to_data_url 参照）。
         image_jpeg_quality: 上記の縮小時に再エンコードするJPEG品質（1-95）。
+        media_max_file_mb: analyze_media でLLMへ渡す動画・音声ファイル1件の大きさの上限
+            （MB）。0以下で無制限（src/tools/analyze_media.py 参照）。
         image_inline_preview_max_long_side_pixels: LLMの回答本文（Markdown
             テーブルのセル等）へ直接埋め込む画像プレビューの、長辺ピクセル数の
             上限。image_max_long_side_pixels（Vision向け）とは別の、意図的に
@@ -1336,6 +1338,9 @@ class Config:
     # --- 画像をLLMへ渡す前の縮小 ---
     image_max_long_side_pixels: int
     image_jpeg_quality: int
+
+    # --- 動画・音声をLLMへ渡すときの上限 ---
+    media_max_file_mb: int
 
     # --- 回答本文へ埋め込む画像プレビューの縮小 ---
     image_inline_preview_max_long_side_pixels: int
@@ -3707,6 +3712,7 @@ def load_config(
     chainlit_files = parser["chainlit_files"] if parser.has_section("chainlit_files") else {}
     elements_section = parser["elements"] if parser.has_section("elements") else {}
     images_section = parser["images"] if parser.has_section("images") else {}
+    media_section = parser["media"] if parser.has_section("media") else {}
     default_workdir_section = parser["default_workdir"] if parser.has_section("default_workdir") else {}
     skill_creator_section = parser["skill_creator"] if parser.has_section("skill_creator") else {}
     skill_lab_section = parser["skill_lab"] if parser.has_section("skill_lab") else {}
@@ -4169,6 +4175,7 @@ def load_config(
         ),
         image_max_long_side_pixels=int(os.getenv("IMAGE_MAX_LONG_SIDE_PIXELS", images_section.get("max_long_side_pixels", 0))),
         image_jpeg_quality=int(os.getenv("IMAGE_JPEG_QUALITY", images_section.get("jpeg_quality", 85))),
+        media_max_file_mb=int(os.getenv("MEDIA_MAX_FILE_MB", media_section.get("max_file_mb", 50))),
         image_inline_preview_max_long_side_pixels=int(
             os.getenv("IMAGE_INLINE_PREVIEW_MAX_LONG_SIDE_PIXELS", images_section.get("inline_preview_max_long_side_pixels", 320))
         ),

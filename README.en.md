@@ -71,6 +71,7 @@ So rather than raw AI capability, it puts "**getting the same result every time 
 | PowerPoint | Read, create, edit parts of templates, render slides as images |
 | PDF | Extract text, render pages as images, create PDFs (Japanese supported) |
 | Images | Look at images and describe or judge them (with a model that supports images) |
+| Video and audio | Watch videos or listen to audio and describe or summarize them (with a model and an inference server that support video/audio) |
 | 3D CAD | Rotate CAD files (STEP, IGES, BREP, DXF, STL including colored STL) or shapes the AI made with CadQuery in a 3D viewer in the chat, and click faces, edges, vertices or parts to tell the AI which ones you mean ("make a hole in this face", etc.) |
 | Many files | Apply the same processing to many files in a folder, split among several AIs in parallel |
 | Memory | Remember what you asked it to remember and use it in other conversations (persistent memory) |

@@ -18,6 +18,7 @@ LangChain の @tool として定義する。read_skill/read_skill_file/run_scrip
   各ファイル内に実装、ClaudeCode の同名ツールに合わせた名前）
 - json_query      … JSON/dictへのJMESPathクエリ（ロジック本体は json_query.py 内）
 - search_path_memory … 現在の会話のパスメモリー（@N）から似たパスを類似検索する
+- analyze_media   … 動画・音声ファイルを対応モデルへそのまま渡し、LLM自身が内容を解析する。
 - analyze_image   … 第3段階(Execute): 画像ファイルをVision対応モデルへ見せ、LLM自身が内容を解析する。
   `show_in_chat=True` を指定すると、解析と同時にチャットUIへもプレビュー表示する
   （表示だけして中身を見ない、という呼び方はできない。ユーザーへの「表示して」「見せて」もこちら）
@@ -93,6 +94,7 @@ from .registry import (  # noqa: F401
     show_cad_viewer,
     ask_user_question,
     analyze_image,
+    analyze_media,
     approve_plan,
     check_dispatch_agent_job,
     check_script_job,

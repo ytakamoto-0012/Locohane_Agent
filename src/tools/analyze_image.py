@@ -63,8 +63,8 @@ def _resolve_analyze_image_path(raw: str) -> Path:
         return workdir_candidate
     return (_state.current_skills_roots()[0] / p).resolve()
 
-def _resolve_image(relative_path: str) -> tuple[Path | None, str]:
-    """analyze_image の引数を画像ファイルのパスにする。
+def resolve_readable_file(relative_path: str) -> tuple[Path | None, str]:
+    """ツールの引数（パスか `@N`）を、読んでよい実在のファイルのパスにする（analyze_media も使う）。
 
     Returns:
         (パス, "")。使えなければ (None, "Error: ..." の文)。
@@ -81,9 +81,28 @@ def _resolve_image(relative_path: str) -> tuple[Path | None, str]:
     if not path.is_file():
         hint = suggest_from_path_memory(str(path)) if not path.exists() else ""
         return None, f"Error: file not found: {relative_path}{hint}"
+    return path, ""
+
+
+def _resolve_image(relative_path: str) -> tuple[Path | None, str]:
+    """analyze_image の引数を画像ファイルのパスにする（戻り値は resolve_readable_file と同じ）。"""
+    path, error = resolve_readable_file(relative_path)
+    if path is None:
+        return None, error
     if not is_image_file(path):
         return None, f"Error: unsupported image format (png/jpg/jpeg/gif/webp/bmp only): {relative_path}"
     return path, ""
+
+
+def file_ref(path: Path, relative_path: str, *, description: str) -> str:
+    """要約等で画像・動画・音声をテキスト化する際の参照（images.IMAGE_REFS_KEY）。"""
+    # `@N` が無ければパスメモリーへ登録して得る（登録済みなら同じ `@N` が返る）。
+    # `@N/子パス` はフォルダの `@N` なので、画像ファイル自体を登録した `@N` を使う。
+    token_match = _PATH_MEMORY_TOKEN_RE.match(relative_path)
+    token = relative_path if token_match and not token_match.group(2) else None
+    if token is None:
+        token = next(iter(_register_path_memory([str(path)], description=description)), None)
+    return image_ref(path, token)
 
 
 def _image_artifact(path: Path, relative_path: str) -> dict:
@@ -91,20 +110,13 @@ def _image_artifact(path: Path, relative_path: str) -> dict:
     # 4032x3024 のような高解像度写真をそのまま渡すと数枚でトークン上限に達するため、
     # config.ini [images] の設定に従って縮小してから渡す（既定は縮小なし）。
     cfg = _state._LLM_CONFIG
-    # 要約等で画像をテキスト化する際の参照（images.IMAGE_REFS_KEY）。`@N` が
-    # 無ければパスメモリーへ登録して得る（登録済みなら同じ `@N` が返る）。
-    # `@N/子パス` はフォルダの `@N` なので、画像ファイル自体を登録した `@N` を使う。
-    token_match = _PATH_MEMORY_TOKEN_RE.match(relative_path)
-    token = relative_path if token_match and not token_match.group(2) else None
-    if token is None:
-        token = next(iter(_register_path_memory([str(path)], description="analyze_image")), None)
     return {
         "image_url": to_data_url(
             path,
             max_long_side=getattr(cfg, "image_max_long_side_pixels", 0) if cfg else 0,
             jpeg_quality=getattr(cfg, "image_jpeg_quality", 85) if cfg else 85,
         ),
-        "ref": image_ref(path, token),
+        "ref": file_ref(path, relative_path, description="analyze_image"),
     }
 
 
@@ -195,10 +207,10 @@ def analyze_image(relative_path: str, show_in_chat: bool = False) -> tuple[str, 
 
 
 def _with_image_followups(result: dict) -> dict:
-    """ToolMessage.artifact に画像があれば、直後に画像付き HumanMessage を追加する。
+    """ToolMessage.artifact に画像・動画・音声があれば、直後にそれを持つ HumanMessage を追加する。
 
-    analyze_image が {"image_url": ...} という artifact 付きの ToolMessage を
-    返した場合にのみ発火する。それ以外のツール結果には触れない。
+    analyze_image の {"image_url": ...}・analyze_media の {"media": ...} という artifact 付きの
+    ToolMessage があった場合にのみ発火する。それ以外のツール結果には触れない。
 
     Args:
         result: ToolNode.invoke/ainvoke の戻り値（{"messages": [ToolMessage, ...]}）。

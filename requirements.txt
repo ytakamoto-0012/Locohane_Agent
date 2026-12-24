@@ -16,7 +16,7 @@ httpx>=0.28.1                        # src/llm.py: keep-alive無効化用の htt
 openai>=2.45.0                       # src/llm.py: LLM_CONNECTION_ERRORS で直接importするため明記
 
 # --- MCP（Model Context Protocol）サーバー接続（stdio transport、src/mcp_client.py） ---
-mcp==2.4.0                            # 公式Python SDK
+mcp==2.4.1                            # 公式Python SDK
 
 # --- skills/ をMCPサーバーとして配布（mcp_server/、mcp_server/MCP_README.md参照） ---
 fastmcp==4.2.11                        # 非公式サードパーティ製ラッパー（Anthropic公式ではない）。SkillCatalogProviderを使用

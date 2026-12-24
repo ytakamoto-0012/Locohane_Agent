@@ -23,6 +23,8 @@ import pillow_heif
 from langchain_core.messages import HumanMessage
 from PIL import Image, ImageOps
 
+from .media import is_media_block
+
 # HEIC/HEIFはPillow標準では開けないため、Image.open()に渡す前にオープナー登録が必要。
 pillow_heif.register_heif_opener()
 
@@ -199,28 +201,32 @@ def image_ref(path: Path | str, token: str | None = None) -> str:
 
 
 def image_followup_message(artifact: dict | None) -> HumanMessage | None:
-    """artifact に画像URLがあれば、画像を content に持つ HumanMessage を返す。
+    """artifact に画像URLか動画・音声の参照があれば、それを content に持つ HumanMessage を返す。
 
     Args:
         artifact: ツール実行結果の artifact（例: analyze_image が返す
-            {"image_url": "data:<mime>;base64,<...>", "ref": "@N 絶対パス"}）。
-            None や image_url を持たない dict の場合は None を返す。
+            {"image_url": "data:<mime>;base64,<...>", "ref": "@N 絶対パス"}、
+            analyze_media が返す {"media": media.media_block(), "ref": ...}）。
+            None やどちらも持たない dict の場合は None を返す。
             "ref" があれば IMAGE_REFS_KEY として HumanMessage に持たせる。
 
     Returns:
         画像付き HumanMessage、または該当なしの場合は None。
     """
-    if isinstance(artifact, dict) and "image_url" in artifact:
-        ref = artifact.get("ref")
-        return HumanMessage(
-            content=[{"type": "image_url", "image_url": {"url": artifact["image_url"]}}],
-            additional_kwargs={IMAGE_REFS_KEY: [ref]} if ref else {},
-        )
-    return None
+    if not isinstance(artifact, dict):
+        return None
+    if "image_url" in artifact:
+        block = {"type": "image_url", "image_url": {"url": artifact["image_url"]}}
+    elif is_media_block(artifact.get("media")):
+        block = artifact["media"]
+    else:
+        return None
+    ref = artifact.get("ref")
+    return HumanMessage(content=[block], additional_kwargs={IMAGE_REFS_KEY: [ref]} if ref else {})
 
 
 def is_image_followup_message(message: object) -> bool:
-    """image_followup_message() が作った（画像だけを content に持つ）HumanMessage か。
+    """image_followup_message() が作った（画像・動画・音声だけを content に持つ）HumanMessage か。
 
     ツール結果の画像をモデルへ見せるために ToolMessage の直後へ積まれるもので、
     ユーザー発言ではなくツール結果の続きにあたる。ユーザーが画像を添付した
@@ -235,4 +241,4 @@ def is_image_followup_message(message: object) -> bool:
     """
     if not isinstance(message, HumanMessage) or not isinstance(message.content, list) or not message.content:
         return False
-    return all(isinstance(part, dict) and part.get("type") == "image_url" for part in message.content)
+    return all(isinstance(part, dict) and (part.get("type") == "image_url" or is_media_block(part)) for part in message.content)
