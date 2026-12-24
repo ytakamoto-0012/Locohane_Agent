@@ -220,12 +220,15 @@ export function MessageThread({
   messages,
   showTyping,
   runningSteps,
-  olderStatus = null
+  olderStatus = null,
+  footer = null
 }: {
   messages: IStep[];
   showTyping: boolean;
   runningSteps: IStep[];
   olderStatus?: OlderStatus;
+  /** 会話の末尾に足す表示（質問パネルへの案内など）。 */
+  footer?: ReactNode;
 }) {
   const { t } = useI18n();
   const resuming = useResumingThread();
@@ -250,6 +253,7 @@ export function MessageThread({
         <MessageBubble key={step.id} step={step} assistantName={assistantName} assistantAvatar={assistantAvatar} />
       ))}
       {showTyping ? <TypingIndicator runningSteps={runningSteps} assistantName={assistantName} assistantAvatar={assistantAvatar} /> : null}
+      {footer}
     </div>
   );
 }

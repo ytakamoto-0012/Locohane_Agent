@@ -93,7 +93,7 @@ function open(): void {
   socket.on('delete_message', (message: IStep) => messagesState.set((list) => deleteMessage(list, message.id)));
 
   socket.on('ask', ({ msg, spec }: { msg: IStep; spec: IAsk['spec'] }, callback: IAsk['callback']) => {
-    askUserState.set({ spec, callback, parentId: msg.parentId });
+    askUserState.set({ spec, callback, parentId: msg.parentId, question: msg.output });
     messagesState.set((list) => addMessage(list, msg));
     loadingState.set(false);
   });

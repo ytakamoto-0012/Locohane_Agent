@@ -9,6 +9,7 @@ type IconName =
   | 'plus'
   | 'x'
   | 'arrow-down'
+  | 'message-question'
   | 'play'
   | 'trash'
   | 'pencil'
@@ -62,6 +63,13 @@ function IconPath({ name }: { name: IconName }) {
       return <path d="M18 6L6 18M6 6l12 12" />;
     case 'arrow-down':
       return <path d="M12 4v16M6 14l6 6 6-6" />;
+    case 'message-question':
+      return (
+        <>
+          <path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+          <path d="M9.6 7.6a2.5 2.5 0 0 1 4.8.8c0 1.6-2.4 2-2.4 3.2M12 14v.01" />
+        </>
+      );
     case 'play':
       return <path d="M7 4.5v15l12-7.5z" />;
     case 'trash':

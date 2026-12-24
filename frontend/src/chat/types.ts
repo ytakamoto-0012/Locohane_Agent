@@ -74,6 +74,8 @@ export interface IAsk {
     max_files?: number;
   };
   parentId?: string;
+  /** 質問のメッセージ本文 */
+  question?: string;
 }
 
 export interface IThread {

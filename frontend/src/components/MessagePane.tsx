@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { IStep } from '../chat';
 import { useI18n } from '../i18n';
 import { MessageThread, type OlderStatus } from './MessageThread';
@@ -49,7 +49,8 @@ export function MessagePane({
   showTyping,
   runningSteps,
   olderStatus = null,
-  onReachTop
+  onReachTop,
+  footer
 }: {
   messages: IStep[];
   showTyping: boolean;
@@ -57,6 +58,8 @@ export function MessagePane({
   olderStatus?: OlderStatus;
   /** 一番上までスクロールしたとき（前の会話を読み足す。App.tsx）。 */
   onReachTop?: () => void;
+  /** 会話の末尾に足す表示（MessageThread へ渡す）。 */
+  footer?: ReactNode;
 }) {
   const { t } = useI18n();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -140,15 +143,20 @@ export function MessagePane({
     el.scrollTop += offset - anchor.offset;
   }, [firstMessageId]);
 
+  // 解除は上へ動いたときだけ。質問パネルの余白などで中身が一度に伸びると、追従が追いつく前の scroll イベントで
+  // 最下部から離れて見えるため、距離だけで判定すると操作していないのに追従が切れる。
+  const lastScrollTopRef = useRef(0);
   const handleScroll = () => {
     const el = containerRef.current;
     if (!el) return;
+    const movedUp = el.scrollTop < lastScrollTopRef.current;
+    lastScrollTopRef.current = el.scrollTop;
     updatePinned();
     if (el.scrollTop <= LOAD_OLDER_THRESHOLD_PX) requestOlder();
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     if (distanceFromBottom <= AUTO_SCROLL_ENGAGE_THRESHOLD_PX) {
       setAutoScrollBoth(true);
-    } else if (distanceFromBottom > AUTO_SCROLL_DISENGAGE_THRESHOLD_PX) {
+    } else if (movedUp && distanceFromBottom > AUTO_SCROLL_DISENGAGE_THRESHOLD_PX) {
       setAutoScrollBoth(false);
     }
   };
@@ -189,7 +197,7 @@ export function MessagePane({
   return (
     <div className="messages-scroll-wrapper">
       <div className="messages-scroll" ref={containerRef} onScroll={handleScroll} onWheel={handleWheel}>
-        <MessageThread messages={messages} showTyping={showTyping} runningSteps={runningSteps} olderStatus={olderStatus} />
+        <MessageThread messages={messages} showTyping={showTyping} runningSteps={runningSteps} olderStatus={olderStatus} footer={footer} />
       </div>
       {pinnedMessage ? (
         <button

@@ -29,9 +29,7 @@ import { MessagePane } from './components/MessagePane';
 import { Sidebar } from './components/Sidebar';
 import { SidePanel } from './components/SidePanel';
 import { Composer, type PendingAttachment } from './components/Composer';
-import { AskActionBar } from './components/AskActionBar';
-import { AskFormBar } from './components/AskFormBar';
-import { AskChoiceFormBar } from './components/AskChoiceFormBar';
+import { AskPanel, AskPanelHint } from './components/AskPanel';
 import { CadViewerBar } from './components/CadViewerBar';
 import { AskTextBar } from './components/AskTextBar';
 import { AskFileDropzone } from './components/AskFileDropzone';
@@ -71,6 +69,8 @@ function App() {
   // スマホ幅では左右のパネルを引き出し式にし、同時に開くのは片方だけにする
   // （PC 幅では各パネルが自分の折りたたみ状態を持つため使わない）。
   const isMobile = useIsMobile();
+  // 会話の末尾の案内を押すたびに増やし、質問パネルの枠をもう一度光らせる
+  const [askFlash, setAskFlash] = useState(0);
   const [mobileDrawer, setMobileDrawer] = useState<'threads' | 'details' | null>(null);
   const closeMobileDrawer = useCallback(() => setMobileDrawer(null), []);
   useEffect(() => {
@@ -514,6 +514,7 @@ function App() {
           runningSteps={runningSteps}
           olderStatus={olderStatus}
           onReachTop={currentThreadId && config?.dataPersistence ? loadOlder : undefined}
+          footer={<AskPanelHint onClick={() => setAskFlash((n) => n + 1)} />}
         />
         <CadViewerBar />
         <AskTextBar />
@@ -527,11 +528,7 @@ function App() {
         )}
         <div className="composer-dock">
           {/* AIからの質問（選択肢・フォーム）は入力欄の上に重ねて出し、画面下の余白を使う */}
-          <div className="ask-overlay">
-            <AskActionBar />
-            <AskFormBar />
-            <AskChoiceFormBar />
-          </div>
+          <AskPanel flash={askFlash} />
         <Composer
           plan={plan}
           remoteGenerating={remoteGenerating}
