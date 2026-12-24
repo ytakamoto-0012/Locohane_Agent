@@ -62,7 +62,7 @@ function App() {
   const { config } = useConfig();
   const currentThreadId = useValue(currentThreadIdState);
   const sessionId = useValue(sessionIdState);
-  const { lang, ready: langReady } = useI18n();
+  const { lang, ready: langReady, t } = useI18n();
   // 完了・質問待ち・Plan 承認待ちのブラウザ通知（表示設定で ON のときだけ。notify.ts 参照）
   const { notifyRemoteComplete } = useBrowserNotify();
   const notifyRemoteCompleteRef = useRef(notifyRemoteComplete);
@@ -84,8 +84,18 @@ function App() {
   // 同じ添付が使われるようにするため）。
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
 
+  // 添付できなかったファイルの理由（入力欄の上に出す）。次に添付・送信したときに消す。
+  const [attachErrors, setAttachErrors] = useState<string[]>([]);
+  const maxUploadMb = config?.maxUploadMb ?? null;
+
   const uploadAttachment = useCallback(
     (file: File, pastedText?: string) => {
+      // 大きいファイルを送り終えてから断られるのを待たせないよう、送る前に調べる（サーバー側でも調べる）。
+      if (maxUploadMb !== null && file.size > maxUploadMb * 1024 * 1024) {
+        const size = Math.ceil(file.size / 1024 / 1024);
+        setAttachErrors((prev) => [...prev, t('composer.attachTooLarge', { name: file.name, size, limit: maxUploadMb })]);
+        return;
+      }
       const entry: PendingAttachment = { name: file.name, uploading: true, pastedText };
       setAttachments((prev) => [...prev, entry]);
       const { promise } = chatApi.uploadFile(file, () => {}, sessionIdState.get());
@@ -93,16 +103,19 @@ function App() {
         .then((fileRef) => {
           setAttachments((prev) => prev.map((a) => (a === entry ? { ...a, fileRef, uploading: false } : a)));
         })
-        .catch(() => {
+        .catch((err) => {
           setAttachments((prev) => prev.filter((a) => a !== entry));
+          const reason = err instanceof Error ? err.message : String(err);
+          setAttachErrors((prev) => [...prev, t('composer.attachFailed', { name: file.name, reason })]);
         });
     },
-    []
+    [maxUploadMb, t]
   );
 
   const handleAttach = useCallback(
     (files: FileList | File[] | null) => {
       if (!files) return;
+      setAttachErrors([]);
       Array.from(files).forEach((file) => uploadAttachment(file));
     },
     [uploadAttachment]
@@ -115,6 +128,7 @@ function App() {
   const pastedSeqRef = useRef(0);
   const handleAttachPastedText = useCallback(
     (text: string) => {
+      setAttachErrors([]);
       pastedSeqRef.current += 1;
       const name = `pasted-text-${Date.now()}-${pastedSeqRef.current}.txt`;
       uploadAttachment(new File([text], name, { type: 'text/plain' }), text);
@@ -128,6 +142,7 @@ function App() {
 
   const handleAttachmentsSent = useCallback(() => {
     setAttachments([]);
+    setAttachErrors([]);
   }, []);
 
   // 生成中の追加指示に付けた添付が伝わらなかったとき、入力欄へ戻す（Composer.tsx の restoreToInput）。
@@ -524,6 +539,7 @@ function App() {
           blockedByOtherThread={blockingThreadId !== null}
           workDirEditable={!hasSentMessage}
           attachments={attachments}
+          attachErrors={attachErrors}
           onAttach={handleAttach}
           onAttachPastedText={handleAttachPastedText}
           onRemoveAttachment={handleRemoveAttachment}

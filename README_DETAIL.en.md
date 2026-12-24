@@ -3131,6 +3131,9 @@ outlined with a dashed line while dragging). Drops on the conversation list, run
 box takes its own), and the browser is kept from opening the file and leaving the page there. Folders are not attached. Nothing is accepted while
 the input field cannot be used (for example while the AI is asking for a file).
 
+The size limit per file is `max_size_mb` in `[features.spontaneous_file_upload]` of `.chainlit/config.toml` (default 500; a change takes effect after
+a restart). Files over it are refused before uploading, and the name and reason of each file that could not be attached are shown above the input field.
+
 ## Conversation thread list and resuming (left sidebar)
 
 With `[thread_store] enabled = true` (default), a list of past conversations is shown in a sidebar

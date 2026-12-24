@@ -95,6 +95,8 @@ interface ComposerProps {
   // 添付ファイルのstate。StarterPrompts（定型文ボタン）とも共有するため
   // App.tsx側で保持し、controlled propsとして受け取る。
   attachments: PendingAttachment[];
+  // 添付できなかったファイルの理由（1件1行）。
+  attachErrors: string[];
   onAttach: (files: FileList | File[] | null) => void;
   // 長文の貼り付けを textarea へ展開せず添付化する（App.tsx の handleAttachPastedText）。
   onAttachPastedText: (text: string) => void;
@@ -118,6 +120,7 @@ export function Composer({
   blockedByOtherThread,
   workDirEditable,
   attachments,
+  attachErrors,
   onAttach,
   onAttachPastedText,
   onRemoveAttachment,
@@ -567,6 +570,11 @@ export function Composer({
         </div>
       ) : null}
       {pasteError ? <div className="composer-paste-error">{pasteError}</div> : null}
+      {attachErrors.map((message, i) => (
+        <div key={i} className="composer-paste-error" role="alert">
+          {message}
+        </div>
+      ))}
       {attachments.some((a) => a.pastedText === undefined) ? (
         <div className="composer-attachments">
           {attachments.map((a, i) =>
@@ -624,7 +632,11 @@ export function Composer({
               type="file"
               multiple
               hidden
-              onChange={(e) => onAttach(e.target.files)}
+              onChange={(e) => {
+                onAttach(e.target.files);
+                // 同じファイルを選び直しても onChange が来るように空へ戻す。
+                e.target.value = '';
+              }}
             />
             <WorkDirButton disabled={!workDirEditable} blocked={inputBlocked} />
             {/* askUser の応答待ち（Plan承認等）も loading は false になるが、ターンの途中なので変更させない */}

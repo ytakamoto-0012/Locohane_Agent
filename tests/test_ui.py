@@ -312,3 +312,19 @@ def test_writes_for_the_same_step_run_in_the_order_they_were_made():
     asyncio.run(run())
     assert done == ["other", "create", "delete"]
     assert not common._last_write
+
+
+def test_the_upload_limit_is_told_to_the_screen_and_enforced(monkeypatch):
+    """上限を超える添付は画面が送る前に断れるよう上限を渡し、送られてきてもサーバーが断る。"""
+    from fastapi import HTTPException
+
+    from src.ui import server
+
+    monkeypatch.setattr(server, "get_data_layer", lambda: None)
+    monkeypatch.setattr(server.config.upload, "max_size_mb", 1)
+    assert asyncio.run(server.project_settings(None))["maxUploadMb"] == 1
+
+    limit = 1024 * 1024
+    server._check_upload(types.SimpleNamespace(size=limit, filename="a.gz", content_type="application/gzip"))
+    with pytest.raises(HTTPException, match="File size too large"):
+        server._check_upload(types.SimpleNamespace(size=limit + 1, filename="a.gz", content_type="application/gzip"))

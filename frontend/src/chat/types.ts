@@ -99,5 +99,7 @@ export interface IAuthConfig {
 
 export interface IUiSettings {
   dataPersistence: boolean;
+  /** 添付1件の大きさの上限（MB）。null は無制限。 */
+  maxUploadMb?: number | null;
   threadResumable: boolean;
 }

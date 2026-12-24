@@ -188,7 +188,12 @@ async def get_user(current_user: CurrentUser) -> Union[User, PersistedUser, None
 
 @router.get("/project/settings")
 async def project_settings(current_user: CurrentUser):
-    return {"dataPersistence": get_data_layer() is not None, "threadResumable": bool(config.code.on_chat_resume)}
+    return {
+        "dataPersistence": get_data_layer() is not None,
+        "threadResumable": bool(config.code.on_chat_resume),
+        # 画面が送る前に断れるように渡す（最後に断るのは _check_upload）。None は無制限
+        "maxUploadMb": config.upload.max_size_mb,
+    }
 
 
 # --- セッションへの操作 ---
