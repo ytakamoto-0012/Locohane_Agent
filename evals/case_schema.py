@@ -78,7 +78,7 @@ class EvalCase:
         timeout_seconds: run_all.py がこのケースをサブプロセス実行する際の
             タイムアウト秒数。未指定なら run_all.py の既定値
             （CASE_TIMEOUT_SECONDS）を使う。大量ファイルを扱う重量級ケース
-            など、既定値では完走できないケース専用の上書き。
+            など、既定値では完走できないケース専用の上書き。0 なら制限なし。
         notes: 人間向けの補足メモ（判定には使わない）。
         source_path: 読み込み元の yaml ファイルパス。
         verify_script: 会話の後に作業フォルダを確かめる Python スクリプト（work_dir と同じくケースの
@@ -187,7 +187,7 @@ def parse_case(text: str, path: Path) -> EvalCase:
         scripted_choice_answers=[str(a) for a in (data.get("scripted_choice_answers", []) or [])],
         work_dir=str(data["work_dir"]) if data.get("work_dir") else None,
         env=env,
-        timeout_seconds=int(data["timeout_seconds"]) if data.get("timeout_seconds") else None,
+        timeout_seconds=int(data["timeout_seconds"]) if data.get("timeout_seconds") not in (None, "") else None,
         notes=str(data.get("notes", "")),
         source_path=path,
         memory_seed=str(data["memory_seed"]) if data.get("memory_seed") else None,

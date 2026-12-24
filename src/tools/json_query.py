@@ -11,7 +11,7 @@ import logging
 import jmespath
 from jmespath.exceptions import JMESPathError
 
-from ._duplicate_guard import _check_file_tools_duplicate
+from ._duplicate_guard import _check_file_tools_duplicate, mtime_ns
 from ._file_tools_common import read_text_with_fallback
 from ._path_memory_helpers import suggest_from_path_memory
 from ._safe_path import _resolve_file_tools_path
@@ -103,8 +103,8 @@ def json_query(query: str, file_path: str = "", json_text: str = "") -> str:
             return f"Error: {error}"
     signature_source = json_text if not file_path else ""
     signature = (
-        f"json_query\x00{query}\x00{resolved_path or ''}\x00"
-        f"{hashlib.sha256(signature_source.encode('utf-8')).hexdigest() if signature_source else ''}"
+        f"json_query\x00{query}\x00{resolved_path or ''}\x00{mtime_ns(resolved_path) if resolved_path else ''}\x00"
+        f"{hashlib.sha256(signature_source.encode('utf-8', 'replace')).hexdigest() if signature_source else ''}"
     )
     dup_error = _check_file_tools_duplicate("json_query", signature)
     if dup_error:

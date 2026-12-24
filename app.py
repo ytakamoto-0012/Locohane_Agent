@@ -3986,9 +3986,9 @@ async def _embed_local_images_as_session_urls(text: str) -> str:
         if not href or href.startswith(("http://", "https://", "data:", "/")):
             continue
         path = Path(href)
-        if not path.is_absolute() or not path.is_file() or not is_image_file(path):
-            continue
         try:
+            if not path.is_absolute() or not path.is_file() or not is_image_file(path) or download_access_error(path):
+                continue
             data, mime = load_image_bytes(
                 path,
                 max_long_side=_config.image_inline_preview_max_long_side_pixels,

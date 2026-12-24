@@ -11,7 +11,7 @@ import tempfile
 
 from . import _state
 from ._proc_tree import run_with_timeout
-from ._python_fs_guard import _python_fs_guard_preamble
+from ._python_fs_guard import _python_fs_guard_preamble, guarded_source
 from ._error_hints import error_hints
 from ._subprocess_env import _subprocess_env
 from ._workdir import _resolve_exec_workdir, _tmp_dir_parents
@@ -53,10 +53,10 @@ async def execute_python_code_readonly(code: str) -> str:
     try:
         _fs_guard = _python_fs_guard_preamble([], tmp_dir_roots=_tmp_dir_parents(workdir.parent))
         tmp = tempfile.NamedTemporaryFile(mode="w", suffix=".py", dir=str(workdir), delete=False, encoding="utf-8")
-        tmp.write(_fs_guard + code)
+        tmp.write(guarded_source(_fs_guard, code))
         tmp.close()
         tmp_path = Path(tmp.name)
-    except OSError as e:
+    except (OSError, UnicodeEncodeError) as e:
         return f"Error: could not create a temporary file: {e}"
 
     logger.info("execute_python_code_readonly: cwd=%s", workdir)

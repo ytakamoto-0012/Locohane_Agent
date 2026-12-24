@@ -1829,7 +1829,7 @@ def resolve_instances_root(config_path: Path | None = None) -> Path:
     raw = os.getenv("INSTANCES_DIR")
     if not raw:
         parser = configparser.ConfigParser(interpolation=None)
-        parser.read(config_path or DEFAULT_CONFIG_PATH, encoding="utf-8")
+        parser.read(config_path or DEFAULT_CONFIG_PATH, encoding="utf-8-sig")
         raw = parser.get("admin", "instances_dir", fallback=DEFAULT_INSTANCES_DIR)
     root = _resolve(PROJECT_ROOT, raw)
     # インスタンスの設定・記録（config_overrides.json・SQLite を持つ data の既定の置き場の隣）もローカルディスクに限る。
@@ -1853,7 +1853,7 @@ def resolve_ssl_files(config_path: Path | None = None) -> tuple[Path, Path] | No
         ValueError: 片方だけ指定されている、または指定されたファイルが無い場合。
     """
     parser = configparser.ConfigParser(interpolation=None)
-    parser.read(config_path or DEFAULT_CONFIG_PATH, encoding="utf-8")
+    parser.read(config_path or DEFAULT_CONFIG_PATH, encoding="utf-8-sig")
     cert = os.getenv("SSL_CERTFILE", parser.get("admin", "ssl_certfile", fallback="")).strip()
     key = os.getenv("SSL_KEYFILE", parser.get("admin", "ssl_keyfile", fallback="")).strip()
     if not cert and not key:
@@ -1984,12 +1984,12 @@ def _as_bool(value: bool | str) -> bool:
         value: config.ini から得た bool、または環境変数から得た文字列。
 
     Returns:
-        value が bool ならそのまま。文字列なら "0"/"false"/"no"（大文字小文字
+        value が bool ならそのまま。文字列なら "0"/"false"/"no"/"off"（大文字小文字
         を問わない）を False、それ以外を True として扱う。
     """
     if isinstance(value, bool):
         return value
-    return str(value).strip().lower() not in ("0", "false", "no")
+    return str(value).strip().lower() not in ("0", "false", "no", "off")
 
 
 def _subagent_override(section, key: str, main_value, converter=lambda v: v):
@@ -3695,7 +3695,7 @@ def load_config(
     # 値に "%" を1つ含むだけで ValueError になり、管理ツールから「残り10%」の
     # ような値を保存できなかった（2026-09-29 レビューで発見）。
     parser = configparser.ConfigParser(interpolation=None)
-    parser.read(path, encoding="utf-8")
+    parser.read(path, encoding="utf-8-sig")
 
     # 全インスタンス共通の設定（設定ダッシュボードの「管理者設定」。admin_settings.json）→ インスタンス別の上書きの順に重ねる。
     _apply_admin_settings(parser, admin_settings_path(path))

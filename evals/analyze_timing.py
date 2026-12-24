@@ -55,7 +55,7 @@ def _find_latest_results_dir(target: str) -> Path:
 def _load_current_config_value(section: str, key: str) -> float | None:
     """config.ini から現在値を読む（存在しなければ None）。"""
     parser = configparser.ConfigParser()
-    parser.read(PROJECT_ROOT / "config.ini", encoding="utf-8")
+    parser.read(PROJECT_ROOT / "config.ini", encoding="utf-8-sig")
     if parser.has_option(section, key):
         try:
             return parser.getfloat(section, key)

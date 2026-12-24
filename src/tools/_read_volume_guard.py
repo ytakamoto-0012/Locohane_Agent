@@ -130,7 +130,7 @@ def _read_scope(call: dict, ai: AIMessage | None) -> int | str | None:
     args = call.get("args") or {}
     if name == "dispatch_agent_batch":
         files = args.get("files")
-        return len(files) if files else "inventory"
+        return len(files) if isinstance(files, list) and files else "inventory"
     if name != "dispatch_agent" or args.get("agent_type") not in _READ_AGENT_TYPES:
         return None
     siblings = [

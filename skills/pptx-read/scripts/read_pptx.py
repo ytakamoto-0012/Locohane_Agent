@@ -21,7 +21,7 @@ from pathlib import Path
 _OFFICE_SHARED = Path(__file__).resolve().parent.parent.parent / "office_shared"
 if str(_OFFICE_SHARED) not in sys.path:
     sys.path.append(str(_OFFICE_SHARED))
-from pptx_common import setup_utf8_stdio, summarize_result, write_json_result  # noqa: E402
+from pptx_common import notes_text, setup_utf8_stdio, shape_type_or_none, summarize_result, write_json_result  # noqa: E402
 
 from pptx import Presentation
 from pptx.enum.shapes import MSO_SHAPE_TYPE
@@ -35,7 +35,7 @@ def _iter_shapes(shapes):
     読み取り結果から抜けていた。
     """
     for shape in shapes:
-        if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
+        if shape_type_or_none(shape) == MSO_SHAPE_TYPE.GROUP:
             yield from _iter_shapes(shape.shapes)
         else:
             yield shape
@@ -61,10 +61,9 @@ def extract_slide(slide) -> dict:
             table_data = [[cell.text for cell in row.cells] for row in shape.table.rows]
             tables.append(table_data)
 
-    notes = None
-    if slide.has_notes_slide:
-        notes_text = slide.notes_slide.notes_text_frame.text
-        notes = notes_text if notes_text.strip() else None
+    notes = notes_text(slide)
+    if not notes.strip():
+        notes = None
 
     return {"title": title, "texts": texts, "tables": tables, "notes": notes}
 

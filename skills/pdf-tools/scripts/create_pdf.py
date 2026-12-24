@@ -149,7 +149,9 @@ def register_jp_fonts(text: str = "") -> None:
 # インライン装飾として認識するタグ（それ以外の未対応タグは中身のテキストのみ通す）。
 _INLINE_TAGS = {"b", "strong", "i", "em", "br"}
 # 中身を持たない（閉じタグを期待しない）ブロックタグ。
-_VOID_TAGS = {"hr", "img", "br"}
+_VOID_TAGS = {"hr", "img", "br", "meta", "link", "input", "col", "wbr", "source", "base"}
+# 中の文字を本文に出さない要素（完全な HTML 文書を渡されたとき、CSS やタイトルが本文に混ざらないように）
+_IGNORED_TAGS = {"head", "style", "script", "template", "noscript"}
 
 
 class _Node:
@@ -194,6 +196,8 @@ def _serialize_inline(children: list[_Node | str]) -> str:
     for child in children:
         if isinstance(child, str):
             parts.append(xml_escape(child))
+            continue
+        if child.tag in _IGNORED_TAGS:
             continue
         if child.tag == "br":
             parts.append("<br/>")
@@ -450,6 +454,8 @@ def _build_flowables(
             story.append(Paragraph(markup, styles["p"]))
 
     for node in nodes:
+        if isinstance(node, _Node) and node.tag in _IGNORED_TAGS:
+            continue
         if isinstance(node, str) or (node.tag not in _BLOCK_TAGS and not _has_block(node)):
             pending.append(node)
             continue
@@ -463,6 +469,8 @@ def _build_flowables(
             story.append(Paragraph(_serialize_inline(node.children), styles[tag]))
             if tag == "h1":
                 story.append(HRFlowable(width="100%", thickness=1.4, color=accent, spaceBefore=0, spaceAfter=10))
+        elif tag == "p" and _has_block(node):  # <p><img ...></p>。文字だけにすると画像が消える
+            story.extend(_build_flowables(node.children, styles, accent, avail_width))
         elif tag == "p":
             story.append(Paragraph(_serialize_inline(node.children) or "&nbsp;", styles["p"]))
         elif tag == "table":

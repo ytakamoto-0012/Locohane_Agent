@@ -109,7 +109,7 @@ def cleanup_old_files_in_subdirs(directory: Path, retention_days: int, pattern: 
         return 0
 
     deleted = 0
-    for sub in directory.iterdir():
+    for sub in list(directory.iterdir()) if directory.is_dir() else []:
         if not sub.is_dir():
             continue
         deleted += cleanup_old_files(sub, retention_days, pattern)
@@ -124,6 +124,14 @@ def cleanup_old_files_in_subdirs(directory: Path, retention_days: int, pattern: 
         except OSError:
             logger.warning("Failed to check subfolder contents: %s", sub, exc_info=True)
     return deleted
+
+
+def _run_once(func, directory: Path, retention_days: int, pattern: str) -> None:
+    """定期削除を1回行う。失敗（共有フォルダの切断等）で常駐タスクごと止まらないよう、ログに残して続ける。"""
+    try:
+        func(directory, retention_days, pattern)
+    except Exception:  # noqa: BLE001 - 次の回でやり直す
+        logger.warning("Periodic cleanup failed: %s", directory, exc_info=True)
 
 
 async def run_cleanup_loop(
@@ -149,7 +157,7 @@ async def run_cleanup_loop(
     interval_seconds = interval_hours * 3600
     while True:
         await asyncio.sleep(interval_seconds)
-        cleanup_old_files(directory, retention_days, pattern)
+        _run_once(cleanup_old_files, directory, retention_days, pattern)
 
 
 async def run_cleanup_dirs_loop(
@@ -176,7 +184,7 @@ async def run_cleanup_dirs_loop(
     interval_seconds = interval_hours * 3600
     while True:
         await asyncio.sleep(interval_seconds)
-        cleanup_old_dirs(directory, retention_days, pattern)
+        _run_once(cleanup_old_dirs, directory, retention_days, pattern)
 
 
 async def run_cleanup_files_in_subdirs_loop(
@@ -199,4 +207,4 @@ async def run_cleanup_files_in_subdirs_loop(
     interval_seconds = interval_hours * 3600
     while True:
         await asyncio.sleep(interval_seconds)
-        cleanup_old_files_in_subdirs(directory, retention_days, pattern)
+        _run_once(cleanup_old_files_in_subdirs, directory, retention_days, pattern)

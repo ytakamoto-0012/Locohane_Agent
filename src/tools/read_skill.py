@@ -11,7 +11,7 @@ from pydantic import Field, create_model
 import logging
 
 from ..skills import read_text_lenient, strip_frontmatter, wrap_skill_content
-from ._duplicate_guard import _check_file_tools_duplicate
+from ._duplicate_guard import _check_file_tools_duplicate, mtime_ns
 from ._path_memory_helpers import _register_path_memory
 from ._safe_path import _safe_path
 
@@ -22,14 +22,6 @@ _REFERENCES_LIST_MAX = 50
 
 # apply_skill_name_enum() で制約した正式スキル名（session_read_skill() がドラフト名を足す土台）。
 _BASE_SKILL_NAMES: tuple[str, ...] = ()
-
-
-def _mtime_ns(path: Path) -> int:
-    """重複呼び出しガードの署名に含める更新時刻（取れなければ 0）。"""
-    try:
-        return path.stat().st_mtime_ns
-    except OSError:
-        return 0
 
 
 def _render_references_section(skill_name: str, skill_dir: Path) -> str:
@@ -84,7 +76,7 @@ def read_skill(skill_name: str) -> str:
         return f"Error: SKILL.md of skill '{skill_name}' not found."
     # 更新時刻を含めるのは、会話中に編集されたドラフト等を「結果は変わらない」として
     # 再読込拒否しないため（同じ内容の読み直しだけを重複として数える）。
-    dup_error = _check_file_tools_duplicate("read_skill", f"read_skill\x00{skill_name}\x00{_mtime_ns(skill_md)}")
+    dup_error = _check_file_tools_duplicate("read_skill", f"read_skill\x00{skill_name}\x00{mtime_ns(skill_md)}")
     if dup_error:
         return dup_error
     logger.info("read_skill: %s", skill_name)

@@ -759,7 +759,7 @@ const I18N_EN = {
   "（使わない）": "(none)",
   "{0}（見つかりません）": "{0} (not found)",
   "AI がユーザーに質問したときに返す答え（1行に1つ、順に使う）": "Answers to give when the AI asks the user a question (one per line, used in order)",
-  "既定900": "default 900",
+  "既定14400": "default 14400",
   "このケースで確かめること": "What this case checks",
   "ケース {0}": "Case {0}",
   "新しいケース": "New case",

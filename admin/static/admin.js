@@ -972,8 +972,10 @@ function selectInstanceSubview(view, opts) {
 
 function renderInstanceSubview(view, opts) {
   stopMonitorPolling();
-  const container = $("#instance-subview");
-  container.innerHTML = "";
+  // 切り替えのたびに新しい要素にする。使い回すと、前の画面の遅れて届いた描画が今の画面へ混ざるため。
+  const old = $("#instance-subview");
+  const container = old.cloneNode(false);
+  old.replaceWith(container);
   if (view === "monitor") return renderMonitor(container);
   if (view === "threads") return renderThreads(container, opts || {});
   if (view === "usage") return renderUsage(container);
@@ -2935,7 +2937,12 @@ async function renderUsers(container) {
   $("#secret-status").textContent = data.auth_secret_set ? _t("設定済み") : _t("未設定");
   $("#gen-secret-btn").addEventListener("click", async () => {
     if (!confirm(_t("JWT署名鍵を再生成すると、既存のログインセッションは全て無効になります。よろしいですか？"))) return;
-    await api(`/api/instances/${encodeURIComponent(currentInstanceName)}/auth-secret`, { method: "POST" });
+    try {
+      await api(`/api/instances/${encodeURIComponent(currentInstanceName)}/auth-secret`, { method: "POST" });
+    } catch (e) {
+      $("#users-error").textContent = e.message;
+      return;
+    }
     $("#secret-status").textContent = _t("設定済み（再生成しました）");
   });
 }
@@ -2952,9 +2959,14 @@ async function renderEnvVars(container) {
     const delBtn = document.createElement("button");
     delBtn.textContent = _t("削除");
     delBtn.addEventListener("click", async () => {
-      await api(`/api/instances/${encodeURIComponent(currentInstanceName)}/env/${encodeURIComponent(key)}`, {
-        method: "DELETE",
-      });
+      try {
+        await api(`/api/instances/${encodeURIComponent(currentInstanceName)}/env/${encodeURIComponent(key)}`, {
+          method: "DELETE",
+        });
+      } catch (e) {
+        $("#env-error").textContent = e.message;
+        return;
+      }
       const fresh = $("#instance-subview");
       fresh.innerHTML = "";
       renderEnvVars(fresh);
@@ -4006,6 +4018,8 @@ function stopMonitorPolling() {
 // タイマーだけを止める（stopMonitorPolling() だと、その間に別の画面が始めた
 // ポーリングまで止めてしまう）。
 function startMonitorPolling(container, fn) {
+  // 取得を待つ間に別の画面へ移っていたら、今の画面の更新を止めないよう何もしない。
+  if (!document.body.contains(container)) return;
   stopMonitorPolling();
   let busy = false;
   const timer = setInterval(async () => {

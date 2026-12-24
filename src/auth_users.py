@@ -73,8 +73,8 @@ class AuthUsersSource:
                 return self._users
             try:
                 users = _parse_auth_users(self._raw_value() or "")
-            except ValueError as exc:
-                # 書き間違いで読めない: 前の一覧のまま（次に .env が変わったら読み直す）
+            except (OSError, ValueError) as exc:
+                # 書き間違い・UTF-8 でない・書き込み中で読めない: 前の一覧のまま（次に .env が変わったら読み直す）
                 logger.warning("Could not reload AUTH_USERS after .env changed; keeping the previous users: %s", exc)
                 self._stamp = stamp
                 return self._users

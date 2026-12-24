@@ -28,6 +28,8 @@ from pathlib import Path
 
 from src import embedding_usage
 
+from .monitor import _sqlite_ro_uri
+
 logger = logging.getLogger(__name__)
 
 DB_FILENAME = "admin_ai_usage.sqlite"
@@ -247,7 +249,7 @@ def monthly_usage_by_source(instances_root: Path) -> dict[str, dict]:
     path = db_path(instances_root)
     if not path.is_file():
         return {}
-    with closing(sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=30)) as conn:
+    with closing(sqlite3.connect(_sqlite_ro_uri(path), uri=True, timeout=30)) as conn:
         conn.row_factory = sqlite3.Row
         exists = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ai_usage_monthly'").fetchone()
         rows = conn.execute("SELECT month, source, owner, input, output, total, calls FROM ai_usage_monthly").fetchall() if exists else []

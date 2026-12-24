@@ -124,6 +124,25 @@ def check_shape_overflow(shape_info: dict, slide_width_cm: float | None, slide_h
     return f"shape_index {shape_idx}('{shape_name}') {', '.join(issues)}"
 
 
+def shape_type_or_none(shape):
+    """shape.shape_type を返す。図形の種類を書いていない shape（他アプリが出力した pptx に多い）は None。
+
+    python-pptx は、テキストボックスでも自由図形でもない shape の種類を聞くと NotImplementedError を送出する。
+    """
+    try:
+        return shape.shape_type
+    except NotImplementedError:
+        return None
+
+
+def notes_text(slide) -> str:
+    """スライドのノートの文字。ノートが無い・ノートの本文の枠が無い（枠だけ消された等）なら空文字。"""
+    if not slide.has_notes_slide:
+        return ""
+    frame = slide.notes_slide.notes_text_frame
+    return frame.text if frame is not None else ""
+
+
 def _solid_fill_color(fill) -> str | None:
     """shape.fill/cell.fillが単色塗りならRRGGBB文字列を返す（テーマ色・塗りなし等はNone）。"""
     try:
@@ -192,10 +211,11 @@ def describe_shape(shape, index: int) -> dict:
     指定・最初のrunの書式・トリミング量として読み返せる範囲を返す（テーマ色
     指定やrunごとに異なる書式などは読み返せず、いずれもNoneになる）。
     """
+    shape_type = shape_type_or_none(shape)
     info: dict = {
         "shape_index": index,
         "name": shape.name,
-        "shape_type": str(shape.shape_type) if shape.shape_type is not None else None,
+        "shape_type": str(shape_type) if shape_type is not None else None,
         "is_placeholder": shape.is_placeholder,
         "placeholder_idx": None,
         "placeholder_type": None,
@@ -203,7 +223,7 @@ def describe_shape(shape, index: int) -> dict:
         "text_preview": None,
         "has_table": shape.has_table,
         "table_dims": None,
-        "has_picture": shape.shape_type == MSO_SHAPE_TYPE.PICTURE,
+        "has_picture": shape_type == MSO_SHAPE_TYPE.PICTURE,
         "left_cm": _length_cm(shape.left),
         "top_cm": _length_cm(shape.top),
         "width_cm": _length_cm(shape.width),

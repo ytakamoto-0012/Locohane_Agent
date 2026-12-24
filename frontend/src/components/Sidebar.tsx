@@ -107,12 +107,13 @@ export function Sidebar({
     event.stopPropagation();
     const name = window.prompt(t('sidebar.renamePrompt'), thread.name ?? '');
     if (!name || name === thread.name) return;
-    await fetch(`${BACKEND_URL}/locohane/threads/${thread.id}`, {
+    const res = await fetch(`${BACKEND_URL}/locohane/threads/${thread.id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       credentials: 'include',
       body: JSON.stringify({ name })
-    });
+    }).catch(() => null);
+    if (!res?.ok) window.alert(t('sidebar.renameFailed'));
     refresh();
   };
 
@@ -130,11 +131,9 @@ export function Sidebar({
     const res = await fetch(`${BACKEND_URL}/locohane/threads/${thread.id}`, {
       method: 'DELETE',
       credentials: 'include'
-    });
-    if (!res.ok) {
-      if (res.status === 409) {
-        window.alert(t('sidebar.deleteBusy'));
-      }
+    }).catch(() => null);
+    if (!res?.ok) {
+      window.alert(t(res?.status === 409 ? 'sidebar.deleteBusy' : 'sidebar.deleteFailed'));
       refresh();
       return;
     }

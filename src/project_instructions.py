@@ -14,6 +14,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 from pathlib import Path
 
+from .skills import read_definition_text
+
 _MAX_LINES = 200
 
 
@@ -33,7 +35,10 @@ def render_project_instructions_block(paths: Sequence[Path], max_lines: int = _M
     for path in paths:
         if not path.is_file():
             continue
-        lines = path.read_text(encoding="utf-8").splitlines()
+        content = read_definition_text(path)  # 読めないときは警告を出して飛ばす（起動を止めない）
+        if content is None:
+            continue
+        lines = content.splitlines()
         if len(lines) > max_lines:
             lines = lines[:max_lines] + [
                 "",

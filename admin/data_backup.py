@@ -128,7 +128,7 @@ def parse_settings(raw: dict) -> BackupSettings:
 def read_ini_defaults(config_ini_path: Path) -> dict[str, str]:
     """config.ini の [data_backup] の生の値（無ければ空）。"""
     parser = configparser.ConfigParser(interpolation=None)
-    parser.read(config_ini_path, encoding="utf-8")
+    parser.read(config_ini_path, encoding="utf-8-sig")
     if not parser.has_section(SECTION):
         return {}
     return {k: v for k, v in parser[SECTION].items() if k in FIELDS}
@@ -410,7 +410,7 @@ def run_backup(
     total_bytes = 0
     logger.info("Data backup: writing %d files to %s", len(files), final)
     try:
-        with zipfile.ZipFile(partial, "w", compression=zipfile.ZIP_DEFLATED, allowZip64=True, compresslevel=6) as zf:
+        with zipfile.ZipFile(partial, "w", compression=zipfile.ZIP_DEFLATED, allowZip64=True, compresslevel=6, strict_timestamps=False) as zf:
             for i, (path, arcname) in enumerate(files):
                 if should_stop is not None and should_stop():
                     raise BackupStopped()
@@ -422,7 +422,7 @@ def run_backup(
                     else:
                         zf.write(path, arcname)
                     total_bytes += path.stat().st_size
-                except (OSError, sqlite3.Error) as exc:
+                except (OSError, sqlite3.Error, ValueError) as exc:  # ValueError: 名前を UTF-8 で書けないファイル等
                     logger.warning("Data backup: cannot back up %s: %s", path, exc)
                     failed.append({"path": str(path), "reason": f"{type(exc).__name__}: {exc}"})
             manifest = {

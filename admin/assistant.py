@@ -32,7 +32,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from markdown_it import MarkdownIt
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from src.config import Config, with_reasoning_effort
 
@@ -276,6 +276,14 @@ def _chunk_text(chunk: Any) -> str:
 class ChatMessage(BaseModel):
     role: Literal["user", "assistant"]
     content: str = Field(max_length=MAX_MESSAGE_CHARS)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _clip_past_answer(cls, data):
+        """過去の回答が上限より長いときは切り詰めて受ける（長い回答の後の続きの質問が 422 にならないように）。"""
+        if isinstance(data, dict) and data.get("role") == "assistant" and isinstance(data.get("content"), str):
+            return {**data, "content": data["content"][:MAX_MESSAGE_CHARS]}
+        return data
 
 
 class ChatBody(BaseModel):

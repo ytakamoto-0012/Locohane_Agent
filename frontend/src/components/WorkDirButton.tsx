@@ -130,6 +130,8 @@ export function WorkDirButton({ disabled = false, blocked = false }: WorkDirButt
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    // 日本語変換中の Enter・矢印・Esc は変換の操作なので、候補の選択や設定に使わない。
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (e.key === 'ArrowDown' && suggestions.length > 0) {
       e.preventDefault();
       setHighlight((h) => (h + 1) % suggestions.length);

@@ -198,7 +198,7 @@ def _write_locked(path: Path, content: str, overwrite: bool) -> str:
         return f"Error: {path} is a binary file; Write only writes text files."
     try:
         _write_text(path, content, "utf-8", "\n")
-    except OSError as e:
+    except (OSError, UnicodeEncodeError) as e:
         return f"Error: could not write the file: {e}"
     logger.info("Write: %s (%d chars)", path, len(content))
     result: dict = {"path": str(path), "lines": content.count("\n") + (0 if content.endswith("\n") or not content else 1)}

@@ -16,6 +16,7 @@ common_data_dir = ./data/${instance} により data/<name>/ に置かれる（RE
 from __future__ import annotations
 
 import json
+import logging
 import re
 import shutil
 import socket
@@ -23,7 +24,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from src.config import PROJECT_ROOT, is_instance_overridable, load_config
+from src.fs_replace import replace_with_retry
 from admin.i18n import t as _t
+
+logger = logging.getLogger(__name__)
 
 # 末尾は \Z で比べる（$ は末尾の改行の前でも当たり、"name\n" を通してしまうため）。
 _NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}\Z")
@@ -261,7 +265,24 @@ def read_instance(instances_root: Path, name: str) -> InstanceMeta:
     path = instance_json_path(instances_root, name)
     if not path.is_file():
         raise InstanceError(_t("インスタンス {0!r} が見つかりません。", name))
-    data = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        return _parse_meta(name, json.loads(path.read_text(encoding="utf-8-sig")))
+    except (OSError, ValueError, TypeError, AttributeError) as exc:  # JSON の書き間違い・途中で切れたファイル等
+        raise InstanceError(_t("インスタンス {0!r} の instance.json を読めません: {1}", name, exc)) from exc
+
+
+def readable_instances(instances_root: Path) -> list[InstanceMeta]:
+    """instance.json を読めたインスタンスの一覧（名前順）。読めないものは警告を残して飛ばす（1件で全体を止めない）。"""
+    metas = []
+    for name in list_instance_names(instances_root):
+        try:
+            metas.append(read_instance(instances_root, name))
+        except InstanceError as exc:
+            logger.warning("Skipped an instance: %s", exc)
+    return metas
+
+
+def _parse_meta(name: str, data: dict) -> InstanceMeta:
     return InstanceMeta(
         name=name,
         display_name=data.get("display_name", name),
@@ -280,13 +301,20 @@ def read_instance(instances_root: Path, name: str) -> InstanceMeta:
 def write_instance(instances_root: Path, meta: InstanceMeta) -> None:
     path = instance_json_path(instances_root, meta.name)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(meta.to_json(), ensure_ascii=False, indent=2), encoding="utf-8")
+    # 書いている途中で止まっても instance.json を壊さないよう、同じフォルダに書いてから置き換える。
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(meta.to_json(), ensure_ascii=False, indent=2), encoding="utf-8")
+    replace_with_retry(tmp, path)
 
 
 def ensure_default_instance(instances_root: Path) -> InstanceMeta:
     """default インスタンスの instance.json が無ければ、app.bat と同じ 127.0.0.1:8000 で作る。"""
     if instance_json_path(instances_root, DEFAULT_INSTANCE_NAME).is_file():
-        return read_instance(instances_root, DEFAULT_INSTANCE_NAME)
+        try:
+            return read_instance(instances_root, DEFAULT_INSTANCE_NAME)
+        except InstanceError as exc:  # 管理ツールの起動は止めない（一覧に「設定エラー」で出る）
+            logger.warning("%s", exc)
+            return InstanceMeta(name=DEFAULT_INSTANCE_NAME, display_name="default")
     meta = InstanceMeta(
         name=DEFAULT_INSTANCE_NAME,
         display_name="default",
@@ -312,7 +340,7 @@ def is_port_available(host: str, port: int) -> bool:
 
 def suggest_port(instances_root: Path, host: str, exclude_ports: set[int], start: int = 8000) -> int:
     """8000以上で、既存インスタンス・除外ポート・実際のbind確認のいずれとも重ならない最小のポートを提案する。"""
-    used = {read_instance(instances_root, n).app_port for n in list_instance_names(instances_root)} - {0}
+    used = {m.app_port for m in readable_instances(instances_root)} - {0}
     used |= exclude_ports
     port = start
     while port in used or not is_port_available(host, port):
@@ -345,7 +373,11 @@ def _check_data_dir_conflict(instances_root: Path, config_ini_path: Path, *, nam
     for other_name in list_instance_names(instances_root):
         if other_name == name:
             continue
-        other_checkpoint_db = _effective_checkpoint_db(config_ini_path, overrides_path(instances_root, other_name), other_name)
+        try:
+            other_checkpoint_db = _effective_checkpoint_db(config_ini_path, overrides_path(instances_root, other_name), other_name)
+        except Exception as exc:  # noqa: BLE001 - 他のインスタンスの設定の間違いで、このインスタンスの起動・保存まで止めない
+            logger.warning("Skipped the data folder conflict check against instance %s (cannot read its settings): %s", other_name, exc)
+            continue
         if other_checkpoint_db == own_checkpoint_db:
             raise InstanceError(
                 _t("データ保存先がインスタンス {0!r} と重複しています（{1}）。[paths].common_data_dir を分けてください。", other_name, own_checkpoint_db)
@@ -373,7 +405,11 @@ def check_conflicts(
     for other_name in list_instance_names(instances_root):
         if other_name == name or kind == KIND_SKILL_LAB:
             continue
-        other_meta = read_instance(instances_root, other_name)
+        try:
+            other_meta = read_instance(instances_root, other_name)
+        except InstanceError as exc:
+            logger.warning("Skipped the port conflict check against instance %s: %s", other_name, exc)
+            continue
         if other_meta.is_skill_lab:
             continue
         if other_meta.app_host == app_host and other_meta.app_port == app_port:

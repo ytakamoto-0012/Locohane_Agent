@@ -70,10 +70,18 @@ class DocEditContext:
 def _plain_run_groups(para) -> list[list]:
     """段落の run を、置換対象にできる run（文字だけの run）が連続する塊ごとに分ける。
 
-    タブ・改行・フィールド等を含む run は塊の区切りとして扱い、それをまたぐ一致は置換しない。
+    タブ・改行・フィールド等を含む run と、run の間にあるハイパーリンク・変更履歴は塊の区切りとして扱い、
+    それをまたぐ一致は置換しない。
     """
+    separators = {qn(t) for t in ("w:hyperlink", "w:ins", "w:del", "w:moveFrom", "w:moveTo", "w:fldSimple", "w:sdt", "w:smartTag")}
     groups: list[list] = [[]]
     for run in para.runs:
+        previous = run._r.getprevious()
+        while previous is not None and previous.tag != qn("w:r"):
+            if previous.tag in separators and groups[-1]:
+                groups.append([])
+                break
+            previous = previous.getprevious()
         if is_plain_text_run(run._r):
             groups[-1].append(run)
         elif groups[-1]:

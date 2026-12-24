@@ -45,6 +45,11 @@ def _thread_note_author() -> str:
     return "main"
 
 
+def _clean_topic(topic: str) -> str:
+    """見出し（1行）に書ける topic にする。改行が入るとブロックとして読み戻せず、前の topic の本文に混ざる。"""
+    return re.sub(r"\s*[\r\n]+\s*", " ", topic.strip())
+
+
 @dataclass
 class _ThreadNoteBlock:
     topic: str
@@ -101,7 +106,7 @@ def write_thread_note(topic: str, content: str) -> str:
         The absolute path written to, the total characters of this topic and of the whole file.
         If topic/content is empty or writing fails, it returns an "Error: ..." string.
     """
-    topic_clean = topic.strip()
+    topic_clean = _clean_topic(topic)
     if not topic_clean:
         return "Error: topic is empty."
     if not content.strip():
@@ -220,7 +225,7 @@ def read_thread_note(topic: str) -> str:
     if not path.is_file():
         return "Error: there are no thread notes yet."
     text = path.read_text(encoding="utf-8", errors="replace")
-    topic_clean = topic.strip()
+    topic_clean = _clean_topic(topic)
     blocks = [b for b in _parse_thread_notes(text) if b.topic == topic_clean]
     if not blocks:
         return f'Error: topic "{topic_clean}" not found. Check with list_thread_notes.'

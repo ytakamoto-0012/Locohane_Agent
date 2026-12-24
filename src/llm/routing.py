@@ -835,6 +835,15 @@ async def _select_endpoint(
                 inherited_index,
                 model_labels[position],
             )
+        elif inherited_index is not None and _ENDPOINT_COOLDOWN_UNTIL.get((role, inherited_index), 0.0) > time.time():
+            # 継承した接続先への通信が失敗したばかり。また継承すると、やり直しても同じ接続先で失敗し続ける
+            logger.info(
+                "Endpoint selection: role=%s session_id=%r not inheriting index=%d from %s because it has just failed",
+                role,
+                session_id,
+                inherited_index,
+                inherit_from_role,
+            )
         elif inherited_index is not None and inherited_index < len(endpoints):
             _LAST_SELECTED_INDEX[state_key] = inherited_index
             logger.info(

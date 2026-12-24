@@ -59,6 +59,8 @@ export const ja = {
   'login.invalid': 'ユーザー名またはパスワードが正しくありません',
 
   'sidebar.rename': '名前を変更',
+  'sidebar.renameFailed': '名前を変更できませんでした。',
+  'sidebar.deleteFailed': '削除できませんでした。',
   'sidebar.renamePrompt': '会話の名前を変更',
   'sidebar.delete': '削除',
   'sidebar.deleteConfirm': '「{name}」を削除しますか？',
@@ -179,6 +181,7 @@ export const ja = {
   'ask.chooseFile': 'ファイルを選択',
   'ask.maxSize': '（最大 {size}MB）',
   'ask.uploading': 'アップロード中... {percent}%',
+  'ask.uploadFailed': 'アップロードできませんでした。もう一度選んでください。',
 
   'cad.kind.face': '面',
   'cad.kind.edge': 'エッジ',
@@ -924,6 +927,8 @@ const en: Record<MessageKey, string> = {
   'login.invalid': 'Incorrect username or password',
 
   'sidebar.rename': 'Rename',
+  'sidebar.renameFailed': 'Could not rename the conversation.',
+  'sidebar.deleteFailed': 'Could not delete the conversation.',
   'sidebar.renamePrompt': 'Rename conversation',
   'sidebar.delete': 'Delete',
   'sidebar.deleteConfirm': 'Delete "{name}"?',
@@ -1044,6 +1049,7 @@ const en: Record<MessageKey, string> = {
   'ask.chooseFile': 'Choose file',
   'ask.maxSize': ' (max {size} MB)',
   'ask.uploading': 'Uploading... {percent}%',
+  'ask.uploadFailed': 'Upload failed. Please choose the file again.',
 
   'cad.kind.face': 'Face',
   'cad.kind.edge': 'Edge',

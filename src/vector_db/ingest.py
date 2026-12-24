@@ -419,6 +419,17 @@ class ScanResult:
     total: int
     found_known: set[str]
     stopped: bool = False
+    # 一覧を読めなかったフォルダ・状態を取れなかったファイル（共有の一時的な切断・権限）。この下の取り込み済みの
+    # ファイルは、消えたのか読めないだけなのか分からないため、取り込んだ内容を消さない。
+    unreadable: tuple[str, ...] = ()
+
+    def missing(self, known: Collection[str]) -> list[str]:
+        """known のうち、フォルダから消えたと判断できるファイル（読めなかった場所の下のものは含めない）。"""
+        gone = sorted(set(known) - self.found_known)
+        if not self.unreadable:
+            return gone
+        places = [os.path.normcase(p).rstrip("\\/") for p in self.unreadable]
+        return [s for s in gone if not any(_is_same_or_inside(os.path.normcase(s), p) for p in places)]
 
     @property
     def over_limit(self) -> int:
@@ -536,7 +547,8 @@ class _PathFilter:
 
 
 def _read_directory(
-    directory: Path, recursive: bool, allowed: set[str], root: Path | None = None, path_filter: _PathFilter = _PathFilter()
+    directory: Path, recursive: bool, allowed: set[str], root: Path | None = None, path_filter: _PathFilter = _PathFilter(),
+    unreadable: list[str] | None = None,
 ) -> tuple[list[tuple[str, FileStat]], list[_Subdirectory]]:
     """directory 直下の取り込み対象のファイルと、たどるサブフォルダを返す（読めなければ空）。
 
@@ -547,15 +559,23 @@ def _read_directory(
         entries = list(os.scandir(directory))
     except OSError as e:
         logger.warning("vector_db ingest: cannot read folder: %s: %s", directory, e)
+        if unreadable is not None and not isinstance(e, (FileNotFoundError, NotADirectoryError)):
+            unreadable.append(str(directory))
         return [], []
     files: list[tuple[str, FileStat]] = []
     subdirectories: list[_Subdirectory] = []
     for entry in entries:
         path = Path(entry.path)
         try:
+            entry.path.encode("utf-8")  # 片割れのサロゲートを含む名前は DB にも埋め込みサーバーにも渡せない
             is_dir = entry.is_dir()
             st = entry.stat()
-        except OSError:
+        except UnicodeEncodeError:
+            logger.warning("vector_db ingest: skipping a file or folder whose name is not valid Unicode: %r", entry.path)
+            continue
+        except OSError as e:
+            if unreadable is not None and not isinstance(e, FileNotFoundError):
+                unreadable.append(entry.path)
             continue
         if is_dir:
             if recursive and not _is_hidden(path, st) and path_filter.allows_directory(root, path):
@@ -676,6 +696,7 @@ def scan_source_files(
     new_files: list[tuple[_Descending, str, FileStat]] = []
     total = 0
     stopped = False
+    unreadable: list[str] = []
 
     def stop_requested() -> bool:
         nonlocal stopped
@@ -702,14 +723,14 @@ def scan_source_files(
         directories = [(root, root) for root in reversed(roots)]
         while directories and not stop_requested():
             directory, root = directories.pop()
-            found, subdirectories = _read_directory(directory, recursive, allowed, root, path_filter)
+            found, subdirectories = _read_directory(directory, recursive, allowed, root, path_filter, unreadable)
             collect(found)
             directories.extend((d.path, root) for d in subdirectories if links.allow(d))
     else:
         pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="vector_db_scan")
         try:
             # 読んでいるフォルダごとの、そのフォルダを含む取り込み元フォルダ。
-            running = {pool.submit(_read_directory, root, recursive, allowed, root, path_filter): root for root in roots}
+            running = {pool.submit(_read_directory, root, recursive, allowed, root, path_filter, unreadable): root for root in roots}
             try:
                 while running:
                     # 応答の遅いフォルダを読んでいる間も、停止の求めに気づけるよう _STOP_POLL_SECONDS 秒ごとに見直す。
@@ -722,7 +743,7 @@ def scan_source_files(
                         collect(found)
                         for d in subdirectories:
                             if links.allow(d):
-                                running[pool.submit(_read_directory, d.path, recursive, allowed, root, path_filter)] = root
+                                running[pool.submit(_read_directory, d.path, recursive, allowed, root, path_filter, unreadable)] = root
             except BaseException:
                 for future in running:
                     future.cancel()
@@ -740,7 +761,7 @@ def scan_source_files(
         new_sorted = new_sorted[: max_files - len(selected)]
     selected += new_sorted
     selected.sort(key=lambda item: item[0].lower())
-    return ScanResult(selected, total, found_known, stopped)
+    return ScanResult(selected, total, found_known, stopped, tuple(unreadable))
 
 
 def list_source_files(
@@ -1107,6 +1128,10 @@ def _load_file(
     except (OSError, ExtractError, zipfile.BadZipFile) as e:
         _remove_dir(page_dir)
         return _Prepared(path, record, mode, "failed", reason=str(e))
+    except Exception as e:  # noqa: BLE001 - 壊れたファイルは1件の失敗として扱い、取り込み全体は止めない
+        logger.warning("vector_db ingest: unexpected error while reading %s", path, exc_info=True)
+        _remove_dir(page_dir)
+        return _Prepared(path, record, mode, "failed", reason=f"{type(e).__name__}: {e}")
     if not pages:
         _remove_dir(page_dir)
         page_dir = None
@@ -2266,7 +2291,7 @@ def _ingest(
         if not pipeline.stopped:
             # 停止したときは、未処理のファイルを「消えた」と誤って削除しないよう消さない。
             # 上限を超えて選ばれなかったファイルも、フォルダにある限り消さない（found_known で判定する）。
-            for source in sorted(set(known) - scan.found_known):
+            for source in scan.missing(known):
                 writer.remove(source)
         writer.finish()
     except BaseException:

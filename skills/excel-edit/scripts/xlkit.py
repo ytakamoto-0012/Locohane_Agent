@@ -260,6 +260,9 @@ def save(wb, path, *, new: bool = False) -> dict:
     from _lint import lint_sheet, sheet_summary
 
     path = Path(path).resolve()
+    if path.suffix.lower() not in (".xlsx", ".xlsm"):
+        # openpyxl は拡張子を見ずに xlsx の中身を書くため、.xls 等では Excel で開けないファイルになる
+        raise ValueError(f"Save to a .xlsx (or .xlsm) path, not {path.suffix or 'a path without an extension'}: {path}")
     # 同じ会話で xlkit が保存したファイルは、修正のためにスクリプトを実行し直した結果なので、
     # そのまま上書きする（バックアップも取らない。2026-11-07 evals xlkit run1: 修正の worker が
     # 自分の出力を new=False で9回上書きし、.bak が9個たまった）。ユーザーのファイルは今までどおり

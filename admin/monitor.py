@@ -639,7 +639,7 @@ def _parse_log_entries(path: Path, *, admin: bool = False) -> list[dict]:
     if stamp is not None:
         _LOG_ENTRY_CACHE[key] = (stamp, entries)
         while len(_LOG_ENTRY_CACHE) > _LOG_ENTRY_CACHE_MAX:
-            _LOG_ENTRY_CACHE.pop(next(iter(_LOG_ENTRY_CACHE)))
+            _LOG_ENTRY_CACHE.pop(next(iter(_LOG_ENTRY_CACHE)), None)
     return entries
 
 

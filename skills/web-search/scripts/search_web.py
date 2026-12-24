@@ -46,8 +46,15 @@ def _parse_domain_list(value: str) -> list[str]:
             raise ValueError(f"Specify domains as a JSON/Python list: {text!r}") from e
         if not isinstance(parsed, list):
             raise ValueError(f"Specify domains as a list: {text!r}")
-        return [str(item).strip() for item in parsed if str(item).strip()]
-    return [d.strip() for d in text.split(",") if d.strip()]
+        return [d for d in map(_normalize_domain, parsed) if d]
+    return [d for d in map(_normalize_domain, text.split(",")) if d]
+
+
+def _normalize_domain(value: object) -> str:
+    """"https://example.com/path"・"*.example.com" と書かれた指定をドメインだけにする（そのままだと何にも一致しない）。"""
+    text = str(value).strip().lower()
+    host = text.split("://", 1)[-1].split("/", 1)[0].split(":", 1)[0]
+    return host.removeprefix("*.").strip(".")
 
 
 def _domain_matches(netloc: str, domain: str) -> bool:
@@ -92,10 +99,14 @@ def main() -> int:
 
     max_results = min(max(args.max_results, 0), 20)
 
-    env_blocked = _parse_domain_list(os.environ.get("WEB_SEARCH_BLOCKED_DOMAINS", ""))
-    env_allowed = _parse_domain_list(os.environ.get("WEB_SEARCH_ALLOWED_DOMAINS", ""))
-    cli_excluded = _parse_domain_list(args.exclude_domains)
-    cli_included = _parse_domain_list(args.include_domains)
+    try:
+        env_blocked = _parse_domain_list(os.environ.get("WEB_SEARCH_BLOCKED_DOMAINS", ""))
+        env_allowed = _parse_domain_list(os.environ.get("WEB_SEARCH_ALLOWED_DOMAINS", ""))
+        cli_excluded = _parse_domain_list(args.exclude_domains)
+        cli_included = _parse_domain_list(args.include_domains)
+    except ValueError as e:
+        print(str(e), file=sys.stderr)
+        return 1
 
     # exclude系は.env設定とCLI指定の和集合、include系はCLI指定があればそちらを優先
     blocked_domains = list(dict.fromkeys(env_blocked + cli_excluded))[:MAX_DOMAIN_FILTER_ENTRIES]
@@ -144,15 +155,19 @@ def main() -> int:
         print(f"The Tavily API returned an error: {detail}\n{response.text}", file=sys.stderr)
         return 1
 
-    data = response.json()
-    raw_results = data.get("results", [])
+    try:
+        data = response.json()
+    except ValueError:  # 社内プロキシの案内ページ（HTML）等
+        print(f"The response of the Tavily API is not JSON: {response.text[:300]}", file=sys.stderr)
+        return 1
+    raw_results = data.get("results") or []
 
     # Tavily側のexclude_domains/include_domainsに加えて、ローカルでも同じルールを
     # 再適用する（Tavily側のフィルタ仕様変更・不具合があっても安全側に倒すための二重チェック）。
     filtered_results = []
     filtered_domain_count = 0
     for r in raw_results:
-        netloc = urlparse(r.get("url", "")).netloc
+        netloc = urlparse(r.get("url") or "").hostname or ""
         if allowed_domains and not any(_domain_matches(netloc, d) for d in allowed_domains):
             filtered_domain_count += 1
             continue

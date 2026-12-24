@@ -35,6 +35,7 @@ from pptx_common import (  # noqa: E402
     read_text_with_fallback,
     register_output_path,
     setup_utf8_stdio,
+    shape_type_or_none,
 )
 from office_theme import CHART_PALETTE, THEMES, resolve_theme  # noqa: E402
 from pptx import Presentation
@@ -67,6 +68,11 @@ UNSUPPORTED_DUPLICATE_TYPES = {
 def _text(value) -> str:
     """null を "None" と書かないための文字列化。"""
     return "" if value is None else str(value)
+
+
+def _rgb(value) -> RGBColor:
+    """"RRGGBB" / "#RRGGBB" を RGBColor にする。"""
+    return RGBColor.from_string(str(value).lstrip("#").upper())
 
 
 def _require(op: dict, key: str):
@@ -273,7 +279,7 @@ def op_set_notes(ctx: EditContext, op: dict) -> None:
 def op_replace_picture(ctx: EditContext, op: dict) -> None:
     slide = ctx.get_slide(_require(op, "slide"))
     shape = _get_shape(slide, _require(op, "shape_index"))
-    if shape.shape_type != MSO_SHAPE_TYPE.PICTURE:
+    if shape_type_or_none(shape) != MSO_SHAPE_TYPE.PICTURE:
         raise ValueError(f"shape_index {op['shape_index']} is not an image")
     image_path = _require(op, "image_path")
     image_file = Path(str(image_path))
@@ -318,7 +324,7 @@ def op_crop_picture(ctx: EditContext, op: dict) -> None:
     """
     slide = ctx.get_slide(_require(op, "slide"))
     shape = _get_shape(slide, _require(op, "shape_index"))
-    if shape.shape_type != MSO_SHAPE_TYPE.PICTURE:
+    if shape_type_or_none(shape) != MSO_SHAPE_TYPE.PICTURE:
         raise ValueError(f"shape_index {op['shape_index']} is not an image")
 
     values = {key: op.get(key) for key in _CROP_KEYS}
@@ -445,7 +451,7 @@ def _style_text_frame(
             paragraph.alignment = _ALIGN_MAP[align]
         for run in paragraph.runs:
             if text_color:
-                run.font.color.rgb = RGBColor.from_string(text_color)
+                run.font.color.rgb = _rgb(text_color)
             if bold is not None:
                 run.font.bold = bold
             if italic is not None:
@@ -524,16 +530,16 @@ def op_set_shape_style(ctx: EditContext, op: dict) -> None:
                 cell = table.cell(r, c)
                 if fill_color:
                     cell.fill.solid()
-                    cell.fill.fore_color.rgb = RGBColor.from_string(fill_color)
+                    cell.fill.fore_color.rgb = _rgb(fill_color)
                 _style_text_frame(
                     cell.text_frame, text_color, bold, font_size_pt, italic=italic, underline=underline, font_name=font_name, align=align
                 )
     else:
         if fill_color:
             shape.fill.solid()
-            shape.fill.fore_color.rgb = RGBColor.from_string(fill_color)
+            shape.fill.fore_color.rgb = _rgb(fill_color)
         if border_color:
-            shape.line.color.rgb = RGBColor.from_string(border_color)
+            shape.line.color.rgb = _rgb(border_color)
         if any([text_color, bold is not None, italic is not None, underline is not None, font_size_pt, font_name, align]):
             if not shape.has_text_frame:
                 raise ValueError(f"shape_index {op['shape_index']} is a shape that cannot hold text")
@@ -571,6 +577,20 @@ def op_set_shape_position(ctx: EditContext, op: dict) -> None:
 _R_NS_PREFIX = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 
 
+def _copy_background(new_slide, source_slide, rid_map: dict) -> None:
+    """スライド固有の背景（p:bg）を写す。無いと、濃い背景に白い文字のスライドが白地に白い文字になる。"""
+    background = source_slide._element.cSld.find(qn("p:bg"))
+    if background is None:
+        return
+    new_background = copy.deepcopy(background)
+    _remap_relationships(new_background, new_slide, source_slide, rid_map)
+    c_sld = new_slide._element.cSld
+    existing = c_sld.find(qn("p:bg"))
+    if existing is not None:
+        c_sld.remove(existing)
+    c_sld.insert(0, new_background)
+
+
 def _copy_shape_into(new_slide, source_slide, shape, rid_map: dict) -> None:
     """shape の XML をコピーし、中の関係の参照（r:id / r:embed 等）を新しいスライドの関係へ張り直す。
 
@@ -579,6 +599,12 @@ def _copy_shape_into(new_slide, source_slide, shape, rid_map: dict) -> None:
     ファイルになっていた。同じ画像・リンク先は元のスライドと共有する。
     """
     new_el = copy.deepcopy(shape._element)
+    _remap_relationships(new_el, new_slide, source_slide, rid_map)
+    new_slide.shapes._spTree.append(new_el)
+
+
+def _remap_relationships(new_el, new_slide, source_slide, rid_map: dict) -> None:
+    """new_el の中の関係の参照（r:id / r:embed 等）を、新しいスライドの関係へ張り直す。"""
     src_part, dst_part = source_slide.part, new_slide.part
     for node in new_el.iter():
         for attr, value in list(node.attrib.items()):
@@ -593,7 +619,6 @@ def _copy_shape_into(new_slide, source_slide, shape, rid_map: dict) -> None:
                 else:
                     rid_map[value] = dst_part.relate_to(rel.target_part, rel.reltype)
             node.set(attr, rid_map[value])
-    new_slide.shapes._spTree.append(new_el)
 
 
 def _duplicate_slide_once(prs: Presentation, source_slide):
@@ -616,8 +641,9 @@ def _duplicate_slide_once(prs: Presentation, source_slide):
         shape._element.getparent().remove(shape._element)
 
     rid_map: dict[str, str] = {}
+    _copy_background(new_slide, source_slide, rid_map)
     for shape in source_slide.shapes:
-        if shape.shape_type in UNSUPPORTED_DUPLICATE_TYPES:
+        if shape_type_or_none(shape) in UNSUPPORTED_DUPLICATE_TYPES:
             raise ValueError(
                 f"The source slide contains an unsupported shape type ({shape.shape_type}, name={shape.name!r})"
                 ", so it cannot be duplicated (charts/OLE/video/SmartArt/groups are not supported)"
@@ -627,7 +653,8 @@ def _duplicate_slide_once(prs: Presentation, source_slide):
         _copy_shape_into(new_slide, source_slide, shape, rid_map)
 
     if source_slide.has_notes_slide:
-        notes_text = source_slide.notes_slide.notes_text_frame.text
+        notes_frame = source_slide.notes_slide.notes_text_frame
+        notes_text = notes_frame.text if notes_frame is not None else ""
         if notes_text.strip():
             new_slide.notes_slide.notes_text_frame.text = notes_text
 
@@ -785,6 +812,9 @@ def main() -> int:
     if template_path.is_dir():
         print(f"The specified path is a directory (files only): {args.template_path}", file=sys.stderr)
         return 1
+    if output_path.suffix.lower() not in (".pptx", template_path.suffix.lower()):
+        print(f"Make the extension of the output path .pptx: {args.output_path}", file=sys.stderr)
+        return 1
     if template_path.resolve() == output_path.resolve() and not args.overwrite:
         print(
             "Saving to the same path as the template is allowed only with --overwrite. "
@@ -833,7 +863,7 @@ def main() -> int:
             return 1
         try:
             handler(ctx, op)
-        except (ValueError, TypeError, KeyError, AttributeError) as e:
+        except (ValueError, TypeError, KeyError, AttributeError, OSError) as e:  # OSError: 画像として読めないファイル等
             print(f"Failed to apply operation {i + 1} ({op_name}): {e}", file=sys.stderr)
             return 1
         if op_name in _SLIDE_CONTENT_OPS:

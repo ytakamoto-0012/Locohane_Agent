@@ -286,7 +286,7 @@ def propose(
         "analysis": str(data.get("analysis", "")),
         "edits": data.get("edits") or [],
         # 旧形式（case_problems）で答えるモデルもあるので、両方読む
-        "blockers": _blockers((data.get("blockers") or []) + (data.get("case_problems") or []), known_cases),
+        "blockers": _blockers([x for key in ("blockers", "case_problems") if isinstance(data.get(key), list) for x in data[key]], known_cases),
     }
 
 
@@ -480,7 +480,7 @@ def apply_edits(
                 else:
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_text(content, encoding="utf-8")
-        except OSError as e:
+        except (OSError, ValueError) as e:  # ValueError: UTF-8 で書けない壊れた文字
             for path, backup in backups.items():
                 if backup is None:
                     path.unlink(missing_ok=True)

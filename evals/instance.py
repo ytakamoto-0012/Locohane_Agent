@@ -97,7 +97,7 @@ def _ini_value(section: str, key: str) -> str | None:
     from src.config import DEFAULT_CONFIG_PATH
 
     parser = configparser.ConfigParser(interpolation=None)
-    parser.read(DEFAULT_CONFIG_PATH, encoding="utf-8")
+    parser.read(DEFAULT_CONFIG_PATH, encoding="utf-8-sig")
     return parser.get(section, key, fallback=None)
 
 

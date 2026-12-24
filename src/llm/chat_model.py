@@ -22,6 +22,7 @@ from langchain_openai import ChatOpenAI
 from .. import media
 from ..config import Config
 from ..http_tls import shared_ssl_context
+from ..surrogates import clean_surrogates_deep
 from .dialect import _warn_once, build_extra_body, extract_reasoning, history_reasoning_keys, last_user_turn_index
 from .diagnostics import (
     _DebugResponseLogger,
@@ -115,6 +116,14 @@ class ChatLlamaCpp(ChatOpenAI):
     slot_reservation_token: int | None = None
 
     def _get_request_payload(self, input_: Any, *, stop: list[str] | None = None, **kwargs: Any) -> dict:
+        """送信する本体。片割れのサロゲートがあると送信できず会話が以後ずっと失敗するため、最後に取り除く。"""
+        payload = self._build_request_payload(input_, stop=stop, **kwargs)
+        for key in ("messages", "tools"):
+            if payload.get(key):
+                payload[key] = clean_surrogates_deep(payload[key])
+        return payload
+
+    def _build_request_payload(self, input_: Any, *, stop: list[str] | None = None, **kwargs: Any) -> dict:
         """動画・音声の展開と、思考レベルの差し替え、reasoning_preserve 有効時の履歴の thinking の載せ直しを行う。
 
         会話履歴の動画・音声の参照は、ここで実際の中身（base64）へ展開する（src/media.py 参照）。

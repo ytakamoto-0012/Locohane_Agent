@@ -13,6 +13,7 @@ import time
 import uuid
 
 from . import _dispatch_agent_job
+from ..skills import read_text_lenient
 from . import _state
 from ._dispatch_agent_job import _DispatchAgentJob, _dispatch_agent_job_started_message, _finalize_dispatch_agent_job_result, _purge_stale_dispatch_agent_jobs, _run_dispatch_agent_job
 from ._path_memory_helpers import _resolve_path_memory_tokens_in_text
@@ -129,7 +130,7 @@ def _task_with_orchestrator_skill_hint(task: str, orchestrator_skill: str) -> tu
             f"Error: SKILL.md of orchestrator skill '{orchestrator_skill}' not found. "
             "The skill name is very likely wrong."
         )
-    content = skill_md.read_text(encoding="utf-8")
+    content = read_text_lenient(skill_md)
     return f"[Orchestrator skill: {orchestrator_skill}]\n{content}\n\n{task}", None
 
 @tool

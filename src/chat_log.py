@@ -89,7 +89,7 @@ def append_resume_marker(log_path: Path) -> None:
     """
     log_path.parent.mkdir(parents=True, exist_ok=True)
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    with log_path.open("a", encoding="utf-8") as f:
+    with log_path.open("a", encoding="utf-8", errors="replace") as f:
         f.write(f"----- resumed {timestamp} -----\n\n")
 
 
@@ -111,7 +111,7 @@ def append_turn(
     """
     log_path.parent.mkdir(parents=True, exist_ok=True)
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    with log_path.open("a", encoding="utf-8") as f:
+    with log_path.open("a", encoding="utf-8", errors="replace") as f:
         f.write(f"[{timestamp}] USER: {user_text}\n")
         f.write(f"[{timestamp}] AI: {ai_text}\n")
         if token_usage_cumulative is not None:

@@ -140,6 +140,32 @@ def _decode_zip_name(info: zipfile.ZipInfo) -> str:
     return info.filename
 
 
+def _decode_tar_name(name: str) -> str:
+    """UTF-8 でない tar のファイル名（tarfile は読めないバイトを代用文字にする）を cp932 で読み直す。
+
+    代用文字のままだと、JSON の出力も展開先のファイル名もエンコードできずに失敗する。
+    """
+    try:
+        name.encode("utf-8")
+        return name
+    except UnicodeEncodeError:
+        raw = name.encode("utf-8", "surrogateescape")
+    try:
+        return raw.decode("cp932")
+    except UnicodeDecodeError:
+        return raw.decode("utf-8", "replace")
+
+
+def _from_timestamp(mtime: float) -> datetime | None:
+    """tar の更新時刻。無い・Windows で表せない（1970年より前や桁あふれ）なら None。"""
+    if not mtime:
+        return None
+    try:
+        return datetime.fromtimestamp(mtime)
+    except (OSError, OverflowError, ValueError):
+        return None
+
+
 def _detect_single_file_format(path: Path) -> str | None:
     with open(path, "rb") as f:
         head = f.read(6)
@@ -260,11 +286,11 @@ class Archive:
         elif not (member.isfile() or member.isdir()):
             reason = "special files (devices, FIFOs) are not extracted"
         return Entry(
-            name=member.name,
+            name=_decode_tar_name(member.name),
             is_dir=member.isdir(),
             size=member.size if member.isfile() else None,
             compressed_size=None,
-            modified=datetime.fromtimestamp(member.mtime) if member.mtime else None,
+            modified=_from_timestamp(member.mtime),
             unsupported_reason=reason,
             open=lambda: tf.extractfile(member),
         )

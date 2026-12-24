@@ -45,7 +45,7 @@ def _unlock(f) -> None:
     try:
         f.seek(0)
         msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
-    except OSError:
+    except (OSError, ValueError):  # ValueError は既に閉じているとき（終了時の atexit）
         pass
     finally:
         f.close()

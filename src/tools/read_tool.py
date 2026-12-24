@@ -7,7 +7,7 @@ from pathlib import Path
 import json
 import logging
 
-from ._duplicate_guard import _check_file_tools_duplicate
+from ._duplicate_guard import _check_file_tools_duplicate, mtime_ns
 from ._file_tools_common import detect_stream_encoding, format_size, iter_text_lines, looks_binary, read_text_with_fallback, split_text_lines
 from ._file_tools_limits import Deadline, FileToolsLimits, current_limits
 from ._path_memory_helpers import _register_path_memory, suggest_from_path_memory
@@ -170,7 +170,7 @@ def read_tool(file_path: str, offset: int = 0, limit: int = 10) -> str:
     path, error = _resolve_file_tools_path(file_path)
     if error:
         return f"Error: {error}"
-    dup_error = _check_file_tools_duplicate("Read", f"Read\x00{path}\x00{offset}\x00{limit}")
+    dup_error = _check_file_tools_duplicate("Read", f"Read\x00{path}\x00{offset}\x00{limit}\x00{mtime_ns(path)}")
     if dup_error:
         return dup_error
     try:

@@ -385,7 +385,7 @@ def parse(text: str) -> IniCatalog:
 
 def parse_file(path: Path) -> IniCatalog:
     """config.ini ファイルを読んで parse() する。mtime も埋める。"""
-    text = path.read_text(encoding="utf-8")
+    text = path.read_text(encoding="utf-8-sig")
     catalog = parse(text)
     return IniCatalog(keys=catalog.keys, mtime=path.stat().st_mtime)
 

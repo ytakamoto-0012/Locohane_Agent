@@ -60,7 +60,8 @@ def append(log_path: Path, entry: dict) -> None:
     log_path.parent.mkdir(parents=True, exist_ok=True)
     record = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), **entry}
     line = json.dumps(record, ensure_ascii=False)
-    with open(log_path, "a", encoding="utf-8") as f:
+    # 壊れた文字（片割れのサロゲート）が混ざっても、変更そのものを失敗にしない。
+    with open(log_path, "a", encoding="utf-8", errors="backslashreplace") as f:
         f.write(line + "\n")
 
 
@@ -68,7 +69,7 @@ def read_recent(log_path: Path, limit: int = 200, instance: str | None = None) -
     """直近のログを新しい順に最大 limit 件返す。壊れた行はスキップする。"""
     if not log_path.is_file():
         return []
-    lines = log_path.read_text(encoding="utf-8").splitlines()
+    lines = log_path.read_text(encoding="utf-8", errors="replace").split("\n")
     entries: list[dict] = []
     for line in reversed(lines):
         if not line.strip():
@@ -76,6 +77,8 @@ def read_recent(log_path: Path, limit: int = 200, instance: str | None = None) -
         try:
             entry = json.loads(line)
         except json.JSONDecodeError:
+            continue
+        if not isinstance(entry, dict):
             continue
         if instance is not None and entry.get("instance") != instance:
             continue

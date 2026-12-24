@@ -10,10 +10,9 @@ from pathlib import Path
 from .. import skill_drafts
 from ..skills import read_text_lenient
 from . import _state
-from ._duplicate_guard import _check_file_tools_duplicate
+from ._duplicate_guard import _check_file_tools_duplicate, mtime_ns
 from ._path_memory_helpers import _PATH_MEMORY_TOKEN_RE, _resolve_path_memory_token
 from ._safe_path import _missing_skill_prefix_hint, _safe_path
-from .read_skill import _mtime_ns
 
 logger = logging.getLogger(__name__)
 
@@ -80,7 +79,7 @@ def read_skill_file(relative_path: str) -> str:
         # web-search の scripts/.env（API キー）等。スクリプトが実行時に読むためのもので、
         # LLM が読む必要は無い（読むと会話ログ・回答へ漏れうる）。
         return f"Error: {relative_path} is a secrets file (.env) and cannot be read."
-    dup_error = _check_file_tools_duplicate("read_skill_file", f"read_skill_file\x00{path}\x00{_mtime_ns(path)}")
+    dup_error = _check_file_tools_duplicate("read_skill_file", f"read_skill_file\x00{path}\x00{mtime_ns(path)}")
     if dup_error:
         return dup_error
     logger.info("read_skill_file: %s", relative_path)

@@ -123,7 +123,7 @@ class Worker:
     # --- テーマの列挙 -----------------------------------------------------
 
     def _lab_names(self) -> list[str]:
-        return [n for n in inst.list_instance_names(self.instances_root) if inst.read_instance(self.instances_root, n).is_skill_lab]
+        return [m.name for m in inst.readable_instances(self.instances_root) if m.is_skill_lab]
 
     def _assigned(self, data: dict) -> bool:
         lab = data.get("lab")

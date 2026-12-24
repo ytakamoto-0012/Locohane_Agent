@@ -57,7 +57,9 @@ from pathlib import Path
 
 import yaml
 
+from .fs_replace import replace_with_retry
 from .skills import _split_frontmatter_text
+from .surrogates import clean_surrogates
 
 logger = logging.getLogger(__name__)
 
@@ -1224,12 +1226,30 @@ def _find_memory(memory_root: Path, name: str, owner: str | None = None) -> Memo
         return None
     cat = _catalog(memory_root)
     cat.refresh()
-    return cat.by_name.get((owner, name))
+    found = cat.by_name.get((owner, name))
+    if found is not None:
+        return found
+    # Windows のファイル名は大文字・小文字を区別しない。別の名前とみなすと、作成・コピーが既存のファイルを上書きして消す
+    folded = name.casefold()
+    return next((m for (o, n), m in cat.by_name.items() if o == owner and n.casefold() == folded), None)
 
 
 def find_memory(memory_root: Path, name: str, owner: str | None = None) -> Memory | None:
     """owner のフォルダ（None なら共通）にある name のメモリー。無ければ None（公開範囲は見ない）。"""
     return _find_memory(memory_root, name, owner)
+
+
+def _write_text(path: Path, text: str) -> None:
+    """path へ UTF-8 で書く。同じフォルダの一時ファイルに書いてから置き換える（途中で失敗しても元の内容が残る）。"""
+    data = clean_surrogates(text).replace("\r\n", "\n").replace("\n", os.linesep).encode("utf-8")
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.stem[:40]}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        replace_with_retry(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 def _rebuild_scope_index(memory_root: Path, owner: str | None) -> None:
@@ -1250,7 +1270,7 @@ def _rebuild_scope_index(memory_root: Path, owner: str | None) -> None:
             entry = f"- [{mem.memory_type}] {mem.name}{flag}: {mem.description}"
             lines.append(entry[:_INDEX_ENTRY_MAX_CHARS])
     root.mkdir(parents=True, exist_ok=True)
-    (root / _INDEX_FILENAME).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    _write_text(root / _INDEX_FILENAME, "\n".join(lines) + "\n")
 
 
 def pinned_memories(memory_root: Path) -> list[Memory]:
@@ -1336,7 +1356,8 @@ def create_memory(
     )
     ensure_dirs(memory_root, owner)
     now = _now()
-    path.write_text(
+    _write_text(
+        path,
         _serialize(
             name,
             description.strip(),
@@ -1350,7 +1371,6 @@ def create_memory(
             # private を明示して作るのは人（設定ダッシュボード）だけ。AI の更新で共有に戻らないよう印を付ける。
             visibility_pinned=visibility == "private",
         ),
-        encoding="utf-8",
     )
     rebuild_index(memory_root, owner)
     _note_write(name)
@@ -1515,7 +1535,8 @@ def _rewrite(
         created = frontmatter.get("created") if frontmatter else None
     path = _safe_memory_path(memory_root, memory_type, mem.name, mem.owner)
     ensure_dirs(memory_root, mem.owner)
-    path.write_text(
+    _write_text(
+        path,
         _serialize(
             mem.name,
             description,
@@ -1530,7 +1551,6 @@ def _rewrite(
             visibility_pinned=pin,
             in_system_prompt=mem.in_system_prompt,
         ),
-        encoding="utf-8",
     )
     if path != mem.path:
         _remove_file(memory_root, mem.path)
@@ -1655,7 +1675,7 @@ def set_in_system_prompt(memory_root: Path, mems: list[Memory], value: bool) -> 
                 frontmatter.pop("in_system_prompt", None)
             header = yaml.safe_dump(frontmatter, allow_unicode=True, sort_keys=False)
             mem.path.parent.mkdir(parents=True, exist_ok=True)
-            mem.path.write_text(f"---\n{header}---\n\n{body.rstrip()}\n", encoding="utf-8")
+            _write_text(mem.path, f"---\n{header}---\n\n{body.rstrip()}\n")
         except FileNotFoundError:
             failed.append((mem.owner, mem.name, "not found"))
             continue
@@ -1718,7 +1738,8 @@ def copy_memory(
     )
     ensure_dirs(memory_root, owner)
     now = _now()
-    path.write_text(
+    _write_text(
+        path,
         _serialize(
             mem.name,
             mem.description,
@@ -1733,7 +1754,6 @@ def copy_memory(
             visibility_pinned=owner is not None and mem.visibility_pinned,
             in_system_prompt=mem.in_system_prompt,
         ),
-        encoding="utf-8",
     )
     _catalog_touch(memory_root)
     if rebuild:

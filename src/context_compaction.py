@@ -429,7 +429,7 @@ async def force_write_thread_note(
                 result_text = "Error: failed to write to the thread note."
             else:
                 written_topics.append(topic)
-        tool_messages.append(ToolMessage(content=result_text, tool_call_id=call.get("id", "")))
+        tool_messages.append(ToolMessage(content=result_text, tool_call_id=call.get("id") or ""))
 
     if not written_topics:
         # 1件も書けていない。履歴に無意味なやり取りを残さず、従来の見送りへ

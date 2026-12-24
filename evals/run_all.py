@@ -144,7 +144,7 @@ def _run_one(case_path: Path, instance_name: str, extra_args: list[str] | None =
     case = load_case(case_path)
     # 既定（[skill_lab] case_timeout_seconds）より短くはしない。0 は無制限（時間がかかっても完遂させる）
     default = _case_timeout_default(instance_name)
-    timeout = None if default == 0 else max(case.timeout_seconds or 0, default)
+    timeout = None if default == 0 or case.timeout_seconds == 0 else max(case.timeout_seconds or 0, default)
     # 会話の制限時間は run_case.py 自身が守り、時間切れでもそこまでの記録を返す。ここでの強制停止は、後始末・判定の時間を
     # 足した保険（以前はここで止めて記録が空になり、スキル研究室の AI 修正が時間切れの原因を調べられなかった）。
     proc = subprocess.run(
@@ -167,7 +167,7 @@ def _run_one(case_path: Path, instance_name: str, extra_args: list[str] | None =
             "detail": f"標準出力が空でした（終了コード {proc.returncode}）。",
         }
     try:
-        return json.loads(stdout.splitlines()[-1])
+        return json.loads(stdout.rsplit("\n", 1)[-1])  # splitlines() は JSON の文字列の中の U+2028・U+0085 でも切ってしまう
     except json.JSONDecodeError as e:
         return {
             "case_id": case_path.stem,

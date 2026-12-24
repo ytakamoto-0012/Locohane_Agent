@@ -14,6 +14,7 @@ import regex
 
 from ._duplicate_guard import _check_file_tools_duplicate
 from ._file_tools_common import (
+    expand_braces,
     format_size,
     glob_regex,
     is_link_dir,
@@ -106,14 +107,22 @@ class _Walk:
         # 相対パスと比べ、`**/` は0個以上のフォルダとして扱う（`**/*.py` はどの階層の .py にも、`**/tests/*.py` は
         # どの階層の tests の中にも一致する）。以前は `**/*.py` をファイル名と比べて何にも一致せず、
         # 「一致なし」と誤って結論させていた。
-        normalized = normalize_glob(glob)
-        self.glob = normalized
-        self.glob_has_dir = "/" in normalized
-        self.glob_re = glob_regex(normalized) if self.glob_has_dir else None
+        # `*.{ts,tsx}` は Glob と同じくシェル風の選択として展開する（展開しないと1件も一致しない）
+        globs = [g for g in map(normalize_glob, expand_braces(glob)) if g]
+        self.glob_matchers = [(g, glob_regex(g) if "/" in g else None) for g in globs]
         self.exclude_names = exclude_names
         self.exclude_paths = exclude_paths
         self.deadline = deadline
         self.stopped = False
+
+    def _matches_glob(self, entry: os.DirEntry) -> bool:
+        for pattern, path_re in self.glob_matchers:
+            if path_re is None:
+                if fnmatch.fnmatch(entry.name, pattern):
+                    return True
+            elif path_re.match(os.path.relpath(entry.path, self.base).replace("\\", "/")):
+                return True
+        return False
 
     def __iter__(self) -> Iterator[tuple[Path, int]]:
         stack = [str(self.base)]
@@ -140,13 +149,8 @@ class _Walk:
                             continue
                         subdirs.append(entry.path)
                         continue
-                    if self.glob:
-                        if self.glob_re is not None:
-                            relative = os.path.relpath(entry.path, self.base).replace("\\", "/")
-                            if not self.glob_re.match(relative):
-                                continue
-                        elif not fnmatch.fnmatch(entry.name, self.glob):
-                            continue
+                    if self.glob_matchers and not self._matches_glob(entry):
+                        continue
                     try:
                         if not entry.is_file():
                             continue
@@ -224,6 +228,8 @@ def grep_search(
         hint = suggest_similar_dir(base)
         raise ValueError(f"Search target path not found: {base}{hint}")
 
+    context = max(context, 0)
+    head_limit = max(head_limit, 1)
     limits = limits or FileToolsLimits()
     deadline = Deadline(limits.search_time_limit_seconds)
     resolved_base = base.resolve()
@@ -303,9 +309,11 @@ def grep_search(
         counts_out.append({"path": path_str, "count": len(match_line_indexes)})
 
         if output_mode == "content":
+            next_line = 0  # 近い一致どうしで前後の行が重なっても、同じ行を2回返さない
             for idx in match_line_indexes:
-                start = max(0, idx - context)
+                start = max(next_line, idx - context)
                 end = min(len(lines), idx + context + 1)
+                next_line = end
                 for i in range(start, end):
                     matches_out.append({"path": path_str, "line": i + 1, "text": lines[i]})
             if len(matches_out) > head_limit:

@@ -15,10 +15,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import lzma
 import os
 import sys
+import tarfile
 import traceback
+import uuid
 import zipfile
+import zlib
 from pathlib import Path
 
 from _common import Archive, ArchiveError, archive_stem, register_output_path, safe_relative_path, setup_utf8_stdio
@@ -101,6 +105,13 @@ def main() -> int:
 
         try:
             dest.mkdir(parents=True, exist_ok=True)
+        except (FileExistsError, NotADirectoryError):
+            # 拡張子の無いアーカイブ（既定の展開先がアーカイブ自身と同名になる）や、同名のファイルがある場合
+            print(
+                f"A file with the same name as the destination folder exists: {dest}. Specify another folder with --dest.",
+                file=sys.stderr,
+            )
+            return 1
         except PermissionError as e:
             print(
                 f"Cannot write to the destination folder: {dest} ({e}). "
@@ -124,7 +135,11 @@ def main() -> int:
                 continue
             target = dest / rel
             if entry.is_dir:
-                target.mkdir(parents=True, exist_ok=True)
+                try:
+                    target.mkdir(parents=True, exist_ok=True)
+                except (FileExistsError, NotADirectoryError):
+                    skipped.append({"name": entry.name, "reason": "a file with the same name already exists"})
+                    continue
                 dir_count += 1
                 continue
             if target.exists() and not args.overwrite:
@@ -133,12 +148,19 @@ def main() -> int:
             if target.is_dir():
                 skipped.append({"name": entry.name, "reason": "a folder with the same name already exists"})
                 continue
-            target.parent.mkdir(parents=True, exist_ok=True)
             try:
-                with entry.open() as src, open(target, "wb") as dst:
+                target.parent.mkdir(parents=True, exist_ok=True)
+            except (FileExistsError, NotADirectoryError):
+                skipped.append({"name": entry.name, "reason": "a file exists where its parent folder should be"})
+                continue
+            # 同じフォルダの一時ファイルへ書いてから置き換える（--overwrite の途中で失敗しても、元のファイルを失わない）
+            partial = target.with_name(f"{uuid.uuid4().hex[:12]}.partial")
+            try:
+                with entry.open() as src, open(partial, "wb") as dst:
                     written_bytes += _copy_limited(src, dst, limit - written_bytes)
+                os.replace(partial, target)
             except _LimitExceeded:
-                target.unlink(missing_ok=True)
+                partial.unlink(missing_ok=True)
                 print(
                     f"Stopped because the extracted size exceeded the limit ({args.max_total_mb:g} MB). "
                     f"{extracted} files were extracted to {dest} (the file being written was removed). "
@@ -148,28 +170,30 @@ def main() -> int:
                 return 1
             except RuntimeError as e:
                 # zipfile は暗号化 zip のパスワード違いを RuntimeError("Bad password ...") で知らせる
-                target.unlink(missing_ok=True)
+                partial.unlink(missing_ok=True)
                 if "password" in str(e).lower():
                     print(f"The password is wrong: {e}", file=sys.stderr)
                     return 1
                 raise
             except NotImplementedError as e:
-                target.unlink(missing_ok=True)
+                partial.unlink(missing_ok=True)
                 print(
                     f"This zip uses an unsupported compression/encryption method (e.g. AES encryption): {e}",
                     file=sys.stderr,
                 )
                 return 1
             except PermissionError as e:
-                target.unlink(missing_ok=True)
+                partial.unlink(missing_ok=True)
                 print(
                     f"Cannot write to {target} ({e}). Specify a folder under the working directory with --dest.",
                     file=sys.stderr,
                 )
                 return 1
-            except (zipfile.BadZipFile, EOFError, OSError) as e:
-                target.unlink(missing_ok=True)
-                skipped.append({"name": entry.name, "reason": f"failed to extract (the archive may be broken): {e}"})
+            except (zipfile.BadZipFile, tarfile.TarError, zlib.error, lzma.LZMAError, EOFError, OSError) as e:
+                partial.unlink(missing_ok=True)
+                # ZipCrypto の照合は1バイトだけなので、違うパスワードでも約1/256で通り、展開や CRC の検査で失敗する
+                cause = "the password may be wrong, or the archive may be broken" if entry.encrypted else "the archive may be broken"
+                skipped.append({"name": entry.name, "reason": f"failed to extract ({cause}): {e}"})
                 continue
             _set_mtime(target, entry)
             extracted += 1

@@ -8,6 +8,7 @@ export function AskFileDropzone() {
   const { t } = useI18n();
   const [uploading, setUploading] = useState(false);
   const [progress, setProgress] = useState(0);
+  const [failed, setFailed] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   if (!askUser || askUser.spec.type !== 'file') return null;
@@ -17,6 +18,7 @@ export function AskFileDropzone() {
   const handleFiles = (files: FileList | null) => {
     if (!files || files.length === 0 || uploading) return;
     setUploading(true);
+    setFailed(false);
     setProgress(0);
 
     const fileList = Array.from(files);
@@ -32,6 +34,7 @@ export function AskFileDropzone() {
 
     Promise.all(promises)
       .then((fileRefs) => askUser.callback(fileRefs))
+      .catch(() => setFailed(true))
       .finally(() => {
         setUploading(false);
         setProgress(0);
@@ -59,6 +62,7 @@ export function AskFileDropzone() {
         {t('ask.chooseFile')}
       </button>
       {uploading ? <span>{t('ask.uploading', { percent: Math.round(progress) })}</span> : null}
+      {failed ? <span role="alert">{t('ask.uploadFailed')}</span> : null}
     </div>
   );
 }

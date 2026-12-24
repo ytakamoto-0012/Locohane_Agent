@@ -57,6 +57,7 @@ from evals.headless_ui import patch_ask_relay  # noqa: E402
 from evals.instance import apply_instance, llm_env_from_instance, resolve_instance_name  # noqa: E402
 from evals import output_inspect, temp_dirs  # noqa: E402
 from src.memory_recall import is_recall_message  # noqa: E402
+from src.surrogates import clean_surrogates_deep  # noqa: E402
 from evals.timing_callbacks import LatencyCallbackHandler  # noqa: E402
 
 
@@ -962,7 +963,8 @@ def main() -> int:
             "detail": f"{type(e).__name__}: {e}",
         }
     result["instance"] = instance_name
-    print(json.dumps(result, ensure_ascii=False))
+    # 壊れた文字（片割れのサロゲート）が回答に混ざると UTF-8 で書けず、記録がまるごと失われるため除く。
+    print(json.dumps(clean_surrogates_deep(result), ensure_ascii=False))
     return 1 if result.get("error") else 0
 
 

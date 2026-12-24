@@ -80,13 +80,16 @@ class LineCountRotatingFileHandler(logging.Handler):
         else:
             self._current_path = latest
             self._line_count = line_count
-            self._stream = latest.open("a", encoding=self.encoding)
+            self._stream = latest.open("a", encoding=self.encoding, errors="backslashreplace")
 
     def _latest_existing_file(self) -> Path | None:
-        candidates = list(self.log_dir.glob(f"{self.prefix}_*.log"))
-        if not candidates:
-            return None
-        return max(candidates, key=lambda p: p.stat().st_mtime)
+        candidates: list[tuple[float, Path]] = []
+        for path in self.log_dir.glob(f"{self.prefix}_*.log"):
+            try:
+                candidates.append((path.stat().st_mtime, path))
+            except OSError:  # 一覧を取った直後に消えた
+                continue
+        return max(candidates)[1] if candidates else None
 
     @staticmethod
     def _count_lines(path: Path) -> int:
@@ -107,9 +110,11 @@ class LineCountRotatingFileHandler(logging.Handler):
 
     def _rotate(self) -> None:
         if self._stream is not None:
-            self._stream.close()
+            # 新しいファイルを開けなかったときに、閉じたストリームへ書き続けない（次の emit が今のファイルを開き直す）
+            stream, self._stream = self._stream, None
+            stream.close()
         self._current_path = self._build_new_path()
-        self._stream = self._current_path.open("w", encoding=self.encoding)
+        self._stream = self._current_path.open("w", encoding=self.encoding, errors="backslashreplace")
         self._line_count = 0
 
     def emit(self, record: logging.LogRecord) -> None:
@@ -118,7 +123,7 @@ class LineCountRotatingFileHandler(logging.Handler):
             if self._stream is None:
                 # close() の後にも書けるよう、同じファイルを開き直す（標準の FileHandler と同じ）。uvicorn は起動時に
                 # logging の設定をやり直し、それまでのハンドラーを閉じるため（管理ツールの admin_*.log。admin/server.py）。
-                self._stream = self._current_path.open("a", encoding=self.encoding)
+                self._stream = self._current_path.open("a", encoding=self.encoding, errors="backslashreplace")
             self._stream.write(text)
             self._stream.flush()
             self._line_count += text.count("\n")

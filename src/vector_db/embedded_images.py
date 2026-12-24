@@ -210,7 +210,11 @@ def extract_embedded_images(
             check_stopped()
             if part not in pkg.names:
                 continue
-            raw = package.read(part)
+            try:
+                raw = package.read(part)
+            except Exception as e:  # noqa: BLE001 - 圧縮が壊れた画像。この1枚だけ飛ばす
+                logger.info("vector_db ingest: skipping an embedded image that cannot be read: %s %s: %s", path, part, e)
+                continue
             digest = hashlib.sha256(raw).hexdigest()
             if digest in digests:
                 continue

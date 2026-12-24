@@ -512,7 +512,10 @@ def _embed_batch(
                     retryable = True
                     _mark_failed(endpoint)
                 continue
-            body = response.json()
+            try:
+                body = response.json()
+            except ValueError as e:  # プロキシの HTML 等
+                raise EmbeddingError(f"The response from {url} is not JSON: {response.text[:300]}") from e
             vectors = _parse_response(url, body, len(batch))
             if meter is not None:
                 # 課金されるのは入力トークン（応答の usage.prompt_tokens）。usage を返さない接続先は回数だけ数える。
@@ -547,15 +550,18 @@ def _post(cfg: Config, client: httpx.Client, endpoint: LLMEndpoint, url: str, ba
         return client.post(url, json=body, headers=headers)
     response = client.post(url, json={**body, "encoding_format": "base64"}, headers=headers)
     if response.status_code in (400, 422):
+        rejected = response
+        response = client.post(url, json=body, headers=headers)
+        if response.status_code in (400, 422):
+            return response  # 形式ではなく入力の誤り（長すぎる等）。以後も base64 を試す
         logger.warning(
             "embeddings: %s did not accept encoding_format=base64 (HTTP %d). Using float for this endpoint from now on: %s",
             url,
-            response.status_code,
-            response.text[:300],
+            rejected.status_code,
+            rejected.text[:300],
         )
         with _routing_lock:
             _float_only.add(endpoint.base_url)
-        response = client.post(url, json=body, headers=headers)
     return response
 
 

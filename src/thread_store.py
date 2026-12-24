@@ -31,6 +31,7 @@ from typing import Any, Awaitable, Callable
 import aiosqlite
 
 from . import chat_log
+from .surrogates import clean_surrogates
 from .thread_display import MESSAGE_TYPES, DisplayLimits, cap_step_content, select_elements, select_steps
 from .ui.data import BaseDataLayer, queue_until_user_message
 from .ui.types import (
@@ -47,6 +48,15 @@ from .ui.types import (
 logger = logging.getLogger(__name__)
 
 ANONYMOUS_OWNER = chat_log.ANONYMOUS_USERNAME
+
+# 保存するファイル名の長さの上限。NTFS は1要素 255 文字までで、パス全体の長さの制限もある。
+_MAX_FILENAME_CHARS = 150
+
+
+def _dumps(value: Any) -> str:
+    """DB に入れる JSON。片割れのサロゲートは SQLite に渡せない（UnicodeEncodeError）ため取り除く。"""
+    return clean_surrogates(json.dumps(value, ensure_ascii=False))
+
 
 # thread_id -> save_thread のメタデータ統合を直列化する Lock（save_thread 参照）。
 # 誰も参照しなくなった Lock は GC で自動的に消える（app.py の _chat_log_locks と同じ方式）。
@@ -387,7 +397,7 @@ async def save_thread(
         merged_metadata = json.loads(existing_metadata_json or "{}")
         if metadata:
             merged_metadata.update(metadata)
-        new_tags_json = json.dumps(tags, ensure_ascii=False) if tags is not None else existing_tags_json
+        new_tags_json = _dumps(tags) if tags is not None else existing_tags_json
         await conn.execute(
             "UPDATE threads SET owner = ?, name = COALESCE(?, name), updated_at = ?, "
             "metadata_json = ?, tags_json = ? WHERE id = ?",
@@ -395,7 +405,7 @@ async def save_thread(
                 owner or existing_owner,
                 name,
                 now,
-                json.dumps(merged_metadata, ensure_ascii=False),
+                _dumps(merged_metadata),
                 new_tags_json,
                 thread_id,
             ),
@@ -404,7 +414,7 @@ async def save_thread(
 
 
 async def rename_thread(conn: aiosqlite.Connection, thread_id: str, name: str) -> None:
-    await conn.execute("UPDATE threads SET name = ?, updated_at = ? WHERE id = ?", (name, _now(), thread_id))
+    await conn.execute("UPDATE threads SET name = ?, updated_at = ? WHERE id = ?", (clean_surrogates(name), _now(), thread_id))
     await conn.commit()
 
 
@@ -440,7 +450,7 @@ async def add_viewer_ai_log(conn: aiosqlite.Connection, thread_id: str, data: di
     await conn.execute(
         "INSERT INTO viewer_ai_log (thread_id, created_at, data_json) "
         "SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM threads WHERE id = ?)",
-        (thread_id, _now(), json.dumps(data, ensure_ascii=False), thread_id),
+        (thread_id, _now(), _dumps(data), thread_id),
     )
     await conn.commit()
 
@@ -707,7 +717,7 @@ async def upsert_step_row(conn: aiosqlite.Connection, step_dict: dict) -> None:
         "INSERT INTO steps (id, thread_id, created_at, data_json) VALUES (?, ?, ?, ?) "
         "ON CONFLICT(id) DO UPDATE SET thread_id = excluded.thread_id, "
         "created_at = excluded.created_at, data_json = excluded.data_json",
-        (step_id, thread_id, created_at, json.dumps(step_dict, ensure_ascii=False)),
+        (step_id, thread_id, created_at, _dumps(step_dict)),
     )
     await conn.commit()
 
@@ -736,13 +746,16 @@ def _sanitize_filename_component(name: str) -> str:
     運用されるため、これを怠ると dest.write_bytes() が OSError で失敗し、
     要素の永続化が静かにスキップされる）。
     """
-    candidate = Path(name).name
+    candidate = Path(clean_surrogates(name)).name
     if not candidate or candidate in (".", ".."):
         return "file"
     candidate = _WINDOWS_RESERVED_CHARS_RE.sub("_", candidate)
     stem = candidate.split(".", 1)[0].upper()
     if stem in _WINDOWS_RESERVED_NAMES:
         candidate = f"_{candidate}"
+    if len(candidate) > _MAX_FILENAME_CHARS:
+        suffix = Path(candidate).suffix[:20]
+        candidate = candidate[: _MAX_FILENAME_CHARS - len(suffix)].rstrip(" .") + suffix
     return candidate
 
 
@@ -807,7 +820,7 @@ async def persist_element_file(
         "ON CONFLICT(id) DO UPDATE SET thread_id = excluded.thread_id, for_id = excluded.for_id, "
         "kind = excluded.kind, file_path = excluded.file_path, mime = excluded.mime, "
         "data_json = excluded.data_json",
-        (element_id, thread_id, for_id, kind, str(dest), mime, created_at, json.dumps(data, ensure_ascii=False)),
+        (element_id, thread_id, for_id, kind, str(dest), mime, created_at, _dumps(data)),
     )
     await conn.commit()
     return dest
@@ -821,7 +834,7 @@ async def upsert_element_meta(conn: aiosqlite.Connection, element_id: str, threa
         "VALUES (?, ?, ?, 'chainlit', NULL, ?, ?, ?) "
         "ON CONFLICT(id) DO UPDATE SET thread_id = excluded.thread_id, for_id = excluded.for_id, "
         "file_path = NULL, mime = excluded.mime, data_json = excluded.data_json",
-        (element_id, thread_id, for_id, data.get("mime"), created_at, json.dumps(data, ensure_ascii=False)),
+        (element_id, thread_id, for_id, data.get("mime"), created_at, _dumps(data)),
     )
     await conn.commit()
 
@@ -883,7 +896,7 @@ async def create_user_row(conn: aiosqlite.Connection, user: User) -> PersistedUs
     await conn.execute(
         "INSERT INTO users (id, identifier, created_at, metadata_json) VALUES (?, ?, ?, ?) "
         "ON CONFLICT(identifier) DO NOTHING",
-        (user.identifier, user.identifier, now, json.dumps(user.metadata or {}, ensure_ascii=False)),
+        (user.identifier, user.identifier, now, _dumps(user.metadata or {})),
     )
     await conn.commit()
     persisted = await get_user_row(conn, user.identifier)
@@ -911,7 +924,7 @@ async def update_user_metadata(conn: aiosqlite.Connection, identifier: str, valu
     await conn.execute(
         "INSERT INTO users (id, identifier, created_at, metadata_json) VALUES (?, ?, ?, ?) "
         "ON CONFLICT(identifier) DO UPDATE SET metadata_json = excluded.metadata_json",
-        (identifier, identifier, _now(), json.dumps(merged, ensure_ascii=False)),
+        (identifier, identifier, _now(), _dumps(merged)),
     )
     await conn.commit()
 

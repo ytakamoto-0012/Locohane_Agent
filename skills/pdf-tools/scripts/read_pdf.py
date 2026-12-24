@@ -27,10 +27,15 @@ def _read_metadata(reader: PdfReader) -> dict[str, str | None]:
     for key in ("title", "author", "subject"):
         try:
             value = getattr(reader.metadata, key, None)
-            metadata[key] = None if value is None else str(value)
+            metadata[key] = None if value is None else _clean(str(value))
         except Exception:  # noqa: BLE001
             metadata[key] = None
     return metadata
+
+
+def _clean(text: str) -> str:
+    """片割れのサロゲート（壊れた ToUnicode を持つ PDF で出る）を直す。残すと UTF-8 で書き出せず全体が失敗する。"""
+    return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
 
 
 def main() -> int:
@@ -81,7 +86,7 @@ def main() -> int:
     pages = []
     for i in range(start_idx, end_idx):
         try:
-            text = reader.pages[i].extract_text() or ""
+            text = _clean(reader.pages[i].extract_text() or "")
             page_entry = {"page": i + 1, "text": text}
         except Exception as e:  # noqa: BLE001 - 1ページの破損で全体を失敗させない
             page_entry = {"page": i + 1, "text": "", "error": f"Failed to extract this page: {e}"}

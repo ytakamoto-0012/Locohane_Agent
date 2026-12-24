@@ -262,11 +262,20 @@ def apply_slide(prs: Presentation, slide_def: dict, theme: dict) -> None:
             raise ValueError(f"image_path not found: {image_path}")
         body = slide.placeholders[1] if len(slide.placeholders) > 1 else None
         if body is not None:
-            left, top, width = body.left, body.top, body.width
+            left, top, width, height = body.left, body.top, body.width, body.height
             _remove_shape(body)
         else:
-            left, top, width = Inches(1.0), Inches(1.8), Inches(8.0)
-        slide.shapes.add_picture(str(image_file), left, top, width=width)
+            left, top, width, height = Inches(1.0), Inches(1.8), Inches(8.0), Inches(4.5)
+        if slide_def.get("caption"):
+            height = min(height, prs.slide_height - Inches(0.9) - top)
+        try:
+            picture = slide.shapes.add_picture(str(image_file), left, top, width=width)
+        except OSError as e:
+            raise ValueError(f"image_path cannot be read as an image: {image_path} ({e})") from e
+        if picture.height > height:
+            # 縦長の画像は、枠の高さに合わせて中央に置く（幅だけ合わせるとスライドの下へはみ出す）
+            fitted_width = Emu(int(picture.width * height / picture.height))
+            picture.left, picture.width, picture.height = Emu(int(left + (width - fitted_width) / 2)), fitted_width, Emu(int(height))
         caption = slide_def.get("caption")
         if caption:
             box = slide.shapes.add_textbox(left, prs.slide_height - Inches(0.8), width, Inches(0.5))
@@ -299,6 +308,11 @@ def main() -> int:
     group.add_argument("--data")
     group.add_argument("--data-file")
     args = parser.parse_args()
+
+    output_path = Path(args.output_path)
+    if output_path.suffix.lower() != ".pptx":
+        print(f"Make the extension of the output path .pptx: {args.output_path}", file=sys.stderr)
+        return 1
 
     if args.data_file:
         data_file = Path(args.data_file)
@@ -333,11 +347,10 @@ def main() -> int:
     try:
         for slide_def in slide_defs:
             apply_slide(prs, slide_def, theme)
-    except ValueError as e:
+    except (ValueError, TypeError, AttributeError) as e:
         print(f"Slide generation failed: {e}", file=sys.stderr)
         return 1
 
-    output_path = Path(args.output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     # 既存のファイルを上書きするときは、同じフォルダへ <名前>.bak_<日時> として残す（取り違えて上書きしても戻せる）。
     backup_path = backup_before_overwrite(output_path)

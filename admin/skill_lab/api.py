@@ -148,8 +148,8 @@ def build_router(
 
     def _labs() -> list[dict]:
         result = []
-        for n in inst.list_instance_names(instances_root):
-            meta = inst.read_instance(instances_root, n)
+        for meta in inst.readable_instances(instances_root):
+            n = meta.name
             if meta.is_skill_lab:
                 result.append({"name": n, "display_name": meta.display_name, "state": supervisor.status(n).state.value})
         return result
@@ -158,8 +158,9 @@ def build_router(
         """各 スキル調整ワーカーの、処理中のテーマ・待ち件数・LLM 接続先を labs に足す（カード表示用）。"""
         sole = labs[0]["name"] if len(labs) == 1 else None
         by_name = {x["name"]: {**x, "running": [], "queued": 0, "tasks": 0} for x in labs}
-        for n in inst.list_instance_names(instances_root):
-            if inst.read_instance(instances_root, n).is_skill_lab:
+        for meta in inst.readable_instances(instances_root):
+            n = meta.name
+            if meta.is_skill_lab:
                 continue
             try:
                 root = themes.themes_root(promotion.instance_config(instances_root, n).common_data_dir)
@@ -280,8 +281,8 @@ def build_router(
     @router.get("/api/skill-lab/overview")
     def overview(user: str = Depends(require_login)):
         rows = []
-        for n in inst.list_instance_names(instances_root):
-            meta = inst.read_instance(instances_root, n)
+        for meta in inst.readable_instances(instances_root):
+            n = meta.name
             if meta.is_skill_lab:
                 continue
             row = {"name": n, "display_name": meta.display_name, "state": supervisor.status(n).state.value}
@@ -514,8 +515,8 @@ def build_router(
                 for case in sorted((origin / "evals").glob("*.yaml")) if (origin / "evals").is_dir() else []:
                     dest = directory / themes.CASES_DIRNAME / f"{origin.name}_{case.name}"
                     if not dest.exists():
-                        text = case.read_text(encoding="utf-8")
                         try:
+                            text = case.read_text(encoding="utf-8")
                             data = yaml.safe_load(text)
                             if isinstance(data, dict):
                                 data["id"] = dest.stem
@@ -983,7 +984,7 @@ def build_router(
     def promote_check(name: str, theme_id: str, distribute_to: list[str] = Query(default=[]), user: str = Depends(require_login)):
         directory = _theme(name, theme_id)
         result = promotion.check(instances_root, directory, distribute_to=distribute_to)
-        others = [n for n in inst.list_instance_names(instances_root) if n != name and not inst.read_instance(instances_root, n).is_skill_lab]
+        others = [m.name for m in inst.readable_instances(instances_root) if m.name != name and not m.is_skill_lab]
         return {**result.to_json(), "distributable": others}
 
     @router.post("/api/instances/{name}/skill-lab/themes/{theme_id}/promote")

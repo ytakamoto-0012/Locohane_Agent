@@ -8,6 +8,7 @@ from langchain_core.messages import ToolMessage
 from langchain_core.tools import BaseTool
 from pydantic import Field, create_model
 from langgraph.prebuilt import ToolNode
+from langgraph.prebuilt.tool_node import ToolInvocationError
 from .. import ui as cl
 import logging
 
@@ -75,7 +76,7 @@ def _log_tool_results_debug(result: dict, call_args: dict | None = None) -> None
                 logger.warning(
                     "tool_result: name=%s args_code=%r content=%r",
                     name,
-                    call_args["code"][:1000],
+                    str(call_args["code"])[:1000],
                     content[:500],
                 )
             else:
@@ -497,6 +498,19 @@ def list_blocked_tool_names_for_hint(tools: list[BaseTool], config) -> list[str]
     return sorted(blocked)
 
 
+def _tool_error_text(e: Exception) -> str:
+    """ツールの例外を LLM へ返すエラー文にする（ToolNode の handle_tool_errors）。
+
+    ToolNode の既定は引数の検証エラー以外を投げ直すため、ツールが想定外の例外（一時的な共有フォルダの
+    切断、ディスク容量不足等）を1つ出しただけで会話のターン全体が止まる。サブエージェント
+    （src/subagent.py の _run_one_tool_call）と同じく、エラー文字列にして続けさせる。
+    """
+    if isinstance(e, ToolInvocationError):
+        return e.message
+    logger.error("tool execution failed", exc_info=e)
+    return f"Error: tool execution failed: {type(e).__name__}: {e}"
+
+
 class ImageAwareToolNode(ToolNode):
     """analyze_image の実行結果（画像）を、後続の HumanMessage として自動追加する ToolNode。
 
@@ -517,6 +531,7 @@ class ImageAwareToolNode(ToolNode):
 
     def __init__(self, tools, **kwargs):
         kwargs.setdefault("awrap_tool_call", _tool_call_semaphore_wrap)
+        kwargs.setdefault("handle_tool_errors", _tool_error_text)
         super().__init__(tools, **kwargs)
 
     def invoke(self, input, config=None, **kwargs):  # noqa: A002

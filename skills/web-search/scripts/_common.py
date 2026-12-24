@@ -38,7 +38,7 @@ def load_local_env() -> None:
     env_path = Path(__file__).resolve().parent / ".env"
     if not env_path.exists():
         return
-    lines = env_path.read_text(encoding="utf-8").splitlines()
+    lines = env_path.read_text(encoding="utf-8-sig").splitlines()
     i = 0
     while i < len(lines):
         line = lines[i].strip()

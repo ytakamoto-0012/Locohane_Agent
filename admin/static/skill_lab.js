@@ -1483,7 +1483,7 @@ async function openCaseEditor(state, caseId) {
   choiceAnswers.value = (data.scripted_choice_answers || []).join("\n");
   const autoApprove = el("input", { type: "checkbox" });
   autoApprove.checked = data.auto_approve !== false;
-  const timeout = el("input", { type: "number", min: 60, placeholder: _t("既定900"), class: "narrow" });
+  const timeout = el("input", { type: "number", min: 60, placeholder: _t("既定14400"), class: "narrow" });
   timeout.value = data.timeout_seconds || "";
   const notes = el("input", { type: "text", placeholder: _t("このケースで確かめること") });
   notes.value = data.notes || "";
@@ -1838,9 +1838,9 @@ async function renderThemeReview(state, body) {
 }
 
 async function renderPromoteBox(state, box, distributeTo) {
-  box.innerHTML = "";
   const qs = distributeTo.map((n) => `distribute_to=${encodeURIComponent(n)}`).join("&");
   const check = await api(themePath(state.name, state.id, `/promote-check${qs ? `?${qs}` : ""}`));
+  box.innerHTML = ""; // 取得の後に空にする（続けて選び直したときに二重に並ばないように）
   for (const p of check.problems) box.append(el("p", { class: "error", text: `× ${p}` }));
   for (const n of check.notices) box.append(el("p", { class: "hint", text: _t(`・{0}`, n) }));
   for (const [inst, pl] of Object.entries(check.placements)) {

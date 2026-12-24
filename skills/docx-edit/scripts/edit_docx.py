@@ -71,6 +71,9 @@ def main() -> int:
         return 1
 
     output_path = Path(args.output) if args.output else path
+    if output_path.suffix.lower() != ".docx":
+        print(f"Make the extension of the output path .docx: {args.output}", file=sys.stderr)
+        return 1
 
     try:
         raw = _load_json_arg(args)

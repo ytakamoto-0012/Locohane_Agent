@@ -22,7 +22,14 @@ from pathlib import Path
 _OFFICE_SHARED = Path(__file__).resolve().parent.parent.parent / "office_shared"
 if str(_OFFICE_SHARED) not in sys.path:
     sys.path.append(str(_OFFICE_SHARED))
-from pptx_common import check_shape_overflow, describe_shape, setup_utf8_stdio, summarize_result, write_json_result  # noqa: E402
+from pptx_common import (  # noqa: E402
+    check_shape_overflow,
+    describe_shape,
+    notes_text,
+    setup_utf8_stdio,
+    summarize_result,
+    write_json_result,
+)
 
 from pptx import Presentation
 from pptx.exc import PackageNotFoundError
@@ -34,10 +41,7 @@ def extract_slide(slide) -> dict:
     # 最初の master のものしか見えないため、layout.slide_master 経由で正しい master から引く）。
     layout_index = list(layout.slide_master.slide_layouts).index(layout)
     shapes = [describe_shape(shape, i) for i, shape in enumerate(slide.shapes)]
-    notes_present = False
-    if slide.has_notes_slide:
-        notes_text = slide.notes_slide.notes_text_frame.text
-        notes_present = bool(notes_text.strip())
+    notes_present = bool(notes_text(slide).strip())
     return {
         "layout_name": layout.name,
         "layout_index": layout_index,

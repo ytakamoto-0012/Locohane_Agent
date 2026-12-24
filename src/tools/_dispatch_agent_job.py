@@ -402,6 +402,9 @@ async def _run_dispatch_agent_job(
                 job.result = result
                 job.status = "completed"
     except asyncio.CancelledError:
+        # "running" のままだと、レジストリに残ったジョブが永久に「実行中」に見え、掃除もされない
+        if job.status == "running":
+            job.status = "killed"
         raise
     except Exception as e:  # noqa: BLE001 - fire-and-forgetタスクの例外を消さず確定的に捕捉する
         logger.exception("dispatch_agent failed (run_id=%s)", job.run_id)

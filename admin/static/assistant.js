@@ -248,7 +248,9 @@ async function sendAssistantMessage() {
   }
   $("#assistant-error").textContent = "";
   input.value = "";
-  assistantState.messages.push({ role: "user", content: text });
+  // 回答を待つ間に会話がクリアされたら（配列ごと入れ替わる）、この回答は新しい会話へ足さない。
+  const conversation = assistantState.messages;
+  conversation.push({ role: "user", content: text });
   saveAssistantState();
   renderAssistantMessages();
 
@@ -303,6 +305,7 @@ async function sendAssistantMessage() {
       $("#assistant-send-btn").disabled = false;
     }
   }
+  if (assistantState.messages !== conversation) return;
   if (finished) {
     assistantState.messages.push({ role: "assistant", content: finished.text, html: finished.html, keys: finished.keys, sources: finished.sources, instance });
   } else if (partial && !failure) {

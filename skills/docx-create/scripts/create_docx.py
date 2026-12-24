@@ -158,6 +158,10 @@ def main() -> int:
         print(f"Failed to parse the data spec JSON: {e}", file=sys.stderr)
         return 1
 
+    if not isinstance(spec, dict):
+        print("The data spec must be a JSON object with a 'blocks' array", file=sys.stderr)
+        return 1
+
     try:
         doc, warnings = _build_document(spec)
     except ValueError as e:
@@ -175,7 +179,7 @@ def main() -> int:
 
     result = {
         "output_path": str(output_path),
-        "blocks_written": len(spec.get("blocks") or []),
+        "blocks_written": len(spec.get("blocks") or []) - len(warnings),
         "warnings": warnings,
         "backup_path": str(backup_path) if backup_path else None,
     }

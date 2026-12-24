@@ -140,12 +140,46 @@ def _apply_run_props(run, run_spec: dict) -> None:
         _set_east_asian_font(run.font, run._element, str(run_spec["font"]))
 
 
+def _ensure_style(doc, name: str) -> bool:
+    """文書に無い組み込みスタイルを python-docx の既定テンプレートから写す。使えるようになれば True。
+
+    Word は使っていない組み込みスタイル（"Table Grid"・"List Bullet" 等）を文書に保存しないので、
+    既存の文書には無いことが多い。
+    """
+    import copy
+
+    from docx import Document
+    from docx.oxml.ns import qn
+
+    if name in doc.styles:
+        return True
+    template = Document().styles
+    if name not in template:
+        return False
+    source = template[name].element
+    if source.find(".//" + qn("w:numPr")) is not None:
+        return False  # 番号の定義（numbering.xml）は写せない。呼び出し側で記号を付ける
+    element = copy.deepcopy(source)
+    known_ids = {s.style_id for s in doc.styles}
+    if element.get(qn("w:styleId")) in known_ids:
+        return False
+    for tag in ("w:basedOn", "w:next", "w:link"):
+        ref = element.find(qn(tag))
+        if ref is not None and ref.get(qn("w:val")) not in known_ids:
+            element.remove(ref)
+    doc.styles.element.append(element)
+    return True
+
+
 def _add_heading(doc, block: dict, theme: dict):
     # 既存文書へのappend_blockでは、その文書自身のWordテーマ（組み込み
     # 見出しスタイルが参照する色）をそのまま尊重する。theme引数はここでは
     # 使わない（callout等、文書側に対応物が無い新規要素にのみ使う）。
     level = max(0, min(int(block.get("level", 1)), 9))
-    doc.add_heading(str(block.get("text", "")), level=level)
+    if _ensure_style(doc, "Title" if level == 0 else f"Heading {level}"):
+        doc.add_heading(str(block.get("text", "")), level=level)
+    else:
+        doc.add_paragraph().add_run(str(block.get("text", ""))).bold = True
 
 
 def _add_paragraph(doc, block: dict, theme: dict):
@@ -172,8 +206,13 @@ def _add_paragraph(doc, block: dict, theme: dict):
 
 
 def _add_list(doc, block: dict, theme: dict, style_name: str):
-    for item in block.get("items") or []:
-        doc.add_paragraph(str(item), style=style_name)
+    if _ensure_style(doc, style_name):
+        for item in block.get("items") or []:
+            doc.add_paragraph(str(item), style=style_name)
+        return
+    # 箇条書きのスタイルが無い文書では、記号・番号を文字で付ける
+    for i, item in enumerate(block.get("items") or [], 1):
+        doc.add_paragraph(f"{i}. {item}" if style_name == "List Number" else f"・{item}")
 
 
 def _add_table(doc, block: dict, theme: dict):
@@ -184,7 +223,8 @@ def _add_table(doc, block: dict, theme: dict):
         raise ValueError("table.rows is empty (at least 1 row is needed)")
     n_cols = max(len(r) for r in rows)
     table = doc.add_table(rows=len(rows), cols=n_cols)
-    table.style = "Table Grid"
+    if _ensure_style(doc, "Table Grid"):
+        table.style = "Table Grid"
     header_row = bool(block.get("header_row"))
     for i, row in enumerate(rows):
         for j in range(n_cols):

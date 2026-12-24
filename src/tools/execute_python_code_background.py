@@ -13,7 +13,7 @@ import uuid
 
 from . import _script_job
 from . import _state
-from ._python_fs_guard import _exec_guard_roots, _python_fs_guard_preamble
+from ._python_fs_guard import _exec_guard_roots, _python_fs_guard_preamble, guarded_source
 from ._script_job import _BackgroundJob, _background_job_started_message, _finalize_script_job_result, _purge_stale_background_jobs, _run_background_job
 from ._subprocess_env import _subprocess_env
 from ._workdir import _resolve_exec_workdir, _tmp_dir_parents
@@ -123,10 +123,10 @@ async def execute_python_code_background(code: str) -> str:
             _guard_allowed_roots, tmp_dir_roots=_tmp_dir_parents(workdir.parent), display_roots=_guard_display_roots
         )
         tmp = tempfile.NamedTemporaryFile(mode="w", suffix=".py", dir=str(workdir), delete=False, encoding="utf-8")
-        tmp.write(_fs_guard + code)
+        tmp.write(guarded_source(_fs_guard, code))
         tmp.close()
         tmp_path = Path(tmp.name)
-    except OSError as e:
+    except (OSError, UnicodeEncodeError) as e:
         return f"Error: could not create a temporary file: {e}"
 
     _purge_stale_background_jobs()

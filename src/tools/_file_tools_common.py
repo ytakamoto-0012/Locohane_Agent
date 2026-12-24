@@ -76,8 +76,8 @@ def glob_regex(pattern: str) -> re.Pattern[str]:
             out.append("[^/]*")
         elif c == "?":
             out.append("[^/]")
-        elif c == "[" and pattern.find("]", i + 1) != -1:
-            j = pattern.find("]", i + 1)
+        elif c == "[" and pattern.find("]", i + 2) != -1:
+            j = pattern.find("]", i + 2)
             inner = pattern[i + 1 : j]
             if inner.startswith("!"):
                 inner = "^" + inner[1:]
@@ -87,7 +87,27 @@ def glob_regex(pattern: str) -> re.Pattern[str]:
         else:
             out.append(re.escape(c))
         i += 1
-    return re.compile("".join(out) + r"\Z", re.IGNORECASE if os.name == "nt" else 0)
+    try:
+        return re.compile("".join(out) + r"\Z", re.IGNORECASE if os.name == "nt" else 0)
+    except re.error as e:  # `[z-a]` 等。re.error は ValueError ではなく、呼び出し側で捕まらない
+        raise ValueError(f"Invalid glob pattern '{pattern}': {e}") from e
+
+
+_BRACE_GROUP_RE = re.compile(r"\{([^{}]+)\}")
+
+
+def expand_braces(pattern: str) -> list[str]:
+    """globパターン中の `{a,b,c}` をシェル同様の選択展開として複数パターンへ展開する。
+
+    `pathlib.Path.glob` はブレース展開を解釈せず `{`/`}` を単なるリテラル文字と
+    扱うため、`*.{jpg,jpeg,png}` のようなLLMが書きがちなパターンが常に0件に
+    なってしまう問題への対応(braceが無ければ元のパターンのみを1件で返す)。
+    """
+    match = _BRACE_GROUP_RE.search(pattern)
+    if not match:
+        return [pattern]
+    prefix, options, rest = pattern[: match.start()], match.group(1).split(","), pattern[match.end() :]
+    return [f"{prefix}{opt}{tail}" for opt in options for tail in expand_braces(rest)]
 
 
 def split_text_lines(text: str) -> list[str]:
@@ -171,7 +191,8 @@ def iter_text_lines(path: Path, encoding: str, max_line_chars: int = STREAM_MAX_
     デコードできないバイトは置換文字にする。max_line_chars を超える行は
     そこで切り、末尾に "…" を付けて残りを読み捨てる。
     """
-    with open(path, encoding=encoding, errors="replace", newline=None) as f:
+    # 先頭の BOM は本文に含めない（1行目が `^...` に一致しなくなるため）
+    with open(path, encoding="utf-8-sig" if encoding == "utf-8" else encoding, errors="replace", newline=None) as f:
         while True:
             line = f.readline(max_line_chars)
             if not line:
@@ -229,6 +250,8 @@ def read_text_with_fallback(path: Path) -> str:
             continue
     else:
         raise error or UnicodeDecodeError("utf-8", data, 0, len(data), "undecodable")
+    # 先頭の BOM は本文に含めない（JSON として読めない・1行目が `^...` に一致しない等の原因になる）
+    text = text.removeprefix("\ufeff")
     # Path.read_text と同じく改行を \n にそろえる（universal newlines）。
     return text.replace("\r\n", "\n").replace("\r", "\n")
 

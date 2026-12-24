@@ -200,7 +200,8 @@ def _convert_office_to_pdf(
             # で1シート=1PDFにし、出力画像ファイル名にシート名をそのまま使えるようにする。
             # 読み取り専用・リンク更新なし（印刷設定は一時的に変えるだけで保存しない）
             doc = app.Workbooks.Open(abs_path, UpdateLinks=0, ReadOnly=True)
-            for idx, ws in enumerate(doc.Worksheets):
+            # Worksheets ではなく Sheets で回す（Worksheets にはグラフだけのシートが入らず、画像が作られない）
+            for idx, ws in enumerate(doc.Sheets):
                 try:
                     if ws.Visible != -1:  # xlSheetVisible以外（非表示/最非表示）は印刷対象外
                         continue

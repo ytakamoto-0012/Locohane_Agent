@@ -44,7 +44,8 @@ def _collect(inputs: list[Path], output: Path) -> list[tuple[Path, str]]:
 
 
 def _write_zip(output: Path, items: list[tuple[Path, str]]) -> None:
-    with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+    # strict_timestamps=False: 更新日時が 1980 年より前（zip で表せない）のファイルがあっても失敗させない
+    with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6, strict_timestamps=False) as zf:
         for p, arcname in items:
             # フォルダは ZipInfo.from_file が末尾に "/" を付けて空のエントリとして格納する
             zf.write(p, arcname)
@@ -90,6 +91,11 @@ def main() -> int:
         items = _collect(inputs, output)
     except ValueError as e:
         print(str(e), file=sys.stderr)
+        return 1
+
+    if not items:
+        # 入力が出力先のファイル自身だけだと、空のアーカイブで上書きしてしまう
+        print(f"Nothing to archive: the only input is the output file itself: {output}", file=sys.stderr)
         return 1
 
     tmp = output.with_name(output.name + ".partial")

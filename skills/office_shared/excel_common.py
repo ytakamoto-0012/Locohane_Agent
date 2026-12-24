@@ -20,7 +20,7 @@ import sys
 import shutil
 import time as time_module
 import unicodedata
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
 
@@ -414,7 +414,14 @@ def cell_to_json(value: object) -> object:
     """セル値をJSON化できる型へ変換する（日時系はISO8601文字列にする）。"""
     if isinstance(value, (datetime, date, time)):
         return value.isoformat()
-    return value
+    if isinstance(value, timedelta):  # [h]:mm 等の経過時間の書式のセル
+        total = round(value.total_seconds())
+        sign, total = ("-", -total) if total < 0 else ("", total)
+        return f"{sign}{total // 3600}:{total % 3600 // 60:02d}:{total % 60:02d}"
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    text = getattr(value, "text", None)  # 配列数式（ArrayFormula）は数式の文字列にする
+    return text if isinstance(text, str) else str(value)
 
 
 def resolve_sheet_name(names: list[str], sheet_arg: str) -> str:

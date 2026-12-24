@@ -167,6 +167,18 @@ def apply_tracked_replace_to_run(doc, r_element, old_text: str, new_text: str, o
     return count
 
 
+def _remove_row_or_element(revision) -> None:
+    """取り除く側の変更履歴を消す。表の行の挿入・削除の印（w:trPr の中）なら、行ごと消す。"""
+    from docx.oxml.ns import qn
+
+    parent = revision.getparent()
+    if parent.tag == qn("w:trPr") and parent.getparent() is not None and parent.getparent().getparent() is not None:
+        row = parent.getparent()
+        row.getparent().remove(row)
+    else:
+        parent.remove(revision)
+
+
 def accept_all_changes(doc) -> dict:
     from docx.oxml.ns import qn
 
@@ -180,7 +192,7 @@ def accept_all_changes(doc) -> dict:
         accepted_ins += 1
 
     for del_el in list(body.iter(qn("w:del"))):
-        del_el.getparent().remove(del_el)
+        _remove_row_or_element(del_el)
         accepted_del += 1
 
     return {"accepted_ins": accepted_ins, "accepted_del": accepted_del}
@@ -193,11 +205,11 @@ def reject_all_changes(doc) -> dict:
     rejected_ins = rejected_del = 0
 
     for ins in list(body.iter(qn("w:ins"))):
-        ins.getparent().remove(ins)
+        _remove_row_or_element(ins)
         rejected_ins += 1
 
     for del_el in list(body.iter(qn("w:del"))):
-        for del_text in del_el.iter(qn("w:delText")):
+        for del_text in list(del_el.iter(qn("w:delText"))):
             del_text.tag = qn("w:t")
         for child in list(del_el):
             del_el.addprevious(child)

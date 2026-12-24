@@ -10,8 +10,8 @@ import logging
 import os
 import re
 
-from ._duplicate_guard import _check_file_tools_duplicate
-from ._file_tools_common import format_size, looks_binary, read_text_with_fallback, split_text_lines, suggest_similar_dir
+from ._duplicate_guard import _check_file_tools_duplicate, mtime_ns
+from ._file_tools_common import expand_braces as _expand_braces, format_size, looks_binary, read_text_with_fallback, split_text_lines, suggest_similar_dir
 from ._file_tools_limits import Deadline, FileToolsLimits, current_limits
 from ._path_memory_helpers import _dedupe_paths_with_path_memory, _register_path_memory, suggest_from_path_memory
 from ._safe_path import _resolve_file_tools_path
@@ -83,8 +83,6 @@ def _file_detail(path: Path, size: int, full_read_max_bytes: int, deadline: Dead
     return {"path": resolved, "binary": False, "size_bytes": size, "total_lines": len(split_text_lines(text))}
 
 
-_BRACE_GROUP_RE = re.compile(r"\{([^{}]+)\}")
-
 # pathlib.Path.glob は絶対パスのパターン（"C:/images/*.jpg" 等）を ValueError ではなく
 # NotImplementedError で拒否する。ToolNode の既定エラーハンドラはこれを再送出して
 # ターン全体を落とすため、呼び出し側で捕捉してこのヒントを添えたエラー文字列に変える。
@@ -96,20 +94,6 @@ def glob_pattern_error_message(error: Exception) -> str:
     """GLOB_PATTERN_ERRORS を「パターンが不正です: ...」の文言へ変換する。"""
     hint = ABSOLUTE_PATTERN_HINT if isinstance(error, NotImplementedError) else ""
     return f"Invalid pattern: {error}{hint}"
-
-
-def _expand_braces(pattern: str) -> list[str]:
-    """globパターン中の `{a,b,c}` をシェル同様の選択展開として複数パターンへ展開する。
-
-    `pathlib.Path.glob` はブレース展開を解釈せず `{`/`}` を単なるリテラル文字と
-    扱うため、`*.{jpg,jpeg,png}` のようなLLMが書きがちなパターンが常に0件に
-    なってしまう問題への対応(braceが無ければ元のパターンのみを1件で返す)。
-    """
-    match = _BRACE_GROUP_RE.search(pattern)
-    if not match:
-        return [pattern]
-    prefix, options, rest = pattern[: match.start()], match.group(1).split(","), pattern[match.end() :]
-    return [f"{prefix}{opt}{tail}" for opt in options for tail in _expand_braces(rest)]
 
 
 _DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:")
@@ -331,7 +315,7 @@ def glob_tool(pattern: str, path: str = "", head_limit: int = 200) -> str:
     base, error = _resolve_file_tools_path(path)
     if error:
         return f"Error: {error}"
-    dup_error = _check_file_tools_duplicate("Glob", f"Glob\x00{pattern}\x00{base}\x00{head_limit}")
+    dup_error = _check_file_tools_duplicate("Glob", f"Glob\x00{pattern}\x00{base}\x00{head_limit}\x00{mtime_ns(base)}")
     if dup_error:
         return dup_error
     try:

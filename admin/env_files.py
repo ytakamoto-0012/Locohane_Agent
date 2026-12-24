@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import dotenv
@@ -57,6 +58,22 @@ def read_users(path: Path) -> dict[str, str]:
     return _parse_auth_users(raw)
 
 
+def _set_value(path: Path, key: str, value: str) -> None:
+    """key=value を .env へ書く（読み直したときに同じ値へ戻る書き方を選ぶ）。
+
+    dotenv.set_key() は `'` だけをエスケープし `\\` はそのまま書くが、読むときは
+    `\\\\` → `\\` の置き換えをするため、`\\` を含む値は化けたり、末尾が `\\` だと
+    閉じ引用符が消えて次の行まで値に取り込まれたりする。
+    """
+    if not value.endswith("\\"):
+        dotenv.set_key(str(path), key, value.replace("\\", "\\\\"), quote_mode="always")
+        return
+    # 末尾が \ の値（C:\data\ 等）は引用符で囲むと表せないため、引用符なしで書く（引用符なしの値はエスケープを解釈しない）。
+    if value != value.strip() or value[0] in "'\"" or any(c in value for c in "\r\n") or re.search(r"\s#", value) or value.startswith("#"):
+        raise EnvFileError(_t("{0} の値は .env に書けません（末尾が \\ のときは、改行・前後の空白・先頭の引用符や # を含められません）。", key))
+    dotenv.set_key(str(path), key, value, quote_mode="never")
+
+
 def _serialize_users(users: dict[str, str]) -> str:
     """{ユーザー名: パスワード} を AUTH_USERS の値（1行、JSON形式）へ直列化する。
 
@@ -66,7 +83,9 @@ def _serialize_users(users: dict[str, str]) -> str:
     （手動で見やすい複数行形式に書き換えたい場合は、ユーザーが直接 .env を
     編集すればよい。その場合も読み込み側は問題なく解釈できる）。
     """
-    return json.dumps([[name, password] for name, password in users.items()], ensure_ascii=False)
+    text = json.dumps([[name, password] for name, password in users.items()], ensure_ascii=False)
+    # .env の値の ${名前} は読むときに環境変数へ置き換わるため、$ を \u0024 と書いて置き換えさせない。
+    return text.replace("$", "\\u0024")
 
 
 def write_users(path: Path, users: dict[str, str]) -> None:
@@ -82,7 +101,7 @@ def write_users(path: Path, users: dict[str, str]) -> None:
         # 途中で切れてしまう（2026-09-29 レビューで発見・実機検証済み。例:
         # "pa #ss" が "pa" までしか読み戻せなかった）。常にクォートすることで
         # 空白・#・改行・引用符を含む値でも安全にラウンドトリップする。
-        dotenv.set_key(str(path), AUTH_USERS_KEY, _serialize_users(users), quote_mode="always")
+        _set_value(path, AUTH_USERS_KEY, _serialize_users(users))
     else:
         if path.is_file():
             dotenv.unset_key(str(path), AUTH_USERS_KEY)
@@ -98,7 +117,7 @@ def write_auth_secret(path: Path, secret: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     # quote_mode="always" の理由は write_users() 参照（secrets.token_urlsafe()
     # 由来の値のため実害は薄いが、統一しておく）。
-    dotenv.set_key(str(path), LOCOHANE_AUTH_SECRET_KEY, secret, quote_mode="always")
+    _set_value(path, LOCOHANE_AUTH_SECRET_KEY, secret)
 
 
 def read_extra_vars(path: Path) -> dict[str, str]:
@@ -119,7 +138,7 @@ def write_extra_var(path: Path, key: str, value: str) -> None:
         )
     path.parent.mkdir(parents=True, exist_ok=True)
     # quote_mode="always" の理由は write_users() 参照。
-    dotenv.set_key(str(path), key, value, quote_mode="always")
+    _set_value(path, key, value)
 
 
 def delete_extra_var(path: Path, key: str) -> None:

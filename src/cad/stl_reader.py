@@ -63,18 +63,41 @@ def read_stl(path: str | Path) -> StlMesh:
     """STL ファイルを読む（バイナリかどうかはファイルサイズで判定する）。
 
     先頭が ``solid`` で始まるバイナリ STL もあるため、先頭の文字ではなく
-    「84 + 50 × 三角形数」とファイルサイズが一致するかで判定する。
+    「84 + 50 × 三角形数」とファイルサイズが一致するかで判定する。末尾に余分なデータの付いた
+    バイナリ STL もあるので、ASCII STL でなければ三角形の数だけ読む。座標が NaN・無限大の
+    三角形は除く（1 つでもあると形の大きさが求まらず、全体がつぶれるため）。
 
     Raises:
         StlError: STL として読めない場合。
     """
-    data = Path(path).read_bytes()
-    if len(data) >= 84:
-        count = int(np.frombuffer(data, dtype="<u4", count=1, offset=80)[0])
-        if len(data) == 84 + 50 * count:
-            return _read_binary(data, count)
-    if data.lstrip()[:5].lower() == b"solid":
+    return _drop_non_finite(_read_any(Path(path).read_bytes()))
+
+
+def _drop_non_finite(mesh: StlMesh) -> StlMesh:
+    """座標が NaN・無限大の三角形を除く。"""
+    ok = np.isfinite(mesh.triangles).all(axis=(1, 2))
+    if ok.all():
+        return mesh
+    if not ok.any():
+        raise StlError("The STL file has no triangles with valid coordinates.")
+    return StlMesh(
+        mesh.triangles[ok],
+        mesh.colors[ok] if mesh.colors is not None else None,
+        mesh.colored[ok] if mesh.colored is not None else None,
+        mesh.color_format,
+        mesh.binary,
+    )
+
+
+def _read_any(data: bytes) -> StlMesh:
+    count = int(np.frombuffer(data, dtype="<u4", count=1, offset=80)[0]) if len(data) >= 84 else 0
+    if len(data) >= 84 and len(data) == 84 + 50 * count:
+        return _read_binary(data, count)
+    longer = count > 0 and len(data) > 84 + 50 * count
+    if data.lstrip()[:5].lower() == b"solid" and not (longer and _ASCII_VERTEX_RE.search(data) is None):
         return _read_ascii(data)
+    if longer:
+        return _read_binary(data, count)
     raise StlError("Not an STL file (neither a binary STL whose size matches its triangle count nor an ASCII STL).")
 
 

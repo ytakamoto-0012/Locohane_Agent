@@ -47,6 +47,7 @@ from excel_common import (  # noqa: E402
     exceeds_column_width,
     group_column_values,
     parse_column_selection,
+    password_protected_error,
     resolve_sheet_name,
     setup_utf8_stdio,
     summarize_result,
@@ -495,6 +496,10 @@ def _read_xls(
             if cell.ctype == xlrd.XL_CELL_DATE:
                 dt = xlrd.xldate.xldate_as_datetime(cell.value, book.datemode)
                 row_values.append(dt.isoformat())
+            elif cell.ctype == xlrd.XL_CELL_ERROR:
+                row_values.append(xlrd.error_text_from_code.get(cell.value, f"#ERR{cell.value}"))
+            elif cell.ctype == xlrd.XL_CELL_BOOLEAN:
+                row_values.append(bool(cell.value))
             elif cell.ctype == xlrd.XL_CELL_EMPTY:
                 # xlrdは空セルをNoneではなく空文字列で返すため、SKILL.md記載通りnullに揃える
                 row_values.append(None)
@@ -672,6 +677,11 @@ def main() -> int:
 
     if ext == ".xls" and args.style:
         print("--style supports only .xlsx/.xlsm (.xls never returns styles)", file=sys.stderr)
+        return 1
+
+    protected = password_protected_error(path)
+    if protected:
+        print(protected, file=sys.stderr)
         return 1
 
     queries: list[dict] | None = None

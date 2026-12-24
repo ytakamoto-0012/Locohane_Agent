@@ -2,10 +2,20 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from .. import ui as cl
 
 from . import _state
 from ._state import _duplicate_guard_session_key
+
+
+def mtime_ns(path: Path) -> int:
+    """重複呼び出しガードの署名に含める更新時刻（取れなければ 0）。中身が変わったファイルの読み直しを重複としない。"""
+    try:
+        return path.stat().st_mtime_ns
+    except OSError:
+        return 0
 
 
 def _check_file_tools_duplicate(tool_label: str, signature: str) -> str | None:

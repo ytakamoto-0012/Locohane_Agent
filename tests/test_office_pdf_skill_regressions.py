@@ -86,14 +86,14 @@ def test_create_pdf_backs_up_an_existing_file(tmp_path):
 
 @pytest.fixture
 def isolated_script_modules():
-    """スキルのスクリプトを import したテストの後に、sys.modules を元へ戻す。
+    """スキルのスクリプトを import するテストの前に sys.modules から外し、後で元へ戻す。
 
     スキルのスクリプトは同じ名前の `_common` を各自の scripts/ から import する。ここで読んだ pdf-tools の
     `_common` が sys.modules に残ると、後のテスト（skill-creator 等）が別スキルの `_common` をつかんで
-    ImportError になる（全体実行でだけ落ちていた）。
+    ImportError になる（全体実行でだけ落ちていた）。前のテストが残した別スキルの `_common` をここでつかむのも防ぐ。
     """
     names = ("_common", "render_pdf_pages")
-    saved = {name: sys.modules[name] for name in names if name in sys.modules}
+    saved = {name: sys.modules.pop(name) for name in names if name in sys.modules}
     yield
     for name in names:
         sys.modules.pop(name, None)

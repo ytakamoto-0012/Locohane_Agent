@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import tempfile
 from collections.abc import Sequence
 from pathlib import Path
@@ -152,6 +153,31 @@ def _library_cache_roots() -> list[Path]:
     return [Path(tempfile.gettempdir()) / "gen_py"]
 
 
+def guarded_source(preamble: str, code: str) -> str:
+    """書き込みガードの後ろに LLM のコードをつなぐ。
+
+    `from __future__ import ...` はファイルの先頭にしか書けず、ガードの後ろに置くと SyntaxError になるため、
+    先頭へ移す（元の行は空行にして行数を保つ）。
+    """
+    code = code.removeprefix("\ufeff")
+    try:
+        body = ast.parse(code).body
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return preamble + code  # 構文の誤りは実行時のエラーとして伝わる
+    nodes = [n for n in body if isinstance(n, ast.ImportFrom) and n.module == "__future__" and n.level == 0]
+    if not nodes:
+        return preamble + code
+    lines = code.encode("utf-8", "replace").splitlines(keepends=True)
+    names: list[str] = []
+    for node in nodes:
+        names.extend(alias.name for alias in node.names)
+        first, last = node.lineno - 1, node.end_lineno - 1
+        head, tail = lines[first][: node.col_offset], lines[last][node.end_col_offset :]
+        blank = b"\n" * (last - first)
+        lines[first : last + 1] = [head + b"pass" + blank + tail] + [b""] * (last - first)
+    return f"from __future__ import {', '.join(dict.fromkeys(names))}\n" + preamble + b"".join(lines).decode("utf-8")
+
+
 def _python_fs_guard_preamble(
     allowed_roots: Sequence[Path],
     tmp_dir_roots: Sequence[Path] = (),
@@ -298,8 +324,13 @@ for _guard_temp_dir in _guard_temp_candidates:
 del _guard_temp_candidates
 
 
+def _guard_prefix(_root):
+    # ドライブ直下（"E:\\"）は末尾に区切りが付いているので、二重に付けない（付けると配下を1つも許可しない）
+    return _root if _root.endswith(_guard_os.sep) else _root + _guard_os.sep
+
+
 def _guard_under(_target, _roots):
-    return any(_target == _root or _target.startswith(_root + _guard_os.sep) for _root in _roots)
+    return any(_target == _root or _target.startswith(_guard_prefix(_root)) for _root in _roots)
 
 
 def _guard_check_deny(_path):
@@ -317,7 +348,7 @@ def _guard_check_list(_path):
     except TypeError:
         return
     if _guard_under(_target, _GUARD_LIST_DENY_ROOTS) or any(
-        _target.startswith(_root + _guard_os.sep) for _root in _GUARD_DENY_ROOTS
+        _target.startswith(_guard_prefix(_root)) for _root in _GUARD_DENY_ROOTS
     ):
         raise PermissionError(f"[draft skill guard] Another user's draft skills cannot be accessed: {{_path}}")
 
@@ -331,8 +362,8 @@ def _guard_check_foreign_tmp(_path):
     for _root in _GUARD_TMP_ROOTS:
         if _target == _root:
             return
-        if _target.startswith(_root + _guard_os.sep):
-            _first = _target[len(_root) + 1 :].split(_guard_os.sep, 1)[0]
+        if _target.startswith(_guard_prefix(_root)):
+            _first = _target[len(_guard_prefix(_root)) :].split(_guard_os.sep, 1)[0]
             if _first.startswith("_tmp_") and _first != _GUARD_OWN_TMP_NAME:
                 _own_dir = _guard_os.path.join(_root, _GUARD_OWN_TMP_NAME)
                 raise PermissionError(
@@ -352,7 +383,7 @@ def _guard_check(_path, _op):
     if _guard_under(_target, _GUARD_WRITE_DENY_ROOTS):
         raise PermissionError(f"[draft skill guard] Another user's draft skills do not allow {{_op}}: {{_path}}")
     for _root in _GUARD_ALLOWED + _GUARD_LIB_CACHE:
-        if _target == _root or _target.startswith(_root + _guard_os.sep):
+        if _target == _root or _target.startswith(_guard_prefix(_root)):
             return
     if _GUARD_ALLOWED:
         _allowed_list = ", ".join(_GUARD_DISPLAY or _GUARD_ALLOWED)

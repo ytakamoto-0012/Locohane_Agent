@@ -22,7 +22,7 @@ _JobRegistry.wait_turn）。
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timedelta
 import logging
 import os
@@ -130,8 +130,9 @@ class IngestJob:
     _byte_samples: deque = field(default_factory=deque, repr=False, compare=False)
 
     def to_dict(self) -> dict:
-        data = asdict(self)
-        data.pop("_byte_samples")
+        # asdict() は _byte_samples も複製するため、取り込みのスレッドが同時に足すと
+        # 「deque mutated during iteration」で画面の更新が失敗する。
+        data = {f.name: getattr(self, f.name) for f in fields(self) if f.name != "_byte_samples"}
         data["bytes_per_second"] = self.bytes_per_second()
         return data
 

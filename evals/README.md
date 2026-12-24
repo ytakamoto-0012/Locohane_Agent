@@ -183,8 +183,8 @@ work_dir: "evals/fixtures/xxx"       # run_script/execute_python_code/analyze_im
 memory_seed: "evals/fixtures/xxx"    # ケース開始時に使い捨てのメモリーディレクトリへ写す
                                       # メモリー一式（<type>/<name>.md。省略可、既定は空の
                                       # メモリー。work_dir と同じ規則で解決する）
-timeout_seconds: 3600                # 会話の制限時間。[skill_lab] case_timeout_seconds（既定4時間、0で無制限）より短くはならない。過ぎたらそこまでの記録付きで error=timeout
-                                      # （省略可、既定は run_all.py の CASE_TIMEOUT_SECONDS=900。
+timeout_seconds: 3600                # 会話の制限時間。[skill_lab] case_timeout_seconds（既定4時間、0で無制限）より短くはならない（0 なら制限なし）。過ぎたらそこまでの記録付きで error=timeout
+                                      # （省略可、既定は [skill_lab] case_timeout_seconds。
                                       # 大量ファイルを扱う重量級ケースの上書き用）
 verify_script: "fixtures/xxx/check.py"  # 会話の後に作業フォルダを確かめるスクリプト（省略可。work_dir と同じ規則で解決）。
                                       # `python <script> <作業フォルダ> <情報の JSON>` で実行し、終了コード 0 なら合格。

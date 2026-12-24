@@ -100,10 +100,10 @@ inst.ensure_default_instance(INSTANCES_ROOT)
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
-    for name in inst.list_instance_names(INSTANCES_ROOT):
-        meta = inst.read_instance(INSTANCES_ROOT, name)
+    for meta in inst.readable_instances(INSTANCES_ROOT):
         if not meta.autostart:
             continue
+        name = meta.name
         status = _supervisor.status(name)
         if status.state == supervisor.InstanceState.STOPPED:
             try:
@@ -244,8 +244,14 @@ def me(user: str = Depends(require_login)):
 
 
 def _instance_summary(name: str) -> dict[str, Any]:
-    meta = inst.read_instance(INSTANCES_ROOT, name)
     status = _supervisor.status(name)
+    try:
+        meta = inst.read_instance(INSTANCES_ROOT, name)
+    except inst.InstanceError as exc:  # 壊れた instance.json の1件で一覧全体を失敗させない（設定エラーとして出す）
+        logger.warning("%s", exc)
+        meta = inst.InstanceMeta(name=name, display_name=name)
+        if status.state == supervisor.InstanceState.STOPPED:
+            status = supervisor.InstanceStatus(state=supervisor.InstanceState.ERROR)
     return {
         "name": name,
         "display_name": meta.display_name,
