@@ -551,13 +551,13 @@ class Config:
             （src/memory.py 参照）。
         help_path: help ツールが読み込んで返すヘルプ本文（ユーザー向け、
             Markdown）ファイルの絶対パス。
-        chainlit_files_retention_days: src/ui のセッションファイル
+        locohane_files_retention_days: src/ui のセッションファイル
             ディレクトリ（`.files/<セッションID>/`。analyze_image の
             show_in_chat=True・回答本文への画像埋め込みのライブ表示中のみが
             使う）の保持日数。ディレクトリ
             単位で削除する（src/cleanup.py の cleanup_old_dirs 参照）。
             0以下で無効化。
-        chainlit_files_cleanup_interval_hours: 上記の自動削除チェック間隔
+        locohane_files_cleanup_interval_hours: 上記の自動削除チェック間隔
             （時間）。起動時にも1回チェックする。
         elements_dir: 添付ファイル・回答本文への画像埋め込みの永続化先
             （スレッド再開・プロセス再起動後も表示するため。
@@ -1325,8 +1325,8 @@ class Config:
     skill_lab_copy_memory_types: tuple[str, ...]
 
     # --- 画面のセッションファイルディレクトリ（.files/）の自動削除 ---
-    chainlit_files_retention_days: int
-    chainlit_files_cleanup_interval_hours: float
+    locohane_files_retention_days: int
+    locohane_files_cleanup_interval_hours: float
 
     # --- 添付ファイル・埋め込み画像の永続化先（data/elements/）の自動削除 ---
     elements_dir: Path
@@ -3706,7 +3706,7 @@ def load_config(
 
     llm = parser["llm"] if parser.has_section("llm") else {}
     paths = parser["paths"] if parser.has_section("paths") else {}
-    chainlit_files = parser["chainlit_files"] if parser.has_section("chainlit_files") else {}
+    locohane_files = parser["locohane_files"] if parser.has_section("locohane_files") else {}
     elements_section = parser["elements"] if parser.has_section("elements") else {}
     images_section = parser["images"] if parser.has_section("images") else {}
     media_section = parser["media"] if parser.has_section("media") else {}
@@ -4158,9 +4158,9 @@ def load_config(
         skill_lab_copy_memory_types=_as_memory_types(
             os.getenv("SKILL_LAB_COPY_MEMORY_TYPES", skill_lab_section.get("copy_memory_types", "glossary")), "[skill_lab].copy_memory_types"
         ),
-        chainlit_files_retention_days=int(os.getenv("CHAINLIT_FILES_RETENTION_DAYS", chainlit_files.get("retention_days", 7))),
-        chainlit_files_cleanup_interval_hours=float(
-            os.getenv("CHAINLIT_FILES_CLEANUP_INTERVAL_HOURS", chainlit_files.get("cleanup_interval_hours", 1))
+        locohane_files_retention_days=int(os.getenv("LOCOHANE_FILES_RETENTION_DAYS", locohane_files.get("retention_days", 7))),
+        locohane_files_cleanup_interval_hours=float(
+            os.getenv("LOCOHANE_FILES_CLEANUP_INTERVAL_HOURS", locohane_files.get("cleanup_interval_hours", 1))
         ),
         elements_dir=_resolve(
             PROJECT_ROOT,

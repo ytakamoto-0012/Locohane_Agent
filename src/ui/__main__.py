@@ -1,7 +1,7 @@
 """チャット画面のサーバーを起動するコマンド。app.bat・設定ダッシュボード（admin/supervisor.py）が使う。
 
     python -m src.ui app.py [--host H] [--port P] [--ssl-cert F --ssl-key F] [--headless] [-w]
-    python -m src.ui create-secret    ログインに使う CHAINLIT_AUTH_SECRET の値を作って表示する
+    python -m src.ui create-secret    ログインに使う LOCOHANE_AUTH_SECRET の値を作って表示する
 """
 
 import secrets
@@ -11,7 +11,7 @@ import sys
 def main() -> None:
     argv = sys.argv[1:]
     if argv == ["create-secret"]:
-        print(f'CHAINLIT_AUTH_SECRET="{secrets.token_urlsafe(48)}"')
+        print(f'LOCOHANE_AUTH_SECRET="{secrets.token_urlsafe(48)}"')
         return
     from .cli import main as run
 

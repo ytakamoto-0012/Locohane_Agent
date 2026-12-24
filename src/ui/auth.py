@@ -18,10 +18,10 @@ from .config import config
 from .data import get_data_layer
 from .types import PersistedUser, User
 
-_COOKIE_NAME = os.environ.get("CHAINLIT_AUTH_COOKIE_NAME", "access_token")
-_SAMESITE: Any = os.environ.get("CHAINLIT_COOKIE_SAMESITE", "lax")
+_COOKIE_NAME = os.environ.get("LOCOHANE_AUTH_COOKIE_NAME", "access_token")
+_SAMESITE: Any = os.environ.get("LOCOHANE_COOKIE_SAMESITE", "lax")
 if _SAMESITE not in ("lax", "strict", "none"):
-    raise ValueError("CHAINLIT_COOKIE_SAMESITE must be one of lax, strict or none")
+    raise ValueError("LOCOHANE_COOKIE_SAMESITE must be one of lax, strict or none")
 _SECURE = _SAMESITE == "none"
 # ブラウザの 1 つの Cookie の上限（約 4KB）を超えないよう、長いものはこの文字数ごとに分ける
 _CHUNK_SIZE = 3000
@@ -37,9 +37,9 @@ def get_configuration() -> dict[str, Any]:
 
 
 def _secret() -> str:
-    secret = os.environ.get("CHAINLIT_AUTH_SECRET")
+    secret = os.environ.get("LOCOHANE_AUTH_SECRET")
     if not secret:
-        raise ValueError("CHAINLIT_AUTH_SECRET is not set")
+        raise ValueError("LOCOHANE_AUTH_SECRET is not set")
     return secret
 
 

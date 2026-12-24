@@ -673,16 +673,16 @@ DESCRIPTIONS: dict[str, str] = {
     'checkpointer.shutdown_drain_timeout_seconds': (
         'Maximum seconds to wait at app shutdown for pending asynchronous tasks (on_message stream processing, etc.) to finish. Tasks still remaining after this many seconds are canceled, then their cleanup is awaited, and only then is the DB connection closed. Closing the connection first would make the checkpointer operations of pending tasks fail with ValueError: no active connection, so this order is always kept (see _close_checkpointer_gracefully in app.py).'
     ),
-    'chainlit_files.retention_days': (
+    'locohane_files.retention_days': (
         "Automatic deletion settings for the chat screen's session file directory (.files/<session ID>/ at the project root; the path is managed by src/ui and cannot be changed here), used when delivering to the browser the automatic preview attachments of generated files (cl.Image, including the show_in_chat=True argument of analyze_image) and images embedded in answer text (_embed_local_images_as_session_urls in app.py). The chat server also deletes files when the browser disconnects, but that does not always work reliably, e.g. on process restarts, so day-based automatic deletion is provided as insurance, as for the other data/* folders.\n"
         'Unlike the other sections, it deletes per directory (per session ID).'
     ),
-    'chainlit_files.cleanup_interval_hours': (
+    'locohane_files.cleanup_interval_hours': (
         'Interval (hours) of the automatic deletion check. The check also runs once at startup.'
     ),
     'elements.dir': (
         'Storage location that persists attachments such as provide_download/analyze_image(show_in_chat=True) and images embedded in answer text, so that they can still be shown after resuming a thread or restarting the process (see create_element/get_element in src/thread_store.py and _embed_local_images_as_session_urls in app.py).\n'
-        'Separately from the temporary session delivery of [chainlit_files], the actual files are copied and saved here.'
+        'Separately from the temporary session delivery of [locohane_files], the actual files are copied and saved here.'
     ),
     'elements.retention_days': (
         'Retention in days. Files older than this (by modification time) are deleted automatically.\n'
@@ -1688,7 +1688,7 @@ DESCRIPTIONS: dict[str, str] = {
         'Turns login authentication on/off.\n'
         'false (default): no login needed (as now, anyone can use it right away).\n'
         'true          : a login screen is shown at startup, and logging in with a username/password registered in AUTH_USERS of .env is required.\n'
-        'The actual usernames and passwords, and the required CHAINLIT_AUTH_SECRET, are managed in .env (environment variables) (by policy, secrets are not put in config.ini, so only the on/off flag is here; for details see .env.example / README_DETAIL.md).'
+        'The actual usernames and passwords, and the required LOCOHANE_AUTH_SECRET, are managed in .env (environment variables) (by policy, secrets are not put in config.ini, so only the on/off flag is here; for details see .env.example / README_DETAIL.md).'
     ),
     'auth.require_password': (
         'Switches whether a password is required when enabled=true.\n'

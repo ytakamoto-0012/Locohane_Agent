@@ -366,8 +366,6 @@ Locohane/
 ├── .env.example            # 環境変数サンプル
 ├── .gitignore              # Git除外設定
 ├── .mcp.json.example        # 独自スキル群をMCPサーバーとして配布する`mcp_server/`への接続設定の例（Claude Code等のMCPクライアント向け、project scope。`.mcp.json` にコピーしてパスを直す。`.mcp.json` はgit管理外）
-├── .chainlit/
-│   └── config.toml         # チャット画面のサーバー（src/ui）の設定。名前は以前使っていた Chainlit のもの
 ├── .claude/
 │   └── skills/             # Claude Code用スキル（開発支援。アプリ実行時には使わない）
 │       ├── tune-prompt/           # system_prompt.md等のプロンプト資産自動チューニング
@@ -486,7 +484,7 @@ Locohane/
 │   ├── mcp_client.py        # MCPサーバー接続（stdio）・ツール変換
 │   ├── chat_log.py          # 会話ログのテキストファイル記録
 │   ├── thread_store.py      # 会話スレッド一覧（左サイドバー）・再開用の軽量ストア
-│   ├── ui/                  # チャット画面のサーバー（通信・セッション・ログイン。設計は ui/DESIGN.md）
+│   ├── ui/                  # チャット画面のサーバー（通信・セッション・ログイン。設計は ui/DESIGN.md、設定は ui/config.toml）
 │   ├── plan_persist.py      # plan/plan_approved変更をターン完了を待たず即座にthread_storeへ永続化
 │   ├── ask_relay.py         # approve_plan/AskUserQuestion/ask_user_choice応答待ちをスレッド切替後の別セッションへ引き継ぐ状態
 │   ├── ask_reconnect.py     # 同じセッションのWebSocket再接続後に、回答待ちの質問（ボタン・入力欄）を新しい接続へ送り直すパッチ
@@ -631,7 +629,7 @@ Locohane/
 この日数を過ぎてから古いスレッドを再開すると、そのスレッドでアップロードしたファイルはもう開けない（再度アップロードする）。
 旧版の `data/uploads/`（`[uploads]` は廃止）は使われなくなったため、不要ならフォルダごと削除してよい。
 `data/elements/` も `[elements] retention_days`（既定7日）・
-`cleanup_interval_hours`（既定1時間）で同様に自動削除される。`.files/` も `[chainlit_files]
+`cleanup_interval_hours`（既定1時間）で同様に自動削除される。`.files/` も `[locohane_files]
 retention_days`（既定7日）・`cleanup_interval_hours`（既定1時間）で同様に自動削除される
 （場所は固定のため `dir` キーは無い。ディレクトリ単位＝セッションIDごとに
 削除する点が他と異なる）。
@@ -2939,8 +2937,8 @@ Claude Code から `/tune-prompt system_prompt` のように実行する。
 | `[paths]` | `memory_dir` | 永続メモリーの保存先ルート | `MEMORY_DIR` |
 | `[paths]` | `plans_dir` | `create_plan` が `detail_markdown` を渡した際の詳細計画Markdownの保存先 | `PLANS_DIR` |
 | `[paths]` | `help_path` | `help` ツールが返すヘルプ本文Markdownのパス | `HELP_PATH` |
-| `[chainlit_files]` | `retention_days` | チャット画面のセッションファイルディレクトリ（`.files/<セッションID>/`）の保持日数（0以下で自動削除無効）。ディレクトリ単位で削除 | `CHAINLIT_FILES_RETENTION_DAYS` |
-| `[chainlit_files]` | `cleanup_interval_hours` | 自動削除チェックの実行間隔（時間） | `CHAINLIT_FILES_CLEANUP_INTERVAL_HOURS` |
+| `[locohane_files]` | `retention_days` | チャット画面のセッションファイルディレクトリ（`.files/<セッションID>/`）の保持日数（0以下で自動削除無効）。ディレクトリ単位で削除 | `LOCOHANE_FILES_RETENTION_DAYS` |
+| `[locohane_files]` | `cleanup_interval_hours` | 自動削除チェックの実行間隔（時間） | `LOCOHANE_FILES_CLEANUP_INTERVAL_HOURS` |
 | `[elements]` | `dir` | 添付ファイル・回答本文への画像埋め込みの永続化先（スレッド再開・プロセス再起動後も表示するため） | `ELEMENTS_DIR` |
 | `[elements]` | `retention_days` | 上記の保持日数（0以下で自動削除無効） | `ELEMENTS_RETENTION_DAYS` |
 | `[elements]` | `cleanup_interval_hours` | 自動削除チェックの実行間隔（時間） | `ELEMENTS_CLEANUP_INTERVAL_HOURS` |
@@ -3237,7 +3235,7 @@ Claude Code から `/tune-prompt system_prompt` のように実行する。
 **機密情報のため config.ini には置かず、`.env`（環境変数）で管理する**。
 
 1. `python -m src.ui create-secret` を実行し、出力された値を `.env` の
-   `CHAINLIT_AUTH_SECRET` に設定する（`[auth] enabled = true` の場合は必須。
+   `LOCOHANE_AUTH_SECRET` に設定する（`[auth] enabled = true` の場合は必須。
    未設定だと起動時にエラーで止まる）。
 2. `.env` の `AUTH_USERS` にログイン可能なユーザー名/パスワードの組を
    `[["ユーザー名","パスワード"], ...]` の Python リスト形式で登録する
@@ -3308,7 +3306,7 @@ Claude Code から `/tune-prompt system_prompt` のように実行する。
 会話の一覧・実行の詳細・3D ビューアの上では受けない（3D ビューアの AI の入力欄は自分で受ける）。そこへ落としても、ブラウザがファイルを開いて
 画面が移らないよう止める。フォルダは添付しない。AI の質問でファイルを求められている間など、入力欄が使えない間は受けない。
 
-1 件の大きさの上限は `.chainlit/config.toml` の `[features.spontaneous_file_upload]` の `max_size_mb`（既定 500。変更は再起動で反映）。超えるファイルは
+1 件の大きさの上限は `src/ui/config.toml` の `[features.spontaneous_file_upload]` の `max_size_mb`（既定 500。変更は再起動で反映）。超えるファイルは
 送る前に断り、添付できなかったファイルの名前と理由を入力欄の上に出す。
 
 ## 会話スレッド一覧・再開（左サイドバー）
@@ -3734,7 +3732,7 @@ Windows のパス長上限（260文字）を超えやすいため（制限導入
 | ファイル | 用途 | 管理ツールでの編集 |
 |---|---|---|
 | プロジェクト直下 `.env` | 管理ツール自身のログイン情報（`ADMIN_USERS`）と、全インスタンス共通の環境変数 | 不可（手動編集） |
-| `instances/<name>/.env` | そのインスタンスのログインユーザー（`AUTH_USERS`）・JWT署名鍵（`CHAINLIT_AUTH_SECRET`）・任意の環境変数 | 可（「ユーザー」「環境変数」タブ） |
+| `instances/<name>/.env` | そのインスタンスのログインユーザー（`AUTH_USERS`）・JWT署名鍵（`LOCOHANE_AUTH_SECRET`）・任意の環境変数 | 可（「ユーザー」「環境変数」タブ） |
 
 優先度は **`instances/<name>/.env` > OS環境変数 > プロジェクト直下 `.env`**。
 `app.py` の先頭で、環境変数 `LOCOHANE_INSTANCE_ENV`（管理ツールが子プロセス
@@ -3758,7 +3756,7 @@ Windows のパス長上限（260文字）を超えやすいため（制限導入
 ログイン中の画面にも効く: 削除したユーザーと、パスワードを変える前のログインは、次の送信・画面の再読み込み・
 API の呼び出しで拒まれ、ログインし直しになる（ログインの JWT の発行時刻と、パスワードを変えた時刻を比べる。
 本体を起動する前に変えた分は分からないので、起動後の変更だけが対象）。
-ログイン済みのユーザーを削除しても、そのブラウザのログイン（JWT）は有効期限まで残る。JWT署名鍵（`CHAINLIT_AUTH_SECRET`）の生成し直しは、再起動後に効く。
+ログイン済みのユーザーを削除しても、そのブラウザのログイン（JWT）は有効期限まで残る。JWT署名鍵（`LOCOHANE_AUTH_SECRET`）の生成し直しは、再起動後に効く。
 
 インスタンス専用のユーザーを1人も設定していない間は、プロジェクト直下
 `.env` の `AUTH_USERS` を継承しているものとしてUIに表示される。ユーザーを

@@ -24,7 +24,7 @@ function moveCssPlaceholderToEnd(): Plugin {
 }
 
 // https://vite.dev/config/
-// ビルド成果物は .chainlit/config.toml の custom_build = "./public/build" に
+// ビルド成果物は src/ui/config.toml の custom_build = "./public/build" に
 // そのまま乗せるため、public/build を直接出力先にする。
 export default defineConfig({
   plugins: [react(), moveCssPlaceholderToEnd()],

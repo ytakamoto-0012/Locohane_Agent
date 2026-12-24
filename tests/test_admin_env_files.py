@@ -66,7 +66,7 @@ def test_write_extra_var_rejects_managed_key(tmp_path):
     with pytest.raises(env_files.EnvFileError):
         env_files.write_extra_var(env_path, "AUTH_USERS", "x")
     with pytest.raises(env_files.EnvFileError):
-        env_files.write_extra_var(env_path, "CHAINLIT_AUTH_SECRET", "x")
+        env_files.write_extra_var(env_path, "LOCOHANE_AUTH_SECRET", "x")
 
 
 def test_write_extra_var_rejects_invalid_name(tmp_path):

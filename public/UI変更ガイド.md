@@ -17,7 +17,7 @@ SPAの `public/build/` とは別経路なので、フロントエンドの再ビ
 | ヘッダーの左アイコン | `public/settings/icon.{png,svg,jpg,jpeg}` | png→svg→jpg→jpegの順で試し、最初に見つかったものを表示。全て無い/失敗時は非表示になるだけ（エラーにはならない）。[Header.tsx](../frontend/src/components/Header.tsx) |
 | ヘッダーのタイトル文言 | `public/settings/header.md` | 1行目（`#`等の見出し記号は除去される）がタイトルとして使われる。[Header.tsx:12-23](../frontend/src/components/Header.tsx#L12-L23) |
 | 起動時のWelcomeメッセージ | `public/settings/welcome.md` | `{skills}` はスキル一覧に置換される。存在しない場合は [app.py:164-167](../app.py#L164-L167) のデフォルト文言にフォールバック |
-| チャット画像のプレビューサイズ等、簡単な見た目調整 | `public/custom.css` | CSS変数を上書きするだけで反映。`.chainlit/config.toml` の `custom_css = "/public/custom.css"` で読み込まれる |
+| チャット画像のプレビューサイズ等、簡単な見た目調整 | `public/custom.css` | CSS変数を上書きするだけで反映。`src/ui/config.toml` の `custom_css = "/public/custom.css"` で読み込まれる |
 
 アイコンを表示したい場合は `public/settings/` に画像ファイルを追加する。
 
@@ -63,7 +63,7 @@ cd frontend
 npm run build
 ```
 
-- `frontend/vite.config.ts` の設定により、ビルド成果物は直接 `public/build/` に出力される（`.chainlit/config.toml` の `custom_build = "./public/build"` と対応）。
+- `frontend/vite.config.ts` の設定により、ビルド成果物は直接 `public/build/` に出力される（`src/ui/config.toml` の `custom_build = "./public/build"` と対応）。
 - 開発中にブラウザで即座に確認したい場合は `npm run dev`（Vite開発サーバー）を使う。
 
 ---

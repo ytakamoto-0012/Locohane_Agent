@@ -172,7 +172,7 @@ async def run(label,side,port,scenario,login=False):
     data=ROOT/f'data_{name}_{int(time.time())}'
     env.update(COMMON_DATA_DIR=str(data),INSTANCES_DIR=str(ROOT/f'inst_{name}'),AUTH_ENABLED=str(login).lower(),UI_BACKEND=backend,MCP_ENABLED='false',PYTHONUTF8='1',NO_PROXY='*',
       LLM_MAIN_URL=json.dumps([{'base_url':f'http://127.0.0.1:{LLM}/v1','api_key':'x','model':'m'}]),LLM_SUB_URL='')
-    if login: env.update(AUTH_REQUIRE_PASSWORD='true',AUTH_USERS='[["user_a","pw-a"],["user_b","pw-b"]]',CHAINLIT_AUTH_SECRET='k'*48)
+    if login: env.update(AUTH_REQUIRE_PASSWORD='true',AUTH_USERS='[["user_a","pw-a"],["user_b","pw-b"]]',CHAINLIT_AUTH_SECRET='k'*48,LOCOHANE_AUTH_SECRET='k'*48)
     entry=['src.ui'] if (cwd/'src/ui/__main__.py').exists() else ['chainlit','run']
     log=open(ROOT/f'{name}.log','wb')
     p=subprocess.Popen([os.getenv(label.upper()+'_PYTHON') or sys.executable,'-m',*entry,'app.py','--host','127.0.0.1','--port',str(port),'--headless'],cwd=cwd,env=env,stdout=log,stderr=log)

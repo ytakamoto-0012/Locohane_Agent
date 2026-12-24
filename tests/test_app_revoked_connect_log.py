@@ -19,7 +19,7 @@ from src.ui import User, auth, socket
 def signed_in(monkeypatch):
     """ログイン済みの Cookie と、「使えなくなった」に切り替えるスイッチ。"""
     revoked = {"value": False}
-    monkeypatch.setenv("CHAINLIT_AUTH_SECRET", "k" * 48)
+    monkeypatch.setenv("LOCOHANE_AUTH_SECRET", "k" * 48)
     monkeypatch.setattr(auth, "get_data_layer", lambda: None)
     monkeypatch.setattr(auth.config.code, "password_auth_callback", lambda *a: None)
     monkeypatch.setattr(auth.config.code, "signin_revoked_check", lambda identifier, token: revoked["value"])

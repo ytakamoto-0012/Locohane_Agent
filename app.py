@@ -54,7 +54,7 @@ os.environ.setdefault("LANGSMITH_TRACING", "false")
 
 # 設定ダッシュボード（管理ツール、admin/ パッケージ）が複数インスタンスを子プロセス
 # として起動する場合、インスタンス別の .env（instances/<name>/.env。ログイン
-# ユーザー AUTH_USERS・JWT署名鍵 CHAINLIT_AUTH_SECRET 等）をここで読み込む。
+# ユーザー AUTH_USERS・JWT署名鍵 LOCOHANE_AUTH_SECRET 等）をここで読み込む。
 # 環境変数 LOCOHANE_INSTANCE_ENV は管理ツールが子プロセス起動時に設定する
 # （admin/supervisor.py 参照）。未設定（app.bat で直接起動した場合を含む）なら
 # instances/<LOCOHANE_INSTANCE、既定 default>/.env を使うため、app.bat 起動でも管理ツール
@@ -218,7 +218,7 @@ def _tool_step_label(event: dict) -> str:
 # セッション（タブ）ごとに個別構築し cl.user_session["graph"] に保持する
 # （理由は本ファイル冒頭のモジュールdocstring参照）。
 # 起動コマンド（src/ui/cli.py）は app.py を読み込んだ直後に、password_auth_callback が登録済みなら
-# CHAINLIT_AUTH_SECRET の有無を検査する。
+# LOCOHANE_AUTH_SECRET の有無を検査する。
 # そのため config 読み込みと認証コールバックの登録はモジュールのトップレベル
 # （_setup() 内の遅延初期化より前）で行う必要がある。
 _config = load_config()
@@ -767,9 +767,9 @@ async def _rebuild_checkpointer(thread_id: str):
 
 
 if _config.auth_enabled:
-    if not os.environ.get("CHAINLIT_AUTH_SECRET"):
+    if not os.environ.get("LOCOHANE_AUTH_SECRET"):
         raise RuntimeError(
-            "[auth] enabled=true in config.ini, but CHAINLIT_AUTH_SECRET is not set in .env. Add the output of `python -m src.ui create-secret` to .env."
+            "[auth] enabled=true in config.ini, but LOCOHANE_AUTH_SECRET is not set in .env. Add the output of `python -m src.ui create-secret` to .env."
         )
     if not _config.auth_users:
         raise RuntimeError(
@@ -1129,7 +1129,7 @@ if _config.thread_store_enabled:
     async def _locohane_get_element_file(element_id: str, current_user=Depends(_cl_get_current_user)):
         """永続化済みの添付ファイル・埋め込み画像の実体を配信する。
 
-        Chainlit公式の /project/file/<chainlit_key>?session_id=... はプロセスメモリ上の
+        src/ui の /project/file/<ファイルID>?session_id=... はプロセスメモリ上の
         一時マッピング依存で、スレッド再開・プロセス再起動後は参照が切れる
         （thread_store.ChatThreadDataLayer.create_element / persist_element_file 参照）。
         こちらは data/elements/ へ永続化した実ファイルを配信する。element_id から
@@ -2320,13 +2320,13 @@ async def _setup() -> None:
     # 同様に日数ベースで自動削除する。src/ui にもブラウザ切断時の削除処理は
     # あるが、プロセス再起動等では確実に働くとは限らないための保険（ファイルでは
     # なくセッションID単位のディレクトリを削除するため cleanup_old_dirs を使う）。
-    cleanup_old_dirs(FILES_DIRECTORY, _config.chainlit_files_retention_days)
-    if _config.chainlit_files_retention_days > 0:
+    cleanup_old_dirs(FILES_DIRECTORY, _config.locohane_files_retention_days)
+    if _config.locohane_files_retention_days > 0:
         asyncio.create_task(
             cleanup_run_cleanup_dirs_loop(
                 FILES_DIRECTORY,
-                _config.chainlit_files_retention_days,
-                _config.chainlit_files_cleanup_interval_hours,
+                _config.locohane_files_retention_days,
+                _config.locohane_files_cleanup_interval_hours,
             )
         )
 

@@ -53,7 +53,7 @@ README_DETAIL.md「セットアップと起動」節（手順1〜4）を、現�
    管理ツールのユーザー名/パスワードをユーザーに聞いて設定する
    （形式 `[["ユーザー名", "パスワード"]]`）。app.bat 単体運用なら不要。
 3. `config.ini` の `[auth] enabled = true` の場合のみ:
-   - `CHAINLIT_AUTH_SECRET` が空なら `"<PYTHON_DIR>\Scripts\python.exe" -m src.ui create-secret`
+   - `LOCOHANE_AUTH_SECRET` が空なら `"<PYTHON_DIR>\Scripts\python.exe" -m src.ui create-secret`
      の出力値を設定する。
 
 ## 手順3: 推論サーバーの接続先

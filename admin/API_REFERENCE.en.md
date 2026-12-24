@@ -376,7 +376,7 @@ $C -X DELETE $BASE/api/instances/default/users/alice -H "$H"
 # Delete several at once (nothing is deleted if any of them cannot be)
 $C -X POST $BASE/api/instances/default/users/delete -H "$H" -H "$J" \
   -d '{"usernames":["alice","bob"]}'
-# Regenerate the JWT signing key (CHAINLIT_AUTH_SECRET)
+# Regenerate the JWT signing key (LOCOHANE_AUTH_SECRET)
 $C -X POST $BASE/api/instances/default/auth-secret -H "$H"
 ```
 
@@ -395,13 +395,13 @@ rem Delete
 %C% -X DELETE %BASE%/api/instances/default/users/alice -H %H%
 rem Delete several at once (nothing is deleted if any of them cannot be)
 %C% -X POST %BASE%/api/instances/default/users/delete -H %H% -H %J% -d "{\"usernames\":[\"alice\",\"bob\"]}"
-rem Regenerate the JWT signing key (CHAINLIT_AUTH_SECRET)
+rem Regenerate the JWT signing key (LOCOHANE_AUTH_SECRET)
 %C% -X POST %BASE%/api/instances/default/auth-secret -H %H%
 ```
 
 ## Environment variables (the instance's .env)
 
-Any environment variables other than `AUTH_USERS`/`CHAINLIT_AUTH_SECRET`.
+Any environment variables other than `AUTH_USERS`/`LOCOHANE_AUTH_SECRET`.
 In the list, values such as passwords and keys are masked.
 
 bash:

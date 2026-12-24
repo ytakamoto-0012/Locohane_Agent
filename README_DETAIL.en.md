@@ -362,8 +362,6 @@ Locohane/
 ├── .env.example            # sample environment variables
 ├── .gitignore              # Git exclusion settings
 ├── .mcp.json.example        # example connection settings to `mcp_server/`, which distributes our own skills as an MCP server (for MCP clients such as Claude Code, project scope; copy it to `.mcp.json` and fix the path. `.mcp.json` is not tracked by git)
-├── .chainlit/
-│   └── config.toml         # settings of the chat screen server (src/ui); the name comes from Chainlit, which was used before
 ├── .claude/
 │   └── skills/             # skills for Claude Code (development support; not used when the app runs)
 │       ├── tune-prompt/           # automatic tuning of prompt assets such as system_prompt.md
@@ -477,7 +475,7 @@ Locohane/
 │   ├── mcp_client.py        # MCP server connection (stdio), tool conversion
 │   ├── chat_log.py          # recording conversation logs in text files
 │   ├── thread_store.py      # conversation thread list (left sidebar), lightweight store for resuming
-│   ├── ui/                  # the chat screen server (communication, sessions, sign-in; design: ui/DESIGN.md)
+│   ├── ui/                  # the chat screen server (communication, sessions, sign-in; design: ui/DESIGN.md, settings: ui/config.toml)
 │   ├── plan_persist.py      # persisting plan/plan_approved changes to thread_store immediately without waiting for the turn to finish
 │   ├── ask_relay.py         # state that hands over waiting for responses to approve_plan/AskUserQuestion/ask_user_choice to another session after switching threads
 │   ├── ask_reconnect.py     # patch that resends pending questions (buttons, input box) to the new connection after a WebSocket reconnect of the same session
@@ -620,7 +618,7 @@ disables automatic deletion. Uploaded images are not embedded directly in the co
 so if you resume an old thread after this many days, the files uploaded in that thread can no longer be opened (upload them again).
 The old `data/uploads/` (`[uploads]` was removed) is no longer used, so you may delete the whole folder if unneeded.
 `data/elements/` is also deleted automatically in the same way with `[elements] retention_days` (default 7 days) and
-`cleanup_interval_hours` (default 1 hour). `.files/` is also deleted automatically in the same way with `[chainlit_files]
+`cleanup_interval_hours` (default 1 hour). `.files/` is also deleted automatically in the same way with `[locohane_files]
 retention_days` (default 7 days) and `cleanup_interval_hours` (default 1 hour)
 (its location is fixed, so there is no `dir` key. Unlike the others, it deletes
 per directory = per session ID).
@@ -2793,8 +2791,8 @@ The comments in config.ini are written in Japanese (authoritative). The settings
 | `[paths]` | `memory_dir` | Storage root of persistent memory | `MEMORY_DIR` |
 | `[paths]` | `plans_dir` | Where the detailed plan Markdown is saved when `create_plan` is passed `detail_markdown` | `PLANS_DIR` |
 | `[paths]` | `help_path` | Path of the help Markdown returned by the `help` tool | `HELP_PATH` |
-| `[chainlit_files]` | `retention_days` | Retention in days of the chat screen's session file directory (`.files/<session ID>/`) (0 or less disables automatic deletion). Deleted per directory | `CHAINLIT_FILES_RETENTION_DAYS` |
-| `[chainlit_files]` | `cleanup_interval_hours` | Interval (hours) of the automatic deletion check | `CHAINLIT_FILES_CLEANUP_INTERVAL_HOURS` |
+| `[locohane_files]` | `retention_days` | Retention in days of the chat screen's session file directory (`.files/<session ID>/`) (0 or less disables automatic deletion). Deleted per directory | `LOCOHANE_FILES_RETENTION_DAYS` |
+| `[locohane_files]` | `cleanup_interval_hours` | Interval (hours) of the automatic deletion check | `LOCOHANE_FILES_CLEANUP_INTERVAL_HOURS` |
 | `[elements]` | `dir` | Where attachments and images embedded in answer text are persisted (to show them after resuming a thread or restarting the process) | `ELEMENTS_DIR` |
 | `[elements]` | `retention_days` | Retention in days of the above (0 or less disables automatic deletion) | `ELEMENTS_RETENTION_DAYS` |
 | `[elements]` | `cleanup_interval_hours` | Interval (hours) of the automatic deletion check | `ELEMENTS_CLEANUP_INTERVAL_HOURS` |
@@ -3082,7 +3080,7 @@ is required. The actual usernames and passwords, and the JWT signing key,
 **are secrets, so they are not put in config.ini but managed in `.env` (environment variables)**.
 
 1. Run `python -m src.ui create-secret` and set the output value in
-   `CHAINLIT_AUTH_SECRET` of `.env` (required with `[auth] enabled = true`;
+   `LOCOHANE_AUTH_SECRET` of `.env` (required with `[auth] enabled = true`;
    if not set, it stops with an error at startup).
 2. Register the pairs of usernames/passwords that can sign in in `AUTH_USERS` of `.env`
    in Python list form `[["username","password"], ...]`
@@ -3152,7 +3150,7 @@ outlined with a dashed line while dragging). Drops on the conversation list, run
 box takes its own), and the browser is kept from opening the file and leaving the page there. Folders are not attached. Nothing is accepted while
 the input field cannot be used (for example while the AI is asking for a file).
 
-The size limit per file is `max_size_mb` in `[features.spontaneous_file_upload]` of `.chainlit/config.toml` (default 500; a change takes effect after
+The size limit per file is `max_size_mb` in `[features.spontaneous_file_upload]` of `src/ui/config.toml` (default 500; a change takes effect after
 a restart). Files over it are refused before uploading, and the name and reason of each file that could not be attached are shown above the input field.
 
 ## Conversation thread list and resuming (left sidebar)
@@ -3544,7 +3542,7 @@ from "Edit" on the instance card (changes to the host and port take effect after
 | File | Purpose | Editing in the admin tool |
 |---|---|---|
 | `.env` at the project root | The admin tool's own sign-in information (`ADMIN_USERS`) and environment variables shared by all instances | Not possible (edit by hand) |
-| `instances/<name>/.env` | That instance's sign-in users (`AUTH_USERS`), JWT signing key (`CHAINLIT_AUTH_SECRET`) and any environment variables | Possible ("Users" and "Environment variables" tabs) |
+| `instances/<name>/.env` | That instance's sign-in users (`AUTH_USERS`), JWT signing key (`LOCOHANE_AUTH_SECRET`) and any environment variables | Possible ("Users" and "Environment variables" tabs) |
 
 The priority is **`instances/<name>/.env` > OS environment variables > `.env` at the project root**.
 At the top of `app.py`, the `.env` pointed to by the environment variable `LOCOHANE_INSTANCE_ENV` (set by the admin tool when starting child processes;
@@ -3566,7 +3564,7 @@ the app checks the modification times of the instance `.env` and the project roo
 This also applies to screens already signed in: a deleted user, or a sign-in made before the password changed, is refused at the next
 message, page reload or API call and has to sign in again (the issue time of the sign-in JWT is compared with the time the password
 changed; only changes made after the app started are known).
-Deleting a signed-in user does not end that browser's sign-in (JWT) before it expires. Regenerating the JWT signing key (`CHAINLIT_AUTH_SECRET`) takes effect after a restart.
+Deleting a signed-in user does not end that browser's sign-in (JWT) before it expires. Regenerating the JWT signing key (`LOCOHANE_AUTH_SECRET`) takes effect after a restart.
 
 While no instance-only users are set, the UI shows them as inheriting `AUTH_USERS` of `.env` at the project root.
 Adding a user switches it to the instance's own settings (no longer inherited from then on).

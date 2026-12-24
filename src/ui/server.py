@@ -225,7 +225,7 @@ async def call_action(payload: _ActionRequest, current_user: CurrentUser):
 
 
 def _check_upload(file: UploadFile) -> None:
-    """.chainlit/config.toml の [features.spontaneous_file_upload] に合わないファイルを断る。"""
+    """src/ui/config.toml の [features.spontaneous_file_upload] に合わないファイルを断る。"""
     limits = config.upload
     if not limits.enabled:
         raise HTTPException(status_code=400, detail="File upload is not enabled")

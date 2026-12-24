@@ -25,8 +25,10 @@
   このモジュールの属性を差し替えるため。
 - `src.ui` の属性 `context` は現在のセッションを指すオブジェクトで、モジュール `src/ui/context.py` を隠す。モジュールが要るときは
   `importlib.import_module("src.ui.context")` を使う。
-- 利用者の設定・保存済みのデータとの互換のため、次の名前は Chainlit の時のまま変えない: `.chainlit/config.toml`、`CHAINLIT_AUTH_SECRET`、
-  `config.ini` の `[chainlit_files]`、Cookie の名前、`chat_threads.sqlite` の中の `chainlit_key` と `kind = 'chainlit'`。
+- 設定の名前は `src/ui/config.toml`、`LOCOHANE_AUTH_SECRET`、`config.ini` の `[locohane_files]`（以前は `.chainlit/config.toml`、
+  `CHAINLIT_AUTH_SECRET`、`[chainlit_files]`。古い名前は読まない）。
+- 保存済みのデータとの互換のため、次の名前は Chainlit の時のまま変えない: Cookie の名前、`chat_threads.sqlite` の中の `chainlitKey` と
+  `kind = 'chainlit'`。
 
 ## サーバー側
 

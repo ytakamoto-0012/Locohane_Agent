@@ -57,7 +57,7 @@ def _client():
 
 
 def _upload(tmp_path: Path, name: str, content: str = "data") -> dict:
-    path = tmp_path / "chainlit_files" / name
+    path = tmp_path / "locohane_files" / name
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content, encoding="utf-8")
     return {"id": f"file-{name}", "path": path, "name": name, "type": "text/plain", "size": len(content)}

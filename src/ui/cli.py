@@ -46,8 +46,8 @@ def main(argv: list[str]) -> None:
         exit_on_shutdown=True,
     )
     load_module(args.target)
-    if require_login() and not os.environ.get("CHAINLIT_AUTH_SECRET"):
-        raise SystemExit("CHAINLIT_AUTH_SECRET is not set. Run: python -m src.ui create-secret")
+    if require_login() and not os.environ.get("LOCOHANE_AUTH_SECRET"):
+        raise SystemExit("LOCOHANE_AUTH_SECRET is not set. Run: python -m src.ui create-secret")
     uvicorn.run(
         app,
         host=args.host,

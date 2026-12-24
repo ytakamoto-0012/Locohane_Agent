@@ -1,4 +1,4 @@
-"""画面の設定（.chainlit/config.toml のうち使う項目）と、アプリが登録した関数の置き場。"""
+"""画面の設定（src/ui/config.toml のうち使う項目）と、アプリが登録した関数の置き場。"""
 # Chainlit 2.12.0（https://github.com/Chainlit/chainlit、Apache License 2.0）の一部を元に、Locohane 用に書き直したもの。
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from typing import Any
 APP_ROOT = Path(os.getcwd())
 FILES_DIRECTORY = APP_ROOT / ".files"
 PUBLIC_DIR = APP_ROOT / "public"
-CONFIG_FILE = APP_ROOT / ".chainlit" / "config.toml"
+CONFIG_FILE = APP_ROOT / "src" / "ui" / "config.toml"
 
 
 @dataclass

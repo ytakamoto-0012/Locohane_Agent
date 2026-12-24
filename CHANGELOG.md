@@ -70,7 +70,13 @@
 
 - 依存パッケージの入れ直しが要ります。Locohane と MCP サーバーを止め、`python -m pip uninstall chainlit`、`python -m pip install -r requirements.txt` の順に
   実行してから起動してください（Chainlit が残っていると、`mcp` 2.x と版が合わないという警告が出ます）。
-- `.chainlit/config.toml`・`CHAINLIT_AUTH_SECRET`・`[chainlit_files]` は、名前を変えずに今までどおり使います。
+- 設定の名前から `chainlit` をなくしました。古い名前は読まないので、使っているものを次のとおり書き換えてください。
+  - `.env`（インスタンスごとのものを含む）と OS の環境変数: `CHAINLIT_AUTH_SECRET` → `LOCOHANE_AUTH_SECRET`。値はそのまま使えます。
+    ログイン認証を有効にしている場合、書き換えないと起動しません。
+  - `config.ini` と設定ダッシュボードで変えた設定: `[chainlit_files]` → `[locohane_files]`（環境変数 `CHAINLIT_FILES_*` →
+    `LOCOHANE_FILES_*`）。書き換えないと既定値になります。
+  - `.chainlit/config.toml` → `src/ui/config.toml`。中身を変えていた場合は、新しいファイルに写してください。
+  - 環境変数 `CHAINLIT_AUTH_COOKIE_NAME`・`CHAINLIT_COOKIE_SAMESITE` → `LOCOHANE_AUTH_COOKIE_NAME`・`LOCOHANE_COOKIE_SAMESITE`。
 - `config.ini` の `[cad_viewer] ai_can_close`（環境変数 `CAD_VIEWER_AI_CAN_CLOSE`）は廃止しました。残っていても無視されるので、消してかまいません。
   スキルなどで `show_cad_viewer` の `viewer_ai_auto_confirm` を使っている場合は、`viewer_ai_return_result` に書き換えてください
   （結果を返す前に利用者へ確かめます）。

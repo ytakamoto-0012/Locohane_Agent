@@ -85,7 +85,7 @@ const I18N_EN = {
   "新しいユーザー名": "New username",
   "パスワード（空欄可）": "Password (may be empty)",
   "追加": "Add",
-  "JWT署名鍵（CHAINLIT_AUTH_SECRET）:": "JWT signing key (CHAINLIT_AUTH_SECRET):",
+  "JWT署名鍵（LOCOHANE_AUTH_SECRET）:": "JWT signing key (LOCOHANE_AUTH_SECRET):",
   "生成し直す": "Regenerate",
   "キー": "Key",
   "値": "Value",

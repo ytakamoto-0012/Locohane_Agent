@@ -189,7 +189,7 @@ def test_token_issued_at_reads_the_chainlit_jwt(monkeypatch):
 
     from src.auth_users import token_issued_at
 
-    monkeypatch.setenv("CHAINLIT_AUTH_SECRET", "test-secret-0123456789abcdef0123456789")
+    monkeypatch.setenv("LOCOHANE_AUTH_SECRET", "test-secret-0123456789abcdef0123456789")
     token = jwt.encode({"identifier": "alice", "iat": 1_700_000_000, "exp": int(time.time()) + 600}, "test-secret-0123456789abcdef0123456789", algorithm="HS256")
     assert token_issued_at(token) == 1_700_000_000
     assert token_issued_at(jwt.encode({"iat": 1}, "other-secret-0123456789abcdef0123456789", algorithm="HS256")) is None

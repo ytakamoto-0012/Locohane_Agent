@@ -374,7 +374,7 @@ $C -X DELETE $BASE/api/instances/default/users/alice -H "$H"
 # まとめて削除（1人でも削除できなければ何も削除しない）
 $C -X POST $BASE/api/instances/default/users/delete -H "$H" -H "$J" \
   -d '{"usernames":["alice","bob"]}'
-# JWT署名鍵（CHAINLIT_AUTH_SECRET）の再生成
+# JWT署名鍵（LOCOHANE_AUTH_SECRET）の再生成
 $C -X POST $BASE/api/instances/default/auth-secret -H "$H"
 ```
 
@@ -393,13 +393,13 @@ rem 削除
 %C% -X DELETE %BASE%/api/instances/default/users/alice -H %H%
 rem まとめて削除（1人でも削除できなければ何も削除しない）
 %C% -X POST %BASE%/api/instances/default/users/delete -H %H% -H %J% -d "{\"usernames\":[\"alice\",\"bob\"]}"
-rem JWT署名鍵（CHAINLIT_AUTH_SECRET）の再生成
+rem JWT署名鍵（LOCOHANE_AUTH_SECRET）の再生成
 %C% -X POST %BASE%/api/instances/default/auth-secret -H %H%
 ```
 
 ## 環境変数（インスタンスの .env）
 
-`AUTH_USERS`/`CHAINLIT_AUTH_SECRET` 以外の任意の環境変数。
+`AUTH_USERS`/`LOCOHANE_AUTH_SECRET` 以外の任意の環境変数。
 一覧ではパスワード・キー等の値はマスクされる。
 
 bash:

@@ -13,7 +13,7 @@ from admin import audit
         "api_key",
         "OPENAI_API_KEY",
         "password",
-        "CHAINLIT_AUTH_SECRET",
+        "LOCOHANE_AUTH_SECRET",
         "HF_TOKEN",
         "access_token",
         "main_url",

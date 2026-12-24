@@ -108,10 +108,10 @@ class AuthUsersSource:
 
 
 def token_issued_at(token: str | None) -> float | None:
-    """src/ui の JWT（CHAINLIT_AUTH_SECRET で署名）の発行時刻 iat。読めなければ None。"""
+    """src/ui の JWT（LOCOHANE_AUTH_SECRET で署名）の発行時刻 iat。読めなければ None。"""
     if not token:
         return None
-    secret = os.environ.get("CHAINLIT_AUTH_SECRET")
+    secret = os.environ.get("LOCOHANE_AUTH_SECRET")
     if not secret:
         return None
     try:

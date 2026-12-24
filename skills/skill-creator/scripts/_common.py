@@ -35,7 +35,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-# Locohane本体（evals/, src/ 以下。langchain/langgraph/chainlit 等に依存）を
+# Locohane本体（evals/, src/ 以下。langchain/langgraph 等に依存）を
 # 動かすための Python 実行環境。config.ini の [scripts].python は
 # run_script 用の別環境（このファイル自身を実行している環境）であり、
 # evals.run_case 等 Locohane 本体のモジュールを import できるとは限らない

@@ -1,6 +1,6 @@
 """インスタンス別 .env（instances/<name>/.env）とプロジェクト直下 .env の読み書き。
 
-管理対象は AUTH_USERS（ログインユーザー）・CHAINLIT_AUTH_SECRET（JWT署名鍵）・
+管理対象は AUTH_USERS（ログインユーザー）・LOCOHANE_AUTH_SECRET（JWT署名鍵）・
 任意の追加環境変数。書き込みには python-dotenv の set_key/unset_key を使う
 （管理対象外の行・コメントはそのまま残る。src.config._parse_auth_users と
 互換な "[["user","pass"], ...]" 形式で AUTH_USERS を直列化する）。
@@ -23,10 +23,10 @@ from admin.i18n import t as _t
 # .env に書き込む際、値にこれらのいずれかを含むキー名は「機密」として扱う
 # （admin/audit.py の is_sensitive_key と同じ基準）。
 AUTH_USERS_KEY = "AUTH_USERS"
-CHAINLIT_AUTH_SECRET_KEY = "CHAINLIT_AUTH_SECRET"
+LOCOHANE_AUTH_SECRET_KEY = "LOCOHANE_AUTH_SECRET"
 # .env 上でこれらは admin/server.py の専用エンドポイント経由でのみ操作する
 # （env の汎用キー一覧編集エンドポイントからは隠す。誤って二重管理しない）。
-MANAGED_KEYS = frozenset({AUTH_USERS_KEY, CHAINLIT_AUTH_SECRET_KEY})
+MANAGED_KEYS = frozenset({AUTH_USERS_KEY, LOCOHANE_AUTH_SECRET_KEY})
 # インスタンス .env に置くと管理ツール側の判定と食い違うため、汎用の環境変数
 # 編集からは設定させないキー。インスタンス .env は app.py が起動後に
 # override=True で読むが、管理ツール（ポート・データ保存先の重複チェック、
@@ -89,20 +89,20 @@ def write_users(path: Path, users: dict[str, str]) -> None:
 
 
 def read_auth_secret(path: Path) -> str:
-    """CHAINLIT_AUTH_SECRET の現在値（無ければ空文字列）。"""
-    return read_values(path).get(CHAINLIT_AUTH_SECRET_KEY, "")
+    """LOCOHANE_AUTH_SECRET の現在値（無ければ空文字列）。"""
+    return read_values(path).get(LOCOHANE_AUTH_SECRET_KEY, "")
 
 
 def write_auth_secret(path: Path, secret: str) -> None:
-    """CHAINLIT_AUTH_SECRET を書き換える。"""
+    """LOCOHANE_AUTH_SECRET を書き換える。"""
     path.parent.mkdir(parents=True, exist_ok=True)
     # quote_mode="always" の理由は write_users() 参照（secrets.token_urlsafe()
     # 由来の値のため実害は薄いが、統一しておく）。
-    dotenv.set_key(str(path), CHAINLIT_AUTH_SECRET_KEY, secret, quote_mode="always")
+    dotenv.set_key(str(path), LOCOHANE_AUTH_SECRET_KEY, secret, quote_mode="always")
 
 
 def read_extra_vars(path: Path) -> dict[str, str]:
-    """AUTH_USERS/CHAINLIT_AUTH_SECRET を除く、その他の環境変数一覧。"""
+    """AUTH_USERS/LOCOHANE_AUTH_SECRET を除く、その他の環境変数一覧。"""
     values = read_values(path)
     return {k: v for k, v in values.items() if k not in MANAGED_KEYS}
 
