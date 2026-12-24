@@ -72,7 +72,8 @@ import {
   type Vec3
 } from './cad/measure';
 import { CadSidebar } from './cad/CadSidebar';
-import { CadAiPanel, type CadAiBusy, type CadAiFile } from './cad/CadAiPanel';
+import { CadAiPanel, type CadAiBusy, type CadAiFile, type CadAiHandoff } from './cad/CadAiPanel';
+import { getAiCarry, putAiCarry } from './cad/aiCarry';
 import {
   buildAiContext,
   CLIENT_OPS,
@@ -335,7 +336,10 @@ export function CadViewerBar() {
       aiEnabled={!!props.ai_enabled && !!props.save_id}
       aiMaxRounds={Math.max(1, props.ai_max_rounds ?? 100)}
       aiInstruction={props.ai_instruction?.trim() ?? ''}
-      aiAutoConfirm={!!props.ai_auto_confirm}
+      aiReturnResult={!!props.ai_return_result}
+      aiCarryId={props.ai_carry}
+      aiNote={props.ai_note ?? ''}
+      canGoBack={!!props.can_go_back && !!props.save_id}
       onSubmit={(selected, colors, message, view, screenshot, measurements) =>
         askUser.callback({
           submitted: true,
@@ -348,8 +352,9 @@ export function CadViewerBar() {
           ...(measurements.length ? { measurements } : {})
         })
       }
-      onSwap={(model, inTask) =>
-        askUser.callback({ submitted: false, selected: [], swap_models: model, ...(inTask ? { swap_in_ai_task: true } : {}) })
+      onSwap={(model, carryId) => askUser.callback({ submitted: false, selected: [], swap_models: model, ai_carry: carryId })}
+      onOpenModel={(openId, colors, view, carryId) =>
+        askUser.callback({ submitted: false, selected: [], open_model: openId, colors, ...view, ai_carry: carryId })
       }
     />
   );
@@ -461,10 +466,15 @@ interface PanelProps {
   aiMaxRounds: number;
   /** メインの AI が任せた指示（空でなければ、ビューアの準備ができたらすぐ AI に実行させる）。 */
   aiInstruction: string;
-  /** aiInstruction を AI が終えたら自動で確定するか。 */
-  aiAutoConfirm: boolean;
+  /** aiInstruction を AI が終えたら、結果をメインの AI へ返すよう利用者に確かめるか。 */
+  aiReturnResult: boolean;
+  /** 開き直したビューア: 前のビューアから続けるやり取り（cad/aiCarry.ts）と、その後ろに足す結果。 */
+  aiCarryId?: string;
+  aiNote: string;
+  /** 「前のモデル」で戻れるか。 */
+  canGoBack: boolean;
   /**
-   * message: ビューアの AI が close 操作で渡したメインの AI への指示（無ければ空）。screenshot: 指示があるときだけ撮った今の画面
+   * message: 利用者がメインの AI へ引き継いだ依頼（ビューアの AI の handoff 操作。無ければ空）。screenshot: 指示があるときだけ撮った今の画面
    * （PNG の data URL）。measurements: ビューアで測った結果。
    */
   onSubmit: (
@@ -477,8 +487,10 @@ interface PanelProps {
   ) => void;
   /** 比較モデル model（0 = ②）を ① にして開き直す（backend が役割を入れ替えたビューア用データを作り、ビューアを出し直す）。 */
   /** model: 「① にする」で選んだ比較モデルの位置（0 = ②）。配列はビューアの AI の reorder_models の新しい並び（0 = ①）。 */
-  /** inTask: メインの AI が任せた指示（viewer_ai_instruction）の実行中にビューアの AI が並べ替えた（backend が開き直したビューアで指示の続きを任せる）。 */
-  onSwap: (model: number | number[], inTask?: boolean) => void;
+  /** carryId: 開き直したビューアへ渡す AI とのやり取り（cad/aiCarry.ts）。 */
+  onSwap: (model: number | number[], carryId: string) => void;
+  /** backend が読み込んでおいたモデル（openId）で開き直す。colors・view は今のモデルを「前のモデル」として残すために渡す。 */
+  onOpenModel: (openId: string, colors: CadColorChanges, view: CadViewState, carryId: string) => void;
 }
 
 /** 確定・閉じる・保存のときに返す表示の状態（backend は変更があればビューア用データに反映して自動で保存する）。 */
@@ -501,8 +513,8 @@ interface CadViewState {
   deviation_tolerance?: number;
   /** 右のパネルの AI とのやり取り（確定のときだけ。backend はメインの AI へ伝える）。 */
   ai_log?: { role: 'user' | 'ai' | 'result'; text: string }[];
-  /** メインの AI が任せた指示を AI が終え、利用者の代わりに自動で確定した。 */
-  ai_auto_confirmed?: boolean;
+  /** メインの AI が任せた指示を AI が終え、利用者が結果を返すのを認めた。 */
+  ai_task_done?: boolean;
 }
 
 /** 点のデータムの当て面の半径の初めの値。設定が 0 以下なら形の対角線の 1/50（src/cad/align.py の PAD_RADIUS_RATIO）を 2 桁に丸める。 */
@@ -856,9 +868,13 @@ function CadViewerPanel({
   aiEnabled,
   aiMaxRounds,
   aiInstruction,
-  aiAutoConfirm,
+  aiReturnResult,
+  aiCarryId,
+  aiNote,
+  canGoBack,
   onSubmit,
-  onSwap
+  onSwap,
+  onOpenModel
 }: PanelProps) {
   const { t } = useI18n();
   const sessionId = useValue(sessionIdState);
@@ -867,7 +883,7 @@ function CadViewerPanel({
   const [data, setData] = useState(initialData);
   const [saveState, setSaveState] = useState<SaveState>({ kind: 'idle' });
   // 確定・キャンセル・入れ替えを押した後、backend がビューアを閉じるまでの間（二度押しを防ぎ、処理中と分かるようにする）。
-  const [closing, setClosing] = useState<'submit' | 'swap' | null>(null);
+  const [closing, setClosing] = useState<'submit' | 'swap' | 'open' | null>(null);
   // 選択と一緒に AI へ返す指示（「この面に φ5 の穴を開けて」等）。
   const hostRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<CadScene | null>(null);
@@ -2534,24 +2550,66 @@ function CadViewerPanel({
       ...(hasReference ? { deviation_tolerance: tolerance } : {})
     };
   };
-  const swap = (model: number | number[], inTask = false): boolean => {
+  /**
+   * 開き直すビューアへ、AI とのやり取りを渡す。task: AI が今の指示の途中で開き直した（開き直したビューアで続ける）。
+   * 利用者が開き直したときは続けない。keepView: 視点・解析の設定も引き継ぐ（同じ形の別の版のとき）。
+   */
+  const carryAi = (task: { round: number; from?: 'agent' } | null, keepView: boolean): string =>
+    putAiCarry({
+      log: aiLogRef.current,
+      logBase: aiLogBase.current,
+      round: task?.round ?? 0,
+      from: task?.from,
+      returnResult,
+      resume: !!task,
+      autoHandoff: autoHandoffRef.current,
+      memoryKey: keepView ? memoryKey : null
+    });
+  const swap = (model: number | number[], task: { round: number; from?: 'agent' } | null = null): boolean => {
     if (closing) return false;
     setClosing('swap');
-    onSwap(model, inTask);
+    aiRun.current++;
+    onSwap(model, carryAi(task, false));
     return true;
   };
+  /** 読み込み済みのモデル（openId）で開き直す。 */
+  const openPrepared = (openId: string, task: { round: number; from?: 'agent' } | null, keepView: boolean) => {
+    setClosing('open');
+    aiRun.current++;
+    onOpenModel(openId, colorChanges(), viewState(), carryAi(task, keepView));
+  };
+  /** 「前のモデル」: backend に読み込ませてから開き直す（読めなければ今のまま）。 */
+  const goBack = async () => {
+    if (closing || aiBusy) return;
+    setClosing('open');
+    const action: IAction = { id: '', name: 'cad_viewer_previous', payload: { save_id: saveId }, label: '', tooltip: '', forId: '' };
+    let error = '';
+    try {
+      const r = (await chatApi.callAction(action, sessionId))?.response;
+      if (r?.ok && typeof r.open_id === 'string') {
+        openPrepared(r.open_id, null, true);
+        return;
+      }
+      error = String(r?.error ?? t('cad.ai.failedUnknown'));
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+    }
+    setClosing(null);
+    setAiOpen(true);
+    pushAi({ role: 'error', text: t('cad.previousFailed', { error }) });
+  };
   /**
-   * ビューアを閉じ、選択・色・表示・測った値をメインの AI へ返す（「閉じる」ボタン・ビューアの AI の close 操作）。
-   * auto: メインの AI が任せた指示をビューアの AI が終えたので、利用者の代わりに閉じる。
-   * byAi: ビューアの AI が close 操作で閉じた（auto も含めて closed_by_ai を付ける）。付いていない＝利用者が「閉じる」を押したときは、
+   * ビューアを閉じ、選択・色・表示・測った値をメインの AI へ返す（「閉じる」ボタン・引き継ぎのカード）。
+   * taskDone: メインの AI が任せた指示をビューアの AI が終え、利用者が結果を返すのを認めた。
+   * byAi: ビューアの AI が提案した引き継ぎ（taskDone も含めて closed_by_ai を付ける）。付いていない＝利用者が「閉じる」を押したときは、
    * メインの AI への指示が無いので、backend がメインの AI を呼ばずにそのターンを終える（src/tools/cad_viewer.py の _closed_without_request）。
-   * message: ビューアの AI が close 操作で渡したメインの AI への指示。
+   * message: メインの AI への依頼（ビューアの AI の handoff 操作。利用者がカードで直したもの）。
    */
-  const submit = (opts: { auto?: boolean; byAi?: boolean; message?: string } = {}) => {
+  const submit = (opts: { taskDone?: boolean; byAi?: boolean; message?: string } = {}) => {
     if (closing) return;
     setClosing('submit');
-    const auto = !!opts.auto;
-    const byAi = auto || !!opts.byAi;
+    const taskDone = !!opts.taskDone;
+    const byAi = taskDone || !!opts.byAi;
     const text = (opts.message ?? '').trim();
     // 指示があるときだけ、今の画面（選んだ要素の強調を含む）を低解像度で撮って AI へ一緒に見せる。
     const screenshot = text ? (sceneRef.current?.snapshot(screenshotLongSide) ?? null) : null;
@@ -2565,7 +2623,7 @@ function CadViewerPanel({
       {
         ...viewState(),
         ...(aiEntries.length ? { ai_log: aiEntries } : {}),
-        ...(auto ? { ai_auto_confirmed: true } : {}),
+        ...(taskDone ? { ai_task_done: true } : {}),
         ...(byAi ? { closed_by_ai: true } : {})
       },
       screenshot,
@@ -2846,6 +2904,9 @@ function CadViewerPanel({
   // ループはここで回す: 指示とモデルの概要を送る → AI が操作の並びを返す → ここで当てて結果をやり取りに足す → 終わるまで繰り返す。
   // 既定で開いておく（AI が使えるとき＝aiEnabled のときだけ表示される）。
   const [aiOpen, setAiOpen] = useState(true);
+  // 開き直したビューアなら、前のビューアから渡されたやり取り。
+  const [carry] = useState(() => getAiCarry(aiCarryId));
+  const returnResult = aiReturnResult || !!carry?.returnResult;
 
   // ---- 前に開いたときの状態を戻す・覚える（cad/viewerMemory.ts。ブラウザの localStorage に、モデルの組ごと） ----
   // 視点・解析の表示とその設定・画面分割・比較モデルの見せ方・位置合わせ等を覚え、同じモデルをもう一度開いたら戻す
@@ -2929,7 +2990,8 @@ function CadViewerPanel({
   useEffect(() => {
     if (status !== 'ready' || memoryRestored.current) return;
     memoryRestored.current = true;
-    const m = loadViewerMemory(memoryKey);
+    // 形を変えた新しい版を開いたとき（open_model の compare）は、前の版の視点・設定で始める。
+    const m = loadViewerMemory(memoryKey) ?? loadViewerMemory(carry?.memoryKey ?? null);
     if (!m) return;
     const ui = m.ui;
     const sameShape = m.shape === memoryShape;
@@ -3032,19 +3094,27 @@ function CadViewerPanel({
     };
   }, []);
   // 開いた当初だけ AI のパネルをチュートリアルのように光らせる（パネルに触れる・閉じると消え、以後は出さない）。
-  const [aiIntro, setAiIntro] = useState(true);
-  const [aiLog, setAiLog] = useState<AiLogEntry[]>([]);
+  const [aiIntro, setAiIntro] = useState(!carry);
+  const [aiLog, setAiLog] = useState<AiLogEntry[]>(() => (carry ? [...carry.log, ...(aiNote ? [{ role: 'result' as const, text: aiNote }] : [])] : []));
   const [aiBusy, setAiBusy] = useState<CadAiBusy | null>(null);
-  const aiLogRef = useRef<AiLogEntry[]>([]);
+  const aiLogRef = useRef<AiLogEntry[]>(aiLog);
   // サーバーが要約した、AI へ送るやり取り（logForAi）の先頭の件数（log_base）。次からはその後ろだけを送る。
-  const aiLogBase = useRef(0);
+  const aiLogBase = useRef(carry?.logBase ?? 0);
   // 「会話を消す」の回数（消す前に頼んだ答えの log_base を使わないため）。
   const aiClears = useRef(0);
   // 走っているループの番号（停止・会話を消す・確定で進め、古いループの答えを捨てる）。
   const aiRun = useRef(0);
-  // ビューアの AI が close 操作で閉じるよう頼んだ（askAi がその手の結果を残してから閉じる）。
-  const aiCloseRef = useRef<{ message: string } | null>(null);
-  // ビューアの AI の reorder_models 操作の新しい並び（[k] = 新しい k 番目に置く今のモデル。0 = ①）。askAi がこの手の結果を残してから開き直す。
+  // ビューアの AI の handoff 操作の依頼（runAi がその手の結果を残してからカードを出す）。
+  const aiHandoffRef = useRef<string | null>(null);
+  // ビューアの AI が open_model 操作で別のモデルを開くよう頼んだ（runAi がその手の結果を残してから開き直す）。
+  const aiOpenRef = useRef<{ keepView: boolean } | null>(null);
+  // メインの AI への引き継ぎの提案（カードを出している間）。閉じるのは利用者がカードで認めたときだけ。
+  const [handoff, setHandoff] = useState<CadAiHandoff | null>(null);
+  // 「確認せずに引き継ぐ」（利用者が自分で選んだときだけ。このビューアの間だけで、覚えない）。
+  const [autoHandoff, setAutoHandoff] = useState(carry?.autoHandoff ?? false);
+  const autoHandoffRef = useRef(autoHandoff);
+  autoHandoffRef.current = autoHandoff;
+  // ビューアの AI の reorder_models 操作の新しい並び（[k] = 新しい k 番目に置く今のモデル。0 = ①）。runAi がこの手の結果を残してから開き直す。
   const aiReorderRef = useRef<number[] | null>(null);
   const pushAi = (e: AiLogEntry) => {
     aiLogRef.current = [...aiLogRef.current, e];
@@ -4127,7 +4197,7 @@ function CadViewerPanel({
               lines.push(`${n}: the order is unchanged`);
               break;
             }
-            // 開き直すのは askAi がこの手の結果を残してから（close と同じ）。後ろの操作は当てない。
+            // 開き直すのは runAi がこの手の結果を残してから。後ろの操作は当てない。
             aiReorderRef.current = order as number[];
             closeAsked = true;
             const skipped = actions.length - i - 1;
@@ -4136,12 +4206,20 @@ function CadViewerPanel({
             );
             break;
           }
-          case 'close': {
-            // 閉じるのは askAi がこの手の結果を残してから（submit はやり取りを ai_log としてメインの AI へ送るため）。後ろの操作は当てない。
-            aiCloseRef.current = { message: typeof a.message === 'string' ? a.message : '' };
+          case 'open_model': {
+            // backend が読み込みを済ませてある（開けなければこの操作は来ない）。後ろの操作は当てない。
+            aiOpenRef.current = { keepView: a.compare === true };
             closeAsked = true;
             const skipped = actions.length - i - 1;
-            lines.push(`${n}: closing the viewer${skipped ? ` (${skipped} operation(s) after close were not run)` : ''}`);
+            lines.push(`${n}: reopening the viewer with ${String(a.path)}${skipped ? ` (${skipped} operation(s) after it were not run)` : ''}`);
+            break;
+          }
+          case 'handoff': {
+            // ビューアは閉じない。カードを出して利用者に決めてもらう。後ろの操作は当てない。
+            aiHandoffRef.current = String(a.message ?? '');
+            closeAsked = true;
+            const skipped = actions.length - i - 1;
+            lines.push(`${n}: proposed to the user to pass this to the main assistant; the user decides${skipped ? ` (${skipped} operation(s) after it were not run)` : ''}`);
             break;
           }
           default:
@@ -4268,7 +4346,8 @@ function CadViewerPanel({
           reply: typeof r.reply === 'string' ? r.reply : '',
           done: r.done !== false,
           dropped: Array.isArray(r.dropped) ? r.dropped.map((d: unknown) => String(d)) : [],
-          found: typeof r.found === 'string' ? r.found : ''
+          found: typeof r.found === 'string' ? r.found : '',
+          openId: typeof r.open_id === 'string' ? r.open_id : ''
         }
       };
     } catch (err) {
@@ -4295,102 +4374,132 @@ function CadViewerPanel({
     }
   };
 
-  /**
-   * 指示を受けて、AI が終わるまで（上限の回数まで）「AI に頼む → 操作を当てる」を繰り返す。
-   * 戻り値: 'done' = AI が終えた、'closed' = AI が close 操作でビューアを閉じた、'failed' = AI を呼べなかった、'stopped' = 停止・会話を消す・確定で止まった、
-   * 'max' = 上限の回数に達した、'busy' = 別の指示を実行中・閉じる途中で受け付けなかった。
-   * from: 'agent' = メインの AI が show_cad_viewer の viewer_ai_instruction で任せた指示（会話の窓での名前を変える）。
-   */
-  const askAi = async (
-    text: string,
-    from?: 'agent',
-    files?: CadAiFile[]
-  ): Promise<'done' | 'closed' | 'failed' | 'stopped' | 'max' | 'busy'> => {
-    if (aiBusy || closing) return 'busy';
-    const runId = ++aiRun.current;
-    aiCloseRef.current = null;
+  /** runAi の終わり方: done = AI が終えた、handoff = 引き継ぎを提案した、reopened = 開き直す、failed = AI を呼べなかった、stopped = 止まった、max = 上限。 */
+  type AiOutcome = 'done' | 'handoff' | 'reopened' | 'failed' | 'stopped' | 'max';
+
+  /** 引き継ぎのカードを出す（「確認せずに引き継ぐ」なら、そのまま引き継いで閉じる）。 */
+  const proposeHandoff = async (h: CadAiHandoff, runId: number) => {
+    if (!autoHandoffRef.current) {
+      setAiOpen(true);
+      setHandoff(h);
+      return;
+    }
+    // 最後の手で当てた選択・表示を描き直してから閉じる（submit は最新の描画の値を読む）。
+    await waitRender();
+    if (aiRun.current !== runId) return;
+    submitRef.current(h.taskDone ? { taskDone: true } : { byAi: true, message: h.message });
+  };
+
+  /** 今のやり取りの続きから、AI が終わるまで（上限の回数まで）「AI に頼む → 操作を当てる」を繰り返す。 */
+  const runAi = async (firstRound: number, from: 'agent' | undefined, runId: number): Promise<AiOutcome> => {
+    aiHandoffRef.current = null;
+    aiOpenRef.current = null;
     aiReorderRef.current = null;
+    for (let round = firstRound; round <= aiMaxRounds; round++) {
+      setAiBusy({ round, phase: 'thinking' });
+      const r = await callAi();
+      if (aiRun.current !== runId) return 'stopped';
+      if (!r.ok) {
+        pushAi({ role: 'error', text: t('cad.ai.failed', { error: r.error }) });
+        return 'failed';
+      }
+      const { actions, reply, done, dropped, found, openId } = r.step;
+      pushAi({ role: 'ai', text: reply, actions });
+      // AI が呼んだツール（backend がその手の中で実行したもの）の結果は、AI の発言の後に結果として残す（次の周回の AI が見る）。
+      if (found) pushAi({ role: 'result', text: found });
+      const lines = dropped.map((d) => `ignored: ${d}`);
+      if (actions.length) {
+        setAiBusy({ round, phase: 'running' });
+        lines.push(...(await runAiActions(actions, runId)));
+        if (aiRun.current !== runId) return 'stopped';
+      }
+      if (lines.length) pushAi({ role: 'result', text: lines.join('\n') });
+      // runAiActions の中で入れるので、ここでは null と決めつけない（先頭で空にしたことで型が null に絞られるため）。
+      const message = aiHandoffRef.current as string | null;
+      if (message !== null) {
+        await proposeHandoff({ message, taskDone: false }, runId);
+        return 'handoff';
+      }
+      const open = aiOpenRef.current as { keepView: boolean } | null;
+      if (open && openId) {
+        // 当てた選択・色を描き直してから開き直す（今のモデルを「前のモデル」として残すため、最新の描画の値を読む）。
+        await waitRender();
+        if (aiRun.current !== runId) return 'stopped';
+        openPreparedRef.current(openId, { round, from }, open.keepView);
+        return 'reopened';
+      }
+      const reorder = aiReorderRef.current as number[] | null;
+      // reorder_models 操作: 右のパネルの「① にする」と同じく、backend がモデルを並べ直して開き直す。
+      if (reorder) return swap(reorder, { round, from }) ? 'reopened' : 'stopped';
+      if (done) return 'done';
+    }
+    pushAi({ role: 'error', text: t('cad.ai.maxRounds', { max: aiMaxRounds }) });
+    return 'max';
+  };
+
+  /** 指示をやり取りに足して AI に実行させる。from: 'agent' = メインの AI が viewer_ai_instruction で任せた指示。 */
+  const askAi = async (text: string, from?: 'agent', files?: CadAiFile[]): Promise<void> => {
+    if (aiBusy || closing) return;
+    const runId = ++aiRun.current;
+    setHandoff(null);
     try {
       // 添付は、メインのチャットと同じく会話の作業フォルダへ保存し、保存先（@N）を指示の後ろに付けて送る（app.py の cad_viewer_ai_attach）。
       if (files?.length) {
         setAiBusy({ round: 1, phase: 'thinking' });
         const res = await attachAiFiles(files.map((f) => f.id));
-        if (aiRun.current !== runId) return 'stopped';
+        if (aiRun.current !== runId) return;
         pushAi({ role: 'user', text, files: files.map((f) => f.name), ...(res.ok ? { attached: res.text } : {}) });
         if (!res.ok) {
           pushAi({ role: 'error', text: t('cad.ai.attachFailed', { error: res.error }) });
-          return 'failed';
+          return;
         }
       } else {
         pushAi({ role: 'user', text, ...(from ? { from } : {}) });
       }
-      for (let round = 1; round <= aiMaxRounds; round++) {
-        setAiBusy({ round, phase: 'thinking' });
-        const r = await callAi();
-        if (aiRun.current !== runId) return 'stopped';
-        if (!r.ok) {
-          pushAi({ role: 'error', text: t('cad.ai.failed', { error: r.error }) });
-          return 'failed';
-        }
-        const { actions, reply, done, dropped, found } = r.step;
-        pushAi({ role: 'ai', text: reply, actions });
-        // AI が呼んだツール（backend がその手の中で実行したもの）の結果は、AI の発言の後に結果として残す（次の周回の AI が見る）。
-        if (found) pushAi({ role: 'result', text: found });
-        const lines = dropped.map((d) => `ignored: ${d}`);
-        if (actions.length) {
-          setAiBusy({ round, phase: 'running' });
-          lines.push(...(await runAiActions(actions, runId)));
-          if (aiRun.current !== runId) return 'stopped';
-        }
-        if (lines.length) pushAi({ role: 'result', text: lines.join('\n') });
-        // runAiActions の中で入れるので、ここでは null と決めつけない（askAi の先頭で空にしたことで型が null に絞られるため）。
-        const close = aiCloseRef.current as { message: string } | null;
-        if (close) {
-          // close 操作: 当てた選択・表示を描き直してから閉じ、結果（と指示）をメインの AI へ返す。
-          aiCloseRef.current = null;
-          await waitRender();
-          if (aiRun.current !== runId) return 'stopped';
-          submitRef.current({ byAi: true, message: close.message });
-          return 'closed';
-        }
-        const reorder = aiReorderRef.current as number[] | null;
-        if (reorder) {
-          // reorder_models 操作: 右のパネルの「① にする」と同じく、backend がモデルを並べ直して開き直す。
-          aiReorderRef.current = null;
-          if (aiRun.current !== runId) return 'stopped';
-          // 任された指示の途中なら、backend は開き直したビューアで指示の続きを（自動確定の設定ごと）任せ直す。
-          if (!swap(reorder, from === 'agent')) return 'stopped';
-          return 'closed';
-        }
-        if (done) return 'done';
-        if (round === aiMaxRounds) pushAi({ role: 'error', text: t('cad.ai.maxRounds', { max: aiMaxRounds }) });
-      }
-      return 'max';
+      await finishRun(await runAi(1, from, runId), from, runId);
+    } finally {
+      if (aiRun.current === runId) setAiBusy(null);
+    }
+  };
+  /** 任された指示を終えたら、結果をメインの AI へ返すか利用者に確かめる（失敗・停止・上限のときは、利用者が続きを決める）。 */
+  const finishRun = async (outcome: AiOutcome, from: 'agent' | undefined, runId: number) => {
+    if (outcome === 'done' && from === 'agent' && returnResult) await proposeHandoff({ message: '', taskDone: true }, runId);
+  };
+  /** 開き直したビューアで、AI が今の指示の続きをする。 */
+  const resumeAi = async (from: 'agent' | undefined, round: number) => {
+    const runId = ++aiRun.current;
+    try {
+      await finishRun(await runAi(round, from, runId), from, runId);
     } finally {
       if (aiRun.current === runId) setAiBusy(null);
     }
   };
   // メインの AI が任せた指示（viewer_ai_instruction）は、ビューアの準備ができたらすぐ実行する（サブエージェントへの委譲と同じ）。
-  // 任されたとおり終えたら、auto_confirm のときは利用者の代わりに確定して結果をメインの AI へ返す。失敗・停止・上限のときは
-  // 確定せず、利用者が続きを指示するか確定する。開き直し（要素の作り直し）でなければ 1 回だけ。
-  const delegated = useRef(false);
+  // 開き直したビューアでは、AI の指示の続きを始める。どちらもビューアごとに 1 回だけ。
+  const started = useRef(false);
   const submitRef = useRef(submit);
   submitRef.current = submit;
-  const askAiRef = useRef(askAi);
-  askAiRef.current = askAi;
+  const openPreparedRef = useRef(openPrepared);
+  openPreparedRef.current = openPrepared;
+  const startAiRef = useRef<() => void>(() => {});
+  startAiRef.current = () => {
+    if (carry) {
+      if (carry.resume) void resumeAi(carry.from, carry.round + 1);
+    } else if (aiInstruction) {
+      void askAi(aiInstruction, 'agent');
+    }
+  };
   useEffect(() => {
-    if (delegated.current || status !== 'ready' || !aiEnabled || !aiInstruction) return;
-    delegated.current = true;
+    if (started.current || status !== 'ready' || !aiEnabled) return;
+    started.current = true;
+    if (!carry?.resume && !aiInstruction) return;
     setAiOpen(true);
-    void (async () => {
-      const outcome = await askAiRef.current(aiInstruction, 'agent');
-      if (outcome !== 'done' || !aiAutoConfirm) return;
-      // 最後の手で当てた選択・表示を描き直してから確定する（submit は最新の描画の値を読む）。
-      await waitRender();
-      submitRef.current({ auto: true });
-    })();
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- 準備ができたときに 1 回だけ
-  }, [status, aiEnabled, aiInstruction, aiAutoConfirm]);
+    startAiRef.current();
+  }, [status, aiEnabled, aiInstruction, carry]);
+  const keepViewer = () => {
+    setHandoff(null);
+    pushAi({ role: 'result', text: 'The user chose to keep the viewer open: nothing was passed to the main assistant. Do not propose it again unless the user asks.' });
+  };
   const stopAi = () => {
     aiRun.current++;
     setAiBusy(null);
@@ -4403,6 +4512,7 @@ function CadViewerPanel({
     aiClears.current++;
     setAiLog([]);
     setAiBusy(null);
+    setHandoff(null);
   };
 
   return (
@@ -4423,6 +4533,11 @@ function CadViewerPanel({
           <button type="button" className="cad-viewer-chip" title={t('cad.redoTitle')} aria-label={t('cad.redo')} disabled={!history.canRedo} onClick={history.redo}>
             ↷<span className="cad-viewer-chip-text"> {t('cad.redo')}</span>
           </button>
+          {canGoBack && (
+            <button type="button" className="cad-viewer-chip" title={t('cad.previousTitle')} disabled={!!closing || !!aiBusy} onClick={() => void goBack()}>
+              {t('cad.previous')}
+            </button>
+          )}
         </div>
         {/* 幅の狭い画面だけ出す（styles.css）。ボタンのまとまりを 1 つずつ開いて、上のメニューを 1 段に収める。 */}
         <div className="cad-viewer-menu">
@@ -4882,7 +4997,7 @@ function CadViewerPanel({
                     baseEdges: compareBaseEdges,
                     onBaseEdges: split !== 'single' ? changeCompareBaseEdges : undefined,
                     // 入れ替えは backend で作り直すので、位置合わせを受け付けるビューア（① からの偏差がある）だけ。
-                    onSwap: canAlign && saveId && !closing ? swap : undefined
+                    onSwap: canAlign && saveId && !closing ? (i) => void swap(i) : undefined
                   }
                 : undefined
             }
@@ -4985,7 +5100,7 @@ function CadViewerPanel({
           {closing && (
             <div className="cad-viewer-overlay cad-viewer-closing" role="status">
               <span className="cad-viewer-spinner" aria-hidden="true" />
-              {t(closing === 'submit' ? 'cad.submitting' : closing === 'swap' ? 'cad.side.swapping' : 'cad.closing')}
+              {t(closing === 'submit' ? 'cad.submitting' : closing === 'swap' ? 'cad.side.swapping' : 'cad.opening')}
             </div>
           )}
         </div>
@@ -5007,6 +5122,12 @@ function CadViewerPanel({
                 }}
                 intro={aiIntro}
                 onIntroEnd={() => setAiIntro(false)}
+                handoff={handoff}
+                handoffTarget={t('cad.handoff.target', { count: selection.length, measured: measurements.length })}
+                onHandoff={(message) => submit(handoff?.taskDone ? { taskDone: true } : { byAi: true, message })}
+                onKeep={keepViewer}
+                autoHandoff={autoHandoff}
+                onAutoHandoff={setAutoHandoff}
               />
             )}
             {measureOpen && (

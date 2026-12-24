@@ -3534,6 +3534,24 @@ async def on_cad_viewer_ai(action: cl.Action) -> dict:
     return await viewer_ai_step(dict(action.payload or {}))
 
 
+@cl.action_callback("cad_viewer_previous")
+async def on_cad_viewer_previous(action: cl.Action) -> dict:
+    """3D ビューア（CadViewerBar.tsx）の「前のモデル」から呼ばれる action_callback。
+
+    ビューアの AI が別のモデルを開く（open_model）前に出していたモデルを読み込んでおく（src/tools/cad_viewer.py の
+    open_previous_model）。ブラウザが戻り値の open_id を答えとして返すと、そのモデルで開き直る。
+
+    Args:
+        action: payload に save_id が入る。
+
+    Returns:
+        {"ok": True, "open_id"} か {"ok": False, "error"}。
+    """
+    from src.tools.cad_viewer import open_previous_model
+
+    return await open_previous_model(dict(action.payload or {}))
+
+
 @cl.action_callback("cad_viewer_ai_attach")
 async def on_cad_viewer_ai_attach(action: cl.Action) -> dict:
     """3D ビューアの AI の入力欄に添付したファイル（クリップ・貼り付け・ドロップ）を、指示を送る前に保存する。

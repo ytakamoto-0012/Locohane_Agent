@@ -123,7 +123,8 @@ export const CLIENT_OPS = [
   'display',
   'save_view',
   'delete_view',
-  'close'
+  'open_model',
+  'handoff'
 ];
 
 /** やり取りの 1 件。user = 利用者の指示、ai = AI の返事（と行った操作）、result = 操作の結果、error = ビューアだけに出す失敗。 */
@@ -154,6 +155,8 @@ export interface AiStep {
   dropped: string[];
   /** AI がツール（ファイル・ナレッジの検索・書き込み）で行ったこと（"tool ..." の行。無ければ空）。結果としてやり取りに残す。 */
   found: string;
+  /** open_model があるとき、backend が読み込んでおいたモデルの ID（答えとして返すと、そのモデルで開き直る）。 */
+  openId: string;
 }
 
 /** 範囲の条件。 */

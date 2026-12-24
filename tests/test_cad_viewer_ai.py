@@ -264,7 +264,7 @@ def test_context_trims_the_model_lists_and_keeps_the_state() -> None:
 
 
 def test_tool_schema_lists_every_op() -> None:
-    schema = viewer_ai.tool_schema(allow_close=True)
+    schema = viewer_ai.tool_schema()
     # 操作ごとに op と受け付ける項目を並べる（llama-server が出力を縛るので、小さいモデルでも項目を取り違えない）。
     variants = schema["function"]["parameters"]["properties"]["actions"]["items"]["anyOf"]
     ops = [v["properties"]["op"]["enum"][0] for v in variants]
@@ -355,31 +355,33 @@ def test_prompts_are_read_from_the_system_prompt_folder(tmp_path) -> None:
     assert messages[0]["content"] == "custom viewer prompt"
 
 
-def test_close_op_passes_a_message_to_the_main_ai() -> None:
-    # close: ビューアを閉じて、選択と一緒にメインの AI への依頼（message）を返す（形の変更などビューアの AI ではできないもの）。
-    # [cad_viewer] ai_can_close=true のときだけ。
+def test_handoff_replaces_close() -> None:
+    # AI はビューアを閉じられない。メインの AI への引き継ぎは提案（handoff）だけで、close を返してきたら代わりの方法を伝える。
+    long_request = "選んだ穴の径を表にして。" * 40
     actions, dropped = viewer_ai.validate_actions(
-        [{"op": "close", "message": "選んだ面に φ5 の穴を開けて"}, {"op": "close"}, {"op": "close", "message": 5}], allow_close=True
+        [{"op": "handoff", "message": long_request}, {"op": "handoff"}, {"op": "handoff", "message": " "}, {"op": "close", "message": "x"}]
     )
-    assert actions[:2] == [{"op": "close", "message": "選んだ面に φ5 の穴を開けて"}, {"op": "close"}]
-    prompt = viewer_ai.system_prompt(allow_close=True)
-    assert "- close {message}" in prompt and "instruction box" not in prompt and "<!--" not in prompt
-
-
-def test_close_op_is_off_by_default() -> None:
-    # 既定（ai_can_close=false）では AI に close を見せず、返してきても捨てる（AI が勝手にビューアを閉じないように）。
-    actions, dropped = viewer_ai.validate_actions([{"op": "fit"}, {"op": "close", "message": "穴を開けて"}])
-    assert actions == [{"op": "fit"}]
-    assert len(dropped) == 1 and "Close button" in dropped[0]
-    ops = {a["properties"]["op"]["enum"][0] for a in viewer_ai.tool_schema()["function"]["parameters"]["properties"]["actions"]["items"]["anyOf"]}
-    assert "close" not in ops and "fit" in ops
-    ops_on = {a["properties"]["op"]["enum"][0] for a in viewer_ai.tool_schema(True)["function"]["parameters"]["properties"]["actions"]["items"]["anyOf"]}
-    assert "close" in ops_on
+    assert actions == [{"op": "handoff", "message": long_request}]  # 長い依頼も切らない
+    assert len([d for d in dropped if "'message'" in d]) == 2 and any("use handoff" in d for d in dropped)
+    assert "close" not in viewer_ai._OPS
     prompt = viewer_ai.system_prompt()
-    assert "- close {message}" not in prompt and "use close" not in prompt and "<!--" not in prompt
-    assert "Close button" in prompt
+    assert "- handoff {message" in prompt and "only the user closes it" in prompt and "<!--" not in prompt
     step = viewer_ai.parse_step([{"name": "viewer_step", "args": {"actions": [{"op": "close"}], "reply": "閉じます", "done": True}}], "")
-    assert step["actions"] == [] and step["dropped"]
+    assert step["actions"] == [] and step["done"] is False
+
+
+def test_open_model_needs_a_path() -> None:
+    path = "C:/work/" + "a" * 250 + ".step"
+    actions, dropped = viewer_ai.validate_actions([{"op": "open_model", "path": path, "compare": True}, {"op": "open_model", "compare": True}])
+    assert actions == [{"op": "open_model", "path": path, "compare": True}]  # 長いパスも切らない
+    assert len(dropped) == 1 and "'path'" in dropped[0]
+
+
+def test_tools_note_explains_shape_changes_only_when_code_can_run() -> None:
+    can = viewer_ai.tools_note(["Read", "execute_python_code"], "C:/w", "C:/w/a.step", "")
+    assert "open_model" in can and "do it here yourself" in can and "{{" not in can
+    cannot = viewer_ai.tools_note(["Read"], "C:/w", "C:/w/a.step", "")
+    assert "use handoff" in cannot and "do it here yourself" not in cannot
 
 
 def test_validate_actions_reorder_models_needs_a_permutation() -> None:

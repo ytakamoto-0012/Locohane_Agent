@@ -1595,6 +1595,31 @@
   gap: 4px;
 }
 
+/* メイン AI への引き継ぎのカード（利用者が認めるまでビューアは閉じない）。 */
+.cad-ai-handoff {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 6px 0;
+  padding: 8px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
+.cad-ai-handoff-target,
+.cad-ai-auto {
+  font-size: 0.85em;
+  opacity: 0.8;
+}
+
+.cad-ai-auto {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+}
+
 /* 添付のボタンは左端に寄せる（会話を消す・送信は右）。 */
 .cad-ai-actions .cad-ai-attach {
   margin-right: auto;

@@ -621,8 +621,13 @@ export interface CadViewerProps {
   ai_max_rounds?: number;
   /** メインの AI が show_cad_viewer の viewer_ai_instruction で任せた指示（開いたらすぐ右のパネルの AI が実行する）。 */
   ai_instruction?: string;
-  /** ai_instruction を AI が終えたら自動で確定するか（失敗・停止・上限・質問のときは確定せずに利用者へ任せる）。 */
-  ai_auto_confirm?: boolean;
+  /** ai_instruction を AI が終えたら、結果をメインの AI へ返すよう利用者に確かめるか（カードを出す。勝手には閉じない）。 */
+  ai_return_result?: boolean;
+  /** 開き直したビューア: 前のビューアから続けるやり取りの ID（cad/aiCarry.ts）と、その後ろに足す結果。 */
+  ai_carry?: string;
+  ai_note?: string;
+  /** 「前のモデル」（app.py の action_callback "cad_viewer_previous"）で戻れるか。 */
+  can_go_back?: boolean;
 }
 
 /** 「縫合」（app.py の action_callback "cad_viewer_sew"）が返す、求め直した穴・外周・面のまとまり。 */

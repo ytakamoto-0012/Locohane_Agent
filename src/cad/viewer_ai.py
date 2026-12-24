@@ -27,6 +27,8 @@ MAX_ACTIONS_PER_STEP = 24
 MAX_ENTRY_CHARS = 200000
 # モデルの概要（ブラウザが作る JSON）の文字数の上限。
 MAX_CONTEXT_CHARS = 16000
+# 操作の引数のうち長い文（メインの AI への依頼・ファイルのパス）の文字数の上限。
+MAX_TEXT_CHARS = 4000
 # 利用者への返事の文字数の上限。
 MAX_REPLY_CHARS = 2000
 # AI が撮ったスクリーンショットを次の手番に画像として見せる枚数の上限（直前の結果のうち新しいもの）。
@@ -161,9 +163,12 @@ _OPS: dict[str, dict[str, str]] = {
     "display": {"diff": "bool", "sidebar": "bool", "align_panel": "bool"},
     "save_view": {"name": "str"},
     "delete_view": {"name": "str"},
-    # ビューアを閉じ、選択・測った値・表示をメインの AI へ返す（message はメインの AI への指示。形の変更など、
-    # ビューアの AI ではできない依頼を渡す）。並びの最後に置く（後ろの操作は当てない）。
-    "close": {"message": "str"},
+    # 別のモデル（形を変えて書き出した新しいファイル等）を同じビューアで開き直す。読み込みは backend が済ませてから
+    # 開き直す（src/tools/cad_viewer.py の _prepare_open_model）。並びの最後に置く（後ろの操作は当てない）。
+    "open_model": {"path": "text", "compare": "bool"},
+    # メインの AI への引き継ぎを利用者に提案する（ビューアは閉じない。利用者がカードの「引き継いで閉じる」を押したら、
+    # message を選択・測った値と一緒に渡す）。並びの最後に置く（後ろの操作は当てない）。
+    "handoff": {"message": "text"},
 }
 
 _ENUMS: dict[str, tuple[str, ...]] = {
@@ -258,6 +263,7 @@ def _field_schema(kind: str) -> dict[str, Any]:
         "int_or_null": {"type": ["integer", "null"]},
         "num_or_null": {"type": ["number", "null"]},
         "str": {"type": "string"},
+        "text": {"type": "string"},
         "strs": {"type": "array", "items": {"type": "string"}},
         "bools": {"type": "array", "items": {"type": "boolean"}},
         "ints": {"type": "array", "items": {"type": "integer"}},
@@ -296,20 +302,12 @@ _REQUIRED: dict[str, tuple[str, ...]] = {
     "normals": ("mode",),
     "back_faces": ("on",),
     "reorder_models": ("order",),
+    "open_model": ("path", "compare"),
+    "handoff": ("message",),
 }
 
 
-# AI がビューアを閉じる操作。[cad_viewer] ai_can_close が false（既定）のときは AI に見せず、返してきても捨てる
-# （AI が作業の後に勝手に閉じて利用者が戸惑うことがあったため。閉じるのは利用者の「閉じる」だけにする）。
-CLOSE_OP = "close"
-
-
-def _ops(allow_close: bool) -> dict[str, dict[str, str]]:
-    """AI に使わせる操作（allow_close が false なら close を除く）。"""
-    return _OPS if allow_close else {op: spec for op, spec in _OPS.items() if op != CLOSE_OP}
-
-
-def action_schema(allow_close: bool = False) -> dict[str, Any]:
+def action_schema() -> dict[str, Any]:
     """actions の 1 つの JSON Schema（操作ごとに op と受け付ける項目を並べた anyOf）。"""
     return {
         "anyOf": [
@@ -319,12 +317,12 @@ def action_schema(allow_close: bool = False) -> dict[str, Any]:
                 "required": ["op", *_REQUIRED.get(op, ())],
                 "additionalProperties": False,
             }
-            for op, spec in _ops(allow_close).items()
+            for op, spec in _OPS.items()
         ]
     }
 
 
-def tool_schema(allow_close: bool = False) -> dict[str, Any]:
+def tool_schema() -> dict[str, Any]:
     """LLM に呼ばせる 1 つの関数（viewer_step）の OpenAI 形式の定義。"""
     return {
         "type": "function",
@@ -341,7 +339,7 @@ def tool_schema(allow_close: bool = False) -> dict[str, Any]:
                     "actions": {
                         "type": "array",
                         "description": "Operations to run in order (see the system message for the list). Empty to only reply.",
-                        "items": action_schema(allow_close),
+                        "items": action_schema(),
                     },
                     "reply": {"type": "string", "description": "A short message for the user, in the user's language."},
                     "done": {
@@ -373,24 +371,36 @@ def _prompt_text(name: str, config: Any = None) -> str:
     return path.read_text(encoding="utf-8")
 
 
-# システムの指示のうち、close を使わせるときだけ（<!-- close -->〜<!-- /close -->）・使わせないときだけ
-# （<!-- no-close -->〜<!-- /no-close -->）残す部分。印の行は消す。
-_CLOSE_BLOCK = re.compile(r"^<!-- (no-close|close) -->\n(.*?)^<!-- /\1 -->\n?", re.S | re.M)
-
-
-def system_prompt(config: Any = None, allow_close: bool = False) -> str:
+def system_prompt(config: Any = None) -> str:
     """ビューアの AI のシステムの指示（system_prompt/cad_viewer_ai.md）。"""
-    text = _prompt_text(SYSTEM_PROMPT_FILE, config)
-    keep = "close" if allow_close else "no-close"
-    text = _CLOSE_BLOCK.sub(lambda m: m.group(2) if m.group(1) == keep else "", text)
-    return text.rstrip("\n")
+    return _prompt_text(SYSTEM_PROMPT_FILE, config).rstrip("\n")
 
 
 # Write / Edit を持たせるときに {{write}} へ入れる説明（書ける場所と、計画の承認が要ること）。
 _WRITE_NOTE = (
     "- Write / Edit create or change text files (a report, a CSV of measured values, notes, a script, ...). They write only "
     "under the working directory (a relative path goes to this session's temporary folder). The 3D model shown in the viewer "
-    "is not changed by writing files; changes to its shape are still done by the main assistant.\n"
+    "does not change by writing files: open the new file with open_model.\n"
+)
+
+
+# コードを実行できるとき（execute_python_code を持たせるとき）に {{edit}} へ入れる、形の変え方の説明。
+_EDIT_NOTE = (
+    "- Changing the shape of the model (holes, fillets, cuts, added bosses, sizes, ...): do it here yourself, in these steps.\n"
+    "  1. If a size the change needs was not given, ask the user for it in 'reply' (done true) instead of guessing.\n"
+    "  2. Get the numbers of the elements it is about with query (target selection: id, center, normal, radius, ...).\n"
+    "  3. Run execute_python_code with CadQuery: read the model shown now (cq.importers.importStep / importBrep; face i of the viewer is "
+    "shape.faces().vals()[i] in the same order, edges likewise; check that its center matches the queried one before using it), make the "
+    "change, and export it to a NEW file in the working directory (e.g. part_v2.step). Never write over the model shown now.\n"
+    "  4. Use open_model with that file and compare true. The viewer reopens with it, and this conversation goes on.\n"
+    "  5. Read 'check' and 'diff' in the result (volume added / removed, holes before / after, warnings) before saying the change is "
+    "done. If it is not what was asked, start again from the previous file, at most twice; then tell the user what is wrong.\n"
+    "  A mesh (STL) has no CadQuery faces: change it as triangles in the code, and use compare false.\n"
+)
+# コードを実行できないとき。
+_NO_EDIT_NOTE = (
+    "- Changing the shape of the model (holes, fillets, sizes, ...) is the main assistant's work: select the elements it is about, "
+    "then use handoff with the request.\n"
 )
 
 
@@ -448,6 +458,7 @@ def tools_note(
         "model_path": model_path or "(unknown)",
         "knowledge": knowledge,
         "write": write,
+        "edit": _EDIT_NOTE if "execute_python_code" in tool_names else _NO_EDIT_NOTE,
         "memory": memory,
         "mcp": mcp,
         "skills": skill_text,
@@ -545,7 +556,6 @@ def build_messages(
     image_note: str = "",
     extra_system: str = "",
     config: Any = None,
-    allow_close: bool = False,
 ) -> list[dict[str, Any]]:
     """LLM に渡すメッセージ（role・content の dict の並び。呼ぶ側で LangChain のメッセージにする）。
 
@@ -558,9 +568,8 @@ def build_messages(
         image_note: 画像を見せられなかったときに最後の発言へ足す一文。
         extra_system: システムの指示の後ろに足す説明（ツールの説明。tools_note）。
         config: アプリの設定（システムの指示の置き場。system_prompt）。
-        allow_close: AI に close（ビューアを閉じる）を使わせるか（[cad_viewer] ai_can_close）。
     """
-    messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt(config, allow_close) + extra_system}]
+    messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt(config) + extra_system}]
     turns: list[dict[str, str]] = []
     for item in log:
         role = "assistant" if item["role"] == "ai" else "user"
@@ -756,6 +765,9 @@ def _arg(kind: str, v: Any) -> Any:
         # 空の文字列は使えない（saved_view の name="" は部分一致ですべての保存した設定に合い、別の設定を当ててしまう）。
         s = _clip(v, 200).strip() if isinstance(v, (str, int, float)) and not isinstance(v, bool) else ""
         return s or None
+    if kind == "text":
+        # 長い文（メインの AI への依頼）・パス。str の上限で切ると別の意味・別のファイルになるため。
+        return _clip(v, MAX_TEXT_CHARS).strip() or None if isinstance(v, str) else None
     if kind == "strs":
         return _strs(v)
     if kind == "bools":
@@ -789,8 +801,8 @@ def _arg(kind: str, v: Any) -> Any:
     return None
 
 
-def validate_actions(raw: Any, allow_close: bool = False) -> tuple[list[dict[str, Any]], list[str]]:
-    """LLM が返した操作の並びを確かめる（allow_close が false なら close も捨てる）。
+def validate_actions(raw: Any) -> tuple[list[dict[str, Any]], list[str]]:
+    """LLM が返した操作の並びを確かめる。
 
     Returns:
         (受け付けた操作, 捨てた操作の理由)。知らない操作・必須の引数が無い操作は捨て、知らない引数・型の違う引数は外す。
@@ -806,8 +818,11 @@ def validate_actions(raw: Any, allow_close: bool = False) -> tuple[list[dict[str
             dropped.append(f"#{i + 1}: not an object")
             continue
         op = item.get("op")
-        if isinstance(op, str) and op.strip() == CLOSE_OP and not allow_close:
-            dropped.append(f"#{i + 1}: close is not available: the user closes the viewer with the Close button")
+        if isinstance(op, str) and op.strip() == "close":
+            # 以前あった操作。閉じるのは利用者だけなので、代わりの方法を伝える。
+            dropped.append(
+                f"#{i + 1}: close is not an operation: only the user closes the viewer (Close button). To pass work to the main assistant, use handoff"
+            )
             continue
         if not isinstance(op, str) or op.strip() not in _OPS:
             dropped.append(f"#{i + 1}: unknown op {op!r}")
@@ -881,6 +896,12 @@ def validate_actions(raw: Any, allow_close: bool = False) -> tuple[list[dict[str
                 f"#{i + 1} reorder_models: 'order' must list every model once, 0 = ①, 1..3 = ②③④ (e.g. [1, 0, 2] swaps ① and ②)"
             )
             continue
+        if op == "open_model" and "path" not in out:
+            dropped.append(f"#{i + 1} open_model: 'path' (the model file) is required")
+            continue
+        if op == "handoff" and "message" not in out:
+            dropped.append(f"#{i + 1} handoff: 'message' (the request for the main assistant) is required")
+            continue
         actions.append(out)
     return actions, dropped
 
@@ -902,7 +923,7 @@ def _json_in_text(text: str) -> dict[str, Any] | None:
     return obj if isinstance(obj, dict) else None
 
 
-def parse_step(tool_calls: list[dict[str, Any]] | None, content: Any, allow_close: bool = False) -> dict[str, Any]:
+def parse_step(tool_calls: list[dict[str, Any]] | None, content: Any) -> dict[str, Any]:
     """LLM の応答（tool_calls と本文）から、ブラウザへ返す 1 手（actions・reply・done・dropped）を作る。
 
     関数を複数回呼んでいたら、操作はつなげ、返事は最後のものを使い、done はどれか 1 つでも false なら false。
@@ -926,7 +947,7 @@ def parse_step(tool_calls: list[dict[str, Any]] | None, content: Any, allow_clos
     whole_dropped = False
     for args in args_list:
         raw = args.get("actions")
-        acts, drops = validate_actions(raw, allow_close)
+        acts, drops = validate_actions(raw)
         n_raw = len(raw) if isinstance(raw, list) else (1 if isinstance(raw, dict) else 0)
         if n_raw > len(acts):
             whole_dropped = True

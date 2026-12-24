@@ -1128,8 +1128,6 @@ class Config:
             使えるようにするか（[cad_viewer].ai_enabled）。
         cad_viewer_ai_model_role: その AI が使う接続先（main / sub。[cad_viewer].ai_model_role）。sub は [llm].sub_url が
             無ければメインと同じ接続先になる。
-        cad_viewer_ai_can_close: AI がビューアを閉じられるか（[cad_viewer].ai_can_close。既定 false）。false なら
-            ビューアの AI の close 操作と、メインの AI の viewer_ai_auto_confirm（任せた作業の後の自動確定）を使わない。
         cad_viewer_max_iterations: その AI が 1 回の指示で回す周回の上限（[cad_viewer].max_iterations。1 以上、既定 100）。
             1 周は AI を 1 回呼んで、ビューアを操作するかツールを使う（サブエージェントの ReAct ループの 1 周と同じ数え方。
             [subagent].max_iterations はプロンプトのバッチサイズも兼ねるので分けている）。
@@ -1707,7 +1705,6 @@ class Config:
     cad_viewer_parallel_loads: int = 3
     cad_viewer_ai_enabled: bool = True
     cad_viewer_ai_model_role: str = "sub"
-    cad_viewer_ai_can_close: bool = False
     cad_viewer_max_iterations: int = 100
     cad_viewer_ai_screenshot_long_side_pixels: int = 768
     cad_viewer_ai_write_enabled: bool = True
@@ -4987,7 +4984,6 @@ def load_config(
         ),
         cad_viewer_ai_enabled=_as_bool(os.getenv("CAD_VIEWER_AI_ENABLED", cad_viewer.get("ai_enabled", True))),
         cad_viewer_ai_model_role=_cad_ai_role(os.getenv("CAD_VIEWER_AI_MODEL_ROLE", cad_viewer.get("ai_model_role", "sub"))),
-        cad_viewer_ai_can_close=_as_bool(os.getenv("CAD_VIEWER_AI_CAN_CLOSE", cad_viewer.get("ai_can_close", False))),
         cad_viewer_max_iterations=max(1, int(os.getenv("CAD_VIEWER_MAX_ITERATIONS", cad_viewer.get("max_iterations", 100)))),
         cad_viewer_ai_screenshot_long_side_pixels=max(
             0,

@@ -448,8 +448,8 @@ async def test_closing_without_instruction_ends_the_turn(env, tmp_path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_closing_with_instruction_or_auto_confirm_continues(env, tmp_path) -> None:
-    # ビューアの AI が閉じた（指示を渡して閉じた・任せた指示を終えて自動で確定した）ときは、メインの AI が続ける。
+async def test_handing_over_continues_the_turn(env, tmp_path) -> None:
+    # ビューアの AI が閉じた（利用者が依頼の引き継ぎ・任せた指示の結果を返すのを認めた）ときは、メインの AI が続ける。
     stl = _cube_stl(tmp_path)
     _viewer.response = {"submitted": True, "selected": [{"kind": "face", "id": 1}], "message": "穴を開けて"}
     _content, artifact = await _call_with_artifact(file_path=str(stl))
@@ -458,8 +458,8 @@ async def test_closing_with_instruction_or_auto_confirm_continues(env, tmp_path)
     _viewer.response = {"submitted": True, "selected": [{"kind": "face", "id": 1}], "closed_by_ai": True}
     content, artifact = await _call_with_artifact(file_path=str(stl))
     assert artifact is None and "do not dispatch agents" in json.loads(content)["next_step"]
-    _viewer.response = {"submitted": True, "selected": [], "ai_auto_confirmed": True}
-    _content, artifact = await _call_with_artifact(file_path=str(stl), viewer_ai_instruction="上から見せて", viewer_ai_auto_confirm=True)
+    _viewer.response = {"submitted": True, "selected": [], "ai_task_done": True}
+    _content, artifact = await _call_with_artifact(file_path=str(stl), viewer_ai_instruction="上から見せて", viewer_ai_return_result=True)
     assert artifact is None
     # 読み込めなかったときは利用者へ伝えるので終えない。読み込み中に閉じたときは終える。
     _viewer.response = {"submitted": False, "selected": [], "load_error": "TypeError: Failed to fetch"}
@@ -1656,35 +1656,115 @@ async def test_compare_models_reorder_by_the_viewer_ai(env, tmp_path) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("in_task", [True, False])
-async def test_reorder_in_a_delegated_task_resumes_the_task_once(env, tmp_path, monkeypatch, in_task) -> None:
-    # 任せた指示（viewer_ai_instruction）の途中でビューアの AI が並べ替えたら、開き直したビューアで続きを（自動確定ごと）
-    # 任せ直す（任せ直さないと、メインの AI が利用者の操作まで止まる）。もう一度並べ替えても、さらには任せ直さない。
-    # 利用者が自分で並べ替えた（swap_in_ai_task が無い）ときは任せ直さない。
+async def test_reorder_keeps_the_viewer_ai_conversation(env, tmp_path) -> None:
+    # 並べ替えて開き直しても、右のパネルの AI とのやり取りは続く（ブラウザの控えの ID と、並べ替えが済んだ旨を渡す）。
+    # メインの AI の指示は、開き直したビューアで初めからやり直さない（続きはやり取りの中にある）。
     pos, tris = _box_mesh(40, 20, 10)
     nominal = _write_stl(tmp_path / "nominal.stl", pos[tris])
     scan = _write_stl(tmp_path / "scan.stl", (pos * [1.01, 1, 1])[tris])
-    flag = {"swap_in_ai_task": True} if in_task else {}
-    monkeypatch.setattr(cad_viewer, "_ai_can_close", lambda: True)
 
     async def on_show(props):
-        if len(_viewer.shown) <= 2:
-            _viewer.response = {"submitted": False, "selected": [], "swap_models": [1, 0], **flag}
+        target = cad_viewer._SAVE_TARGETS[props["save_id"]]
+        if len(_viewer.shown) == 1:
+            target.ai_summary = (3, "summary")
+            _viewer.response = {"submitted": False, "selected": [], "swap_models": [1, 0], "ai_carry": "carry-1"}
         else:
+            assert target.ai_summary == (3, "summary")
             _viewer.response = {"submitted": True, "selected": []}
         return None
 
     _viewer.on_show = on_show
-    await _call(file_path=nominal, compare_models=[scan], viewer_ai_instruction="② を基準にして", viewer_ai_auto_confirm=True)
+    await _call(file_path=nominal, compare_models=[scan], viewer_ai_instruction="② を基準にして", viewer_ai_return_result=True)
+    first, second = _viewer.shown
+    assert first["ai_instruction"] == "② を基準にして" and first["ai_return_result"] is True and "ai_carry" not in first
+    assert second["ai_carry"] == "carry-1" and "do not reorder again" in second["ai_note"] and "ai_instruction" not in second
+
+
+def _step_box(path: Path, hole: float = 0.0) -> str:
+    cq = pytest.importorskip("cadquery")
+    shape = cq.Workplane("XY").box(40, 20, 10)
+    if hole:
+        shape = shape.faces(">Z").workplane().hole(hole)
+    cq.exporters.export(shape, str(path))
+    return str(path)
+
+
+@pytest.mark.asyncio
+async def test_open_model_reopens_with_a_new_version_and_can_go_back(env, tmp_path) -> None:
+    # ビューアの AI が形を変えたファイルを同じビューアで開き、前の版との差を受け取る。「前のモデル」で色の変更ごと戻れる。
+    import math
+
+    before = _step_box(tmp_path / "part.step")
+    after = _step_box(tmp_path / "part_v2.step", hole=5)
+
+    async def on_show(props):
+        n = len(_viewer.shown)
+        sid = props["save_id"]
+        target = cad_viewer._SAVE_TARGETS[sid]
+        if n == 1:
+            assert "can_go_back" not in props
+            assert (await cad_viewer.open_previous_model({"save_id": sid}))["ok"] is False
+            assert "does not exist" in await cad_viewer._prepare_open_model(target, sid, str(tmp_path / "none.step"), True)
+            assert target.prepared is None
+            assert await cad_viewer._prepare_open_model(target, sid, after, True) == ""
+            _viewer.response = {
+                "submitted": False,
+                "selected": [],
+                "open_model": target.prepared.open_id,
+                "colors": {"faces": {"0": "#ff0000"}, "parts": {}},
+                "ai_carry": "c1",
+            }
+            # 開いている間に承認が取り消されても、開き直せる。
+            env.set("plan_approved", False)
+        elif n == 2:
+            assert props["can_go_back"] is True and props["ai_carry"] == "c1"
+            note = props["ai_note"]
+            info = json.loads(note[note.index("{") :])
+            assert "part_v2.step" in note and info["diff"] and info["model"]["check"]
+            assert info["diff"]["volume"]["removed"] == pytest.approx(math.pi * 2.5**2 * 10, rel=1e-3)
+            res = await cad_viewer.open_previous_model({"save_id": sid})
+            assert res["ok"]
+            _viewer.response = {"submitted": False, "selected": [], "open_model": res["open_id"], "ai_carry": "c2"}
+        else:
+            assert "can_go_back" not in props and "went back to the previous model" in props["ai_note"]
+            _viewer.response = {"submitted": True, "selected": []}
+        return None
+
+    _viewer.on_show = on_show
+    text = await _call(file_path=before)
     assert len(_viewer.shown) == 3
-    first, second, third = _viewer.shown
-    assert first["ai_instruction"] == "② を基準にして"
-    if in_task:
-        assert second["ai_instruction"].startswith("② を基準にして") and "Do not reorder them again" in second["ai_instruction"]
-        assert second["ai_auto_confirm"] is True
-    else:
-        assert "ai_instruction" not in second
-    assert "ai_instruction" not in third
+    assert _viewer.shown[1]["data"]["source"]["path"] == after
+    third = _viewer.shown[2]["data"]
+    assert third["source"]["path"] == before and "#ff0000" in json.dumps(third["faces"][0])
+    assert "opened another model" in text and "went back" in text
+    assert len(_viewer.echoed) == 1  # 開き直しは「閉じた」と出さない
+    assert not cad_viewer._SAVE_TARGETS
+
+
+@pytest.mark.asyncio
+async def test_open_model_that_cannot_be_read_keeps_the_viewer(env, tmp_path) -> None:
+    # 開けないファイル（壊れた STEP）は、ビューアを閉じる前に分かる。STL は差を取らずに開く。
+    before = _step_box(tmp_path / "part.step")
+    broken = tmp_path / "broken.step"
+    broken.write_text("not a step file", encoding="utf-8")
+
+    async def on_show(props):
+        sid = props["save_id"]
+        target = cad_viewer._SAVE_TARGETS[sid]
+        assert await cad_viewer._prepare_open_model(target, sid, str(broken), True)
+        assert target.prepared is None
+        assert await cad_viewer._prepare_open_model(target, sid, str(_cube_stl(tmp_path)), True) == ""
+        assert "can be compared" in target.prepared.note
+        # 同じファイルとは比べない。
+        assert await cad_viewer._prepare_open_model(target, sid, before, True) == ""
+        assert "already shown" in target.prepared.note
+        # ID の合わない答えでは開き直さない。
+        _viewer.response = {"submitted": True, "selected": [], "open_model": "other"}
+        return None
+
+    _viewer.on_show = on_show
+    await _call(file_path=before)
+    assert len(_viewer.shown) == 1
 
 
 def test_swap_order_rejects_bad_orders(tmp_path) -> None:
@@ -1839,6 +1919,33 @@ async def test_viewer_ai_step_while_the_viewer_is_open(env, tmp_path, monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_viewer_ai_step_prepares_the_model_to_open(env, tmp_path, monkeypatch) -> None:
+    # open_model は backend が読み込んでから open_id を付けて返す。開けなければ操作を外し、理由を AI へ返して続けさせる。
+    import src.llm as llm
+    from src.cad import viewer_ai as viewer_ai_mod
+
+    monkeypatch.setattr(tools._state, "_LLM_CONFIG", SimpleNamespace(bin_path=[], skills_dir=None))
+    paths = [str(tmp_path / "none.stl"), str(_cube_stl(tmp_path))]
+
+    async def fake_build_model(config, role="main", **kwargs):
+        actions = [{"op": "fit"}, {"op": "open_model", "path": paths.pop(0), "compare": False}]
+        return _FakeAiModel([{"name": "viewer_step", "args": {"actions": actions, "reply": "開きます", "done": True}}])
+
+    monkeypatch.setattr(llm, "build_model", fake_build_model)
+
+    async def on_show(props):
+        payload = {"save_id": props["save_id"], "log": [{"role": "user", "text": "開いて"}], "context": {}, "client_ops": list(viewer_ai_mod._OPS)}
+        return [await cad_viewer.viewer_ai_step(payload), await cad_viewer.viewer_ai_step(payload)]
+
+    _viewer.on_show = on_show
+    await _call(file_path=str(_cube_stl(tmp_path)))
+    bad, good = _viewer.on_show_result
+    assert [a["op"] for a in bad["actions"]] == ["fit"] and bad["done"] is False and "open_id" not in bad
+    assert "does not exist" in bad["dropped"][0]
+    assert good["open_id"] and good["actions"][-1]["op"] == "open_model"
+
+
+@pytest.mark.asyncio
 async def test_viewer_ai_can_be_disabled(env, tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(tools._state, "_LLM_CONFIG", SimpleNamespace(bin_path=[], cad_viewer_ai_enabled=False))
 
@@ -1857,41 +1964,29 @@ async def test_viewer_ai_can_be_disabled(env, tmp_path, monkeypatch) -> None:
 
 @pytest.mark.asyncio
 async def test_delegate_an_instruction_to_the_viewer_ai(env, tmp_path, monkeypatch) -> None:
-    # メインの AI が任せた指示は props でビューアへ渡り、ビューアの AI が終えて自動で確定したらその結果として返す
-    # （自動確定は [cad_viewer] ai_can_close=true のときだけ）。
-    monkeypatch.setattr(cad_viewer, "_ai_can_close", lambda: True)
+    # メインの AI が任せた指示は props でビューアへ渡り、利用者が結果を返すのを認めたらその結果として返す。
     _viewer.response = {
         "submitted": True,
         "selected": [{"kind": "face", "id": 1}],
         "ai_log": [{"role": "user", "text": "上の面を選んで"}, {"role": "ai", "text": "上の面を選びました"}],
-        "ai_auto_confirmed": True,
+        "ai_task_done": True,
     }
-    out = json.loads(await _call(file_path=str(_cube_stl(tmp_path)), viewer_ai_instruction="  上の面を選んで ", viewer_ai_auto_confirm=True))
+    out = json.loads(await _call(file_path=str(_cube_stl(tmp_path)), viewer_ai_instruction="  上の面を選んで ", viewer_ai_return_result=True))
     props = _viewer.shown[-1]
-    assert props["ai_instruction"] == "上の面を選んで" and props["ai_auto_confirm"] is True
+    assert props["ai_instruction"] == "上の面を選んで" and props["ai_return_result"] is True
     assert out["status"] == "done_by_viewer_ai" and "viewer_ai_instruction you gave" in out["next_step"]
     assert out["selected_count"] == 1 and [e["role"] for e in out["viewer_ai_log"]] == ["user", "ai"]
 
-    # 自動で確定しない指定では、利用者が確定する（いつもの確定と同じ答え）。
+    # 結果を求めない指定では、利用者が確定する（いつもの確定と同じ答え）。
     _viewer.response = {"submitted": True, "selected": [], "ai_log": [{"role": "user", "text": "x"}]}
     out = json.loads(await _call(file_path=str(_cube_stl(tmp_path)), viewer_ai_instruction="x"))
-    assert _viewer.shown[-1]["ai_auto_confirm"] is False and out["status"] == "confirmed"
+    assert _viewer.shown[-1]["ai_return_result"] is False and out["status"] == "confirmed"
 
-    # 指示が無ければ props に入れない。自動確定だけの指定はエラー。
+    # 指示が無ければ props に入れない。結果を求めるだけの指定はエラー。
     await _call(file_path=str(_cube_stl(tmp_path)))
     assert "ai_instruction" not in _viewer.shown[-1]
-    err = await _call(file_path=str(_cube_stl(tmp_path)), viewer_ai_auto_confirm=True)
-    assert err.startswith("Error: viewer_ai_auto_confirm needs viewer_ai_instruction")
-
-
-@pytest.mark.asyncio
-async def test_auto_confirm_is_ignored_unless_the_ai_can_close(env, tmp_path) -> None:
-    # 既定（[cad_viewer] ai_can_close=false）では、viewer_ai_auto_confirm を付けても自動で閉じない（利用者が閉じる）。
-    assert cad_viewer._ai_can_close() is False
-    _viewer.response = {"submitted": True, "selected": [], "ai_log": [{"role": "user", "text": "x"}]}
-    out = json.loads(await _call(file_path=str(_cube_stl(tmp_path)), viewer_ai_instruction="x", viewer_ai_auto_confirm=True))
-    assert _viewer.shown[-1]["ai_instruction"] == "x" and _viewer.shown[-1]["ai_auto_confirm"] is False
-    assert out["status"] == "confirmed"
+    err = await _call(file_path=str(_cube_stl(tmp_path)), viewer_ai_return_result=True)
+    assert err.startswith("Error: viewer_ai_return_result needs viewer_ai_instruction")
 
 
 @pytest.mark.asyncio

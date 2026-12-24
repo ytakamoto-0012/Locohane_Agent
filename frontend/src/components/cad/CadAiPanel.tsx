@@ -32,6 +32,14 @@ export interface CadAiBusy {
   phase: 'thinking' | 'running';
 }
 
+/** メインの AI への引き継ぎの提案。閉じるのは利用者が認めたときだけ。 */
+export interface CadAiHandoff {
+  /** メインの AI への依頼（利用者がカードで直せる）。taskDone なら空。 */
+  message: string;
+  /** メインの AI が任せた指示を終え、その結果を返す提案。 */
+  taskDone: boolean;
+}
+
 interface Props {
   log: AiLogEntry[];
   busy: CadAiBusy | null;
@@ -45,9 +53,64 @@ interface Props {
   intro: boolean;
   /** パネルに触れたら呼ぶ（光らせるのをやめる）。 */
   onIntroEnd: () => void;
+  /** 引き継ぎの提案（無ければ null）と、一緒に渡すもの（選択・測定値の数）。 */
+  handoff: CadAiHandoff | null;
+  handoffTarget: string;
+  /** 引き継いで閉じる。 */
+  onHandoff: (message: string) => void;
+  /** ビューアを開いたまま続ける。 */
+  onKeep: () => void;
+  /** 「確認せずに引き継ぐ」。 */
+  autoHandoff: boolean;
+  onAutoHandoff: (on: boolean) => void;
 }
 
-export function CadAiPanel({ log, busy, maxRounds, disabled, onSend, onStop, onClear, onClose, intro, onIntroEnd }: Props) {
+/** 引き継ぎのカード。提案ごとに作り直す（key）ので、依頼の文は提案のものから始まる。 */
+function HandoffCard({ handoff, target, disabled, onHandoff, onKeep }: { handoff: CadAiHandoff; target: string; disabled: boolean; onHandoff: (message: string) => void; onKeep: () => void }) {
+  const { t } = useI18n();
+  const [message, setMessage] = useState(handoff.message);
+  const cardRef = useRef<HTMLDivElement>(null);
+  // パネルが低いとカードが下に隠れて気付けないので、出たら見える所まで送る。
+  useEffect(() => {
+    cardRef.current?.scrollIntoView({ block: 'nearest' });
+  }, []);
+  return (
+    <div ref={cardRef} className="cad-ai-handoff" role="group" aria-label={t('cad.handoff.title')}>
+      <strong>{t(handoff.taskDone ? 'cad.handoff.doneTitle' : 'cad.handoff.title')}</strong>
+      {!handoff.taskDone && (
+        <textarea className="cad-ai-input" rows={3} value={message} aria-label={t('cad.handoff.message')} disabled={disabled} onChange={(e) => setMessage(e.target.value)} />
+      )}
+      <span className="cad-ai-handoff-target">{target}</span>
+      <div className="cad-ai-actions">
+        <button type="button" className="cad-viewer-chip" disabled={disabled} onClick={onKeep}>
+          {t('cad.handoff.keep')}
+        </button>
+        <button type="button" className="cad-viewer-chip active" disabled={disabled || (!handoff.taskDone && !message.trim())} onClick={() => onHandoff(message.trim())}>
+          {t(handoff.taskDone ? 'cad.handoff.return' : 'cad.handoff.accept')}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function CadAiPanel({
+  log,
+  busy,
+  maxRounds,
+  disabled,
+  onSend,
+  onStop,
+  onClear,
+  onClose,
+  intro,
+  onIntroEnd,
+  handoff,
+  handoffTarget,
+  onHandoff,
+  onKeep,
+  autoHandoff,
+  onAutoHandoff
+}: Props) {
   const endIntro = () => {
     if (intro) onIntroEnd();
   };
@@ -63,7 +126,7 @@ export function CadAiPanel({ log, busy, maxRounds, disabled, onSend, onStop, onC
   useEffect(() => {
     const el = logRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [log, busy]);
+  }, [log, busy, handoff]);
   const uploading = files.some((f) => f.id === null);
   const attach = (list: FileList | File[] | null) => {
     if (!list || disabled) return;
@@ -153,6 +216,7 @@ export function CadAiPanel({ log, busy, maxRounds, disabled, onSend, onStop, onC
           </div>
         )}
       </div>
+      {handoff && <HandoffCard key={log.length} handoff={handoff} target={handoffTarget} disabled={disabled} onHandoff={onHandoff} onKeep={onKeep} />}
       {files.length > 0 && (
         <div className="cad-ai-attachments">
           {files.map((f) => (
@@ -221,6 +285,10 @@ export function CadAiPanel({ log, busy, maxRounds, disabled, onSend, onStop, onC
           </button>
         )}
       </div>
+      <label className="cad-ai-auto" title={t('cad.handoff.autoTitle')}>
+        <input type="checkbox" checked={autoHandoff} disabled={disabled} onChange={(e) => onAutoHandoff(e.target.checked)} />
+        {t('cad.handoff.auto')}
+      </label>
     </section>
   );
 }

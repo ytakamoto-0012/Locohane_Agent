@@ -1628,16 +1628,11 @@ DESCRIPTIONS: dict[str, str] = {
     ),
     'cad_viewer.ai_enabled': (
         'The "AI" in the right panel of the viewer (a conversation window and an input box; the AI runs the operations you ask for in the viewer: selection, display, colors, view, measurement, analysis display and so on).\n'
-        'While the viewer is open the main assistant is waiting for its answer, so this AI is called from the viewer by itself (it cannot change the shape; confirm and ask the main assistant for that).\n'
+        'While the viewer is open the main assistant is waiting for its answer, so this AI is called from the viewer by itself.\nTo change the shape it writes the changed model to a file and reopens the same viewer with it. It only proposes handing over to the main assistant; the user closes the viewer.\n'
         'false hides the "AI" button.'
     ),
     'cad_viewer.ai_model_role': (
         'The connection that AI uses. main = the [llm] url, sub = the [llm] sub_url (the same as url if not set).'
-    ),
-    'cad_viewer.ai_can_close': (
-        'Whether the AI can close the viewer. true enables the viewer AI\'s close operation (it passes a request such as a shape change to the main assistant and closes)\n'
-        'and the main assistant\'s viewer_ai_auto_confirm (close automatically and return the result when the delegated task is done).\n'
-        'false (default): the AI does not close it; only the user closes it with Close (the AI closing it on its own after a task confused users).'
     ),
     'cad_viewer.max_iterations': (
         'The most rounds the viewer AI runs for one request (1 or more). In one round the AI is called once and either operates the viewer or uses tools (file search, Read, skills ...), and sees the results in the next round, like one round of the ReAct loop of a sub-agent. Long conversations are summarized with [context_compaction.subagent].\n'

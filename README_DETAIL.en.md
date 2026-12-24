@@ -1985,11 +1985,11 @@ and does not stop at the top or bottom; in exchange, the up direction is not kep
   DXF layers that are off or frozen start hidden. Hidden elements are not picked by clicking, box selection or select all.
   Changed colors are not written to the original CAD file; they reach the LLM as `color_changes` (`{kind, id, from, to}`) in the selection file (the return value has only their count).
 - **Close**: "Close" under the viewer returns the selection, color changes and measurements to the main AI and closes the viewer (not an error; there is no Cancel).
-  There is no instruction box for the main AI; ask the AI in the right panel instead: for a request it cannot do in the viewer (e.g. "make a 5 mm hole in the
-  selected face"), that AI selects the target and closes the viewer with the `close` op, with the request for the main AI in `message`. Asked to "close",
-  it closes without `message`. The AI closes the viewer only with `[cad_viewer] ai_can_close=true` (default false, because the AI closing it on its own after a
-  task confused users): with false the `close` op is not offered to the AI (and dropped if it sends one), the AI selects the target and tells the user to press
-  Close and ask in the chat, and the main AI's `viewer_ai_auto_confirm` is ignored, so only the user closes the viewer. `message` comes first in the return value as `user_instruction` and stays in the chat with the selection (up to 4000 characters).
+  **Only the user closes the viewer**; the AI never closes it on its own. For a request the AI in the right panel cannot do, it selects the target and
+  proposes a handoff to the main AI with the `handoff` op, which shows a card in the panel (the request can be edited there). "Hand over and close"
+  passes it on with the selection and closes the viewer; "Keep working here" leaves the viewer open (texts: `cad.handoff.*` in `messages.ts`).
+  With "Hand over without asking" at the bottom of the panel on, no card is shown (off by default; it lasts until that viewer is closed, also across
+  reopened models). The request comes first in the return value as `user_instruction` and stays in the chat with the selection (up to 4000 characters).
   With a `message` (and `[cad_viewer].screenshot_enabled` true), the viewer screen at the moment of closing (selected elements highlighted) is captured as a PNG whose long side is
   `[cad_viewer].screenshot_long_side_pixels` (default 512), saved to `cad_screenshot_<date time>.png` in this thread's `_tmp_` folder and registered as an `@N`.
   The return value has that `@N` as `screenshot`, and the image is shown to the LLM the same way as `analyze_image` (an image message right after the tool result).
@@ -1998,9 +1998,8 @@ and does not stop at the top or bottom; in exchange, the up direction is not kep
   there without calling the main AI (also when the main AI opened the viewer to have the user pick elements; to have something done with the
   selection, ask the viewer's AI for it, or close and ask in the next message). The tool result stays in the conversation (`next_step` says the
   turn ended because the user pressed Close, and to use the result as context when the next message refers to it).
-  The main AI continues when the viewer's AI closed the viewer (`close` op; the browser adds `closed_by_ai`), when it finished a delegated
-  instruction and confirmed automatically (`ai_auto_confirmed`), or when the data could not be loaded (if the viewer's AI closed without a
-  `message`, `next_step` has the main AI report the selection briefly).
+  The main AI continues when the user accepted a handoff (the browser adds `closed_by_ai`, or `ai_task_done` for the card that returns the result of
+  a delegated instruction), or when the data could not be loaded.
   `_closed_without_request` in `src/tools/cad_viewer.py` marks the result's artifact with `end_turn`, and `_ends_turn_after_tool` in `app.py`'s
   on_tool_end ends the turn the same way as a denied plan (commits the ToolMessage to the checkpoint, then closes the stream).
   "Close" while the data is still loading records (not as an error) that nothing was selected, and also ends the turn.
@@ -2068,8 +2067,15 @@ and does not stop at the top or bottom; in exchange, the up direction is not kep
     `anyOf` with the fields and types of each operation, and llama-server constrains the output to it, so even a small model rarely mixes up
     operations and fields. Unknown fields and values of the wrong type are dropped and the reasons go back to the AI in the results. The operations
     are checked both by the backend (`validate_actions`: unknown operations and ones without a required argument are dropped, and the reasons go back
-    to the LLM in the results) and by the browser. No code is run. It cannot change the shape (holes etc.); for such a request the AI selects the target and
-    passes the request to the main AI with `message` of the `close` op.
+    to the LLM in the results) and by the browser. No operation runs code.
+  - **Changing the shape (`open_model {path, compare}`)**: asked for a hole etc., this AI writes the changed model to a new file with
+    `execute_python_code` (or one of its skills) and reopens the same viewer with it as ①. `compare=true` also shows the difference from the version
+    before (STEP, IGES, BREP, BIN). When code execution is disabled it hands the request over with `handoff` (`_EDIT_NOTE` / `_NO_EDIT_NOTE` in `viewer_ai.py`).
+    - The model is loaded before the viewer closes (`_prepare_open_model`); if it cannot be read, the viewer stays as it is and the AI gets the reason.
+    - The conversation goes on: the browser keeps it (`frontend/src/components/cad/aiCarry.ts`), and server state such as its summary is copied with
+      `_Reopen`. The AI gets the result of reopening (shape check, difference) and carries on. The same applies to `reorder_models`.
+    - Compared models ② ③ ④ are kept if their files still exist. The selection is cleared (face numbers change).
+    - "Previous model" in the toolbar goes back to the model shown before, with its colors and display (up to 20 models back; `open_previous_model`).
   - **Memory**: with `[cad_viewer] ai_memory_enabled` (default true) the AI has the same persistent memory as the main AI (`search_memory`,
     `read_memory`, `list_memories`, `create_memory`, `update_memory`; not `delete_memory`). For requests that depend on the user's preferences (usual
     display, colors, views, light, tolerance rules) or say "as usual", it searches first, and it saves what it is asked to remember (`{{memory}}` in
@@ -2088,15 +2094,16 @@ and does not stop at the top or bottom; in exchange, the up direction is not kep
     the user is asked to reload (F5).
   - Selection, color and display changes of one step are applied together, so one "Undo" usually reverts them (a view change, a server operation or
     an undo in between splits them).
-  - **With Close**: on "Close" (or the AI's `close` op), the conversation with the AI (up to 30 entries, 600 characters each) goes to the main agent as `viewer_ai_log`,
-    with a note that the selection and display already include those operations and must not be redone. `close` goes last in the list
-    of operations (operations after it are not run).
+  - **With Close**: on "Close" or a handoff, the conversation with the AI (up to 30 entries, 600 characters each) goes to the main agent as `viewer_ai_log`,
+    with a note that the selection and display already include those operations and must not be redone. `open_model` and `handoff` go last in the list
+    of operations (operations after them are not run).
   - **Delegation from the main agent**: the main agent can hand viewer operations to this AI with `viewer_ai_instruction` of `show_cad_viewer`
     (like delegating to a sub-agent). The instruction goes to the browser as the prop `ai_instruction` and runs once, as soon as the viewer is ready, in the
-    same loop as a request the user sends (the chat window shows it as from "Main AI"). With `viewer_ai_auto_confirm=true` (only with `[cad_viewer] ai_can_close=true`), when the AI ends with `done`
-    the viewer waits for the redraw and confirms automatically (`ai_auto_confirmed`); the result then has `status: "done_by_viewer_ai"` and a `next_step`
-    telling the main agent to check the result and continue. If the AI cannot be reached, is stopped or reaches the round limit, the viewer is not
-    confirmed and the user continues. With `[cad_viewer] ai_enabled=false`, an instruction makes the tool return an error without showing the viewer.
+    same loop as a request the user sends (the chat window shows it as from "Main AI"). With `viewer_ai_return_result=true`, when the AI ends with `done`
+    a card asks the user whether to return the result to the main AI; if accepted, the viewer closes (`ai_task_done`) and the result has
+    `status: "done_by_viewer_ai"` and a `next_step` telling the main agent to check the result and continue. Without it no card is shown and the viewer
+    stays open until the user closes it. If the AI cannot be reached, is stopped or reaches the round limit, no card is shown
+    and the user continues or closes the viewer. With `[cad_viewer] ai_enabled=false`, an instruction makes the tool return an error without showing the viewer.
     A viewer reopened by swapping ① and a compared model does not repeat the instruction.
 - **Measure (📏)**: opens a row of five measuring tools; while one is on, clicks measure instead of selecting (math in `frontend/src/components/cad/measure.ts`).
   - **R / ⌀**: click a cylindrical, spherical, conical (radius at the clicked height) or fillet (torus, the tube radius) face, or a circle / arc edge.
@@ -2865,7 +2872,6 @@ The comments in config.ini are written in Japanese (authoritative). The settings
 | `[cad_viewer]` | `parallel_loads` | In a viewer with compared models, how many of ① ② ③ ④ and the fine triangles of ① for deviations are made at the same time (default 3; lower it when memory runs short; 1 makes them one at a time) | `CAD_VIEWER_PARALLEL_LOADS` |
 | `[cad_viewer]` | `ai_enabled` | Whether to show the "AI" in the viewer's right panel (the AI runs the operations you ask for in the viewer; default true) | `CAD_VIEWER_AI_ENABLED` |
 | `[cad_viewer]` | `ai_model_role` | The connection that AI uses (`main` = `[llm] url`, `sub` = `[llm] sub_url`, the same as url if not set; default sub) | `CAD_VIEWER_AI_MODEL_ROLE` |
-| `[cad_viewer]` | `ai_can_close` | Whether the AI can close the viewer (the viewer AI's `close` op and the main AI's `viewer_ai_auto_confirm`; default false = only the user closes it) | `CAD_VIEWER_AI_CAN_CLOSE` |
 | `[plan]` | `allow_badge_unlock` | Whether to allow switching the Plan Mode badge both ways | `PLAN_ALLOW_BADGE_UNLOCK` |
 | `[plan]` | `reset_approval_on_recreate` | Whether to reset `plan_approved` unconditionally back to Plan Mode when `create_plan` is called again in the approved (Edit Automatically) state. If `false`, only the steps are replaced while keeping the approval | `PLAN_RESET_APPROVAL_ON_RECREATE` |
 | `[plan]` | `reset_approval_on_new_message` | Whether to reset `plan_approved` unconditionally back to Plan Mode on every new user message. If `false`, the approval is kept across messages (after `thinking_loop_guard` reaches its retry limit, re-approval is not needed even when the user sends a message to continue) | `PLAN_RESET_APPROVAL_ON_NEW_MESSAGE` |

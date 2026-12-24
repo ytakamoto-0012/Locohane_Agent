@@ -130,15 +130,6 @@ def _setting(name: str, default: Any) -> Any:
     return getattr(_state._LLM_CONFIG, name, default) if _state._LLM_CONFIG is not None else default
 
 
-def _ai_can_close() -> bool:
-    """AI がビューアを閉じられるか（[cad_viewer] ai_can_close。既定 false）。
-
-    false のときは、ビューアの AI の close 操作と、メインの AI の viewer_ai_auto_confirm（任せた作業の後の自動確定）を
-    どちらも使わない（AI が作業の後に勝手に閉じて利用者が戸惑うことがあったため。閉じるのは利用者の「閉じる」だけ）。
-    """
-    return bool(_setting("cad_viewer_ai_can_close", False))
-
-
 def _options(compare_with: str = "") -> dict[str, Any]:
     out: dict[str, Any] = {
         "linear_deflection_ratio": _setting("cad_viewer_linear_deflection_ratio", 0.005),
@@ -527,15 +518,15 @@ async def show_cad_viewer(
     compare_models: list[str] | None = None,
     align: AlignMode = "none",
     viewer_ai_instruction: str = "",
-    viewer_ai_auto_confirm: bool = False,
+    viewer_ai_return_result: bool = False,
 ) -> tuple[str, dict | None]:
     """Show a 3D model (CAD file, STL or CadQuery shape) in the 3D viewer in the chat, and return the elements the user selects.
 
     This is the tool for any request to show or view a model in 3D ("3D表示", "3Dで見せて", "3Dビューアで開いて").
     The user can rotate, zoom and pan the model, select faces / edges / vertices (or whole parts of an
     assembly, or holes and outer boundaries of an open surface / mesh) by clicking, box selection, "select all" or "same color" / "same part / layer", hide parts / layers, change face and part
-    colors, ask the viewer's built-in AI to operate the viewer or to pass a request on to you, and press "Close" (or have
-    that AI close the viewer). This tool waits for that, writes the geometry of
+    colors, ask the viewer's built-in AI to operate the viewer, to change the shape (it reopens the viewer with the new version)
+    or to pass a request on to you, and press "Close" (only the user closes the viewer). This tool waits for that, writes the geometry of
     each selected element (type such as PLANE/CYLINDER/LINE/CIRCLE, area or length, center, normal,
     radius, bounding box, neighbouring elements, and CadQuery selectors that pick exactly that
     element) to a JSON file, and returns a short summary with that file as @N. Use it when the user
@@ -593,14 +584,12 @@ async def show_cad_viewer(
     viewer_ai_instruction: delegate viewer operations to the viewer's built-in AI, like giving a task to a
       sub-agent. As soon as the viewer opens, that AI carries out this instruction in the viewer (select
       elements by condition, hide / color them, set the view, zebra / curvature / deviation display and their
-      settings, measure, align, save views), e.g. "select all holes of diameter 5, color them red and show the
-      model from the top". Write it as one complete request in the user's language. It cannot change the shape
-      itself (use code for that).
-    viewer_ai_auto_confirm: with viewer_ai_instruction, confirm the viewer automatically when that AI has
-      finished, so the result (selection, viewer_ai_log, measurements) comes back without waiting for the user
-      (if that AI could not tell what to do, its question is in viewer_ai_log). If the AI cannot be reached, is
-      stopped or reaches its round limit, the viewer stays open for the user. Default false: the user checks
-      the result and confirms. Ignored (the user closes the viewer) unless config.ini [cad_viewer] ai_can_close=true.
+      settings, measure, align, save views, change the shape and show the new version), e.g. "select all holes of
+      diameter 5, color them red and show the model from the top". Write it as one complete request in the user's language.
+    viewer_ai_return_result: with viewer_ai_instruction, set this to true when you need the result to continue: when
+      that AI has finished, the viewer asks the user to hand the result (selection, viewer_ai_log, measurements) back to
+      you, and you continue after the user accepts. The viewer never closes without the user. Default false: the
+      viewer simply stays open for the user, and your turn ends when the user closes it.
 
     Element IDs are 0-based in CadQuery order: face i is
     `cq.Workplane().add(shape).faces().vals()[i]` (same for edges() / vertices()) for the same shape.
@@ -634,7 +623,7 @@ async def show_cad_viewer(
         align: "none" or "bestfit" (see above). Used only with compare_models.
         viewer_ai_instruction: The task for the viewer's built-in AI to start with (see above). Leave empty
             to let the user operate the viewer.
-        viewer_ai_auto_confirm: Confirm automatically when the viewer AI has finished (see above).
+        viewer_ai_return_result: Ask the user to hand the result back to you when the viewer AI has finished (see above).
 
     Returns:
         A short JSON summary whose size does not depend on how many elements were selected:
@@ -655,15 +644,17 @@ async def show_cad_viewer(
         plane distance or angle, 3-point arc), also measurements: one small entry per measurement with its values.
         If the user had the viewer's built-in AI operate the viewer, also viewer_ai_log (its conversation; the
         selection and display already include what it did).
-        If the viewer's built-in AI closed the viewer with a request from the user for you (e.g. a shape
-        change it cannot do), it comes first as user_instruction: treat it as the user's next request
+        If the user passed you a request from the viewer (the viewer's built-in AI proposed it and the user
+        accepted), it comes first as user_instruction: treat it as the user's next request
         about the selected elements. Then a small screenshot of the viewer when it closed (selected
         elements highlighted) is also shown to you as an image, and screenshot is its @N. When the user
         pressed "Close" (it has no field for a request to you), your turn ends there and you are not called
         after it, even with a selection: the user gives the next request in a new message (the result stays
         in the conversation). To have the user pick elements for an edit, tell them to ask the viewer's
-        built-in AI for the edit (it passes it to you when it closes the viewer), or to close and then write
+        built-in AI for the edit (it makes the change there or passes it to you), or to close and then write
         the request.
+        If the viewer's built-in AI opened another model in the viewer (e.g. a changed version it made), the text before the
+        JSON says so, and the result is about the model that was shown last (model.source).
         When the user pressed "Save" in the viewer, the 3D model with the viewer's colors and hidden
         parts applied was exported (STEP for STEP/IGES/BREP/CadQuery, DXF for DXF, colored STL for STL),
         and its download button has already been shown in the chat (no need for provide_download).
@@ -674,13 +665,12 @@ async def show_cad_viewer(
         not an error: it returns the selection as above.
     """
     shot: dict[str, Any] = {}
-    # [cad_viewer] ai_can_close=false（既定）なら自動確定はしない（利用者が結果を見て閉じる）。
     delegate = _ViewerAiTask(
         instruction=(viewer_ai_instruction or "").strip()[:_MESSAGE_MAX_CHARS],
-        auto_confirm=bool(viewer_ai_auto_confirm) and _ai_can_close(),
+        return_result=bool(viewer_ai_return_result),
     )
-    if delegate.auto_confirm and not delegate.instruction:
-        return "Error: viewer_ai_auto_confirm needs viewer_ai_instruction (the task for the viewer's AI).", None
+    if delegate.return_result and not delegate.instruction:
+        return "Error: viewer_ai_return_result needs viewer_ai_instruction (the task for the viewer's AI).", None
     if delegate.instruction and not _setting("cad_viewer_ai_enabled", True):
         return (
             "Error: the viewer's built-in AI is disabled in config.ini ([cad_viewer] ai_enabled=false), so "
@@ -700,12 +690,49 @@ _VIEWER_NOT_APPROVED = (
 
 @dataclass(frozen=True)
 class _ViewerAiTask:
-    """メインの AI がビューアの AI へ任せる指示（開いたらすぐ実行する）と、終わったら自動で確定するか。"""
+    """メインの AI がビューアの AI へ任せる指示（開いたらすぐ実行する）と、終わったら結果を返すよう利用者に確かめるか。"""
 
     instruction: str = ""
-    auto_confirm: bool = False
-    # 指示の途中でビューアの AI が並べ替えて開き直し、続きを任せ直したもの（もう一度並べ替えても、さらには任せ直さない）。
-    resumed: bool = False
+    return_result: bool = False
+
+
+# ビューア用データ・その JSON・注意（_load_models の戻り値）。
+_Loaded = tuple[dict, Path, list[str]]
+
+
+@dataclass(frozen=True)
+class _PreparedModel:
+    """ビューアの AI の open_model・利用者の「前のモデル」で次に開くモデル（_prepare_open_model が読み込みまで済ませたもの）。"""
+
+    open_id: str
+    loaded: _Loaded
+    # 開き直すときの show_cad_viewer の引数（① のファイル・比較モデル・位置合わせ）。
+    file_path: str
+    models: list[str]
+    align: str
+    # 前のモデルへ戻るか（履歴を 1 つ減らす）。
+    back: bool
+    # ビューアの AI へ伝える結果（開いたファイル・形の検査・前の版との差）。
+    note: str
+
+
+@dataclass(frozen=True)
+class _Reopen:
+    """開き直すビューア（モデルの並べ替え・open_model・前のモデル）へ、前のビューアから引き継ぐもの。"""
+
+    # 読み込み済みのモデル（無ければ file_path・compare_models から読む）。
+    loaded: _Loaded | None = None
+    # 前に出していたモデルのビューア用データ（古い順。色・表示の変更を反映したもの）。
+    previous: tuple[str, ...] = ()
+    # ブラウザが手元に残した、右のパネルの AI とのやり取りの ID（frontend の cad/aiCarry.ts）と、その後ろに足す結果。
+    ai_carry: str = ""
+    ai_note: str = ""
+    # サーバーが持つ、そのやり取りの状態（_SaveTarget の同じ名前の項目）。
+    ai_state: dict[str, Any] = field(default_factory=dict)
+
+
+# 開き直すビューアの _SaveTarget へ写す、右のパネルの AI の状態（要約は、ブラウザが覚えている件数 log_base と組なので要る）。
+_AI_STATE_FIELDS = ("ai_summary", "ai_last_usage", "ai_images_rejected", "ai_logged_request")
 
 
 async def _show_cad_viewer(
@@ -718,14 +745,18 @@ async def _show_cad_viewer(
     compare_models: list[str] | str | None = None,
     align: str = "none",
     delegate: _ViewerAiTask | None = None,
+    reopen: _Reopen | None = None,
 ) -> str:
     """show_cad_viewer の本体。指示付きの確定で画面を撮っていれば、LLM へ見せる画像を shot["artifact"] に入れる。"""
     delegate = delegate or _ViewerAiTask()
+    reopened = reopen is not None
+    reopen = reopen or _Reopen()
     if not _setting("cad_viewer_enabled", True):
         return "Error: the 3D viewer is disabled in config.ini ([cad_viewer] enabled=false)."
     # ビューアの AI は Write・Edit・スキル（run_script 等）を使うので、ビューア自体を計画の承認の後だけ開く
     # （開いてから「Plan Mode なので書けない」で止まらないように）。
-    if not cl.user_session.get("plan_approved"):
+    # 開き直すときは確かめ直さない（開いている間に承認が取り消されても、利用者の見ているビューアを消さない）。
+    if not reopened and not cl.user_session.get("plan_approved"):
         logger.info("show_cad_viewer: blocked because the plan is not approved")
         return _VIEWER_NOT_APPROVED
     file_path, code = (file_path or "").strip(), code or ""
@@ -747,11 +778,13 @@ async def _show_cad_viewer(
         return f"Error: align must be 'none' or 'bestfit' (got {align!r})."
     # 大きな CAD ファイルは形を読んでビューア用データにするまで 1 分以上かかることがあるので、その間は準備中と出しておく
     # （ビューアが出るまで何も表示されず、止まったように見えないように）。
-    notice = await _show_preparing_notice()
-    try:
-        made = await _load_models(file_path, code, previous, models, align)
-    finally:
-        await _remove_notice(notice)
+    made: _Loaded | str | None = reopen.loaded
+    if made is None:
+        notice = await _show_preparing_notice()
+        try:
+            made = await _load_models(file_path, code, previous, models, align)
+        finally:
+            await _remove_notice(notice)
     if isinstance(made, str):
         return made
     data, data_path, notes = made
@@ -786,13 +819,14 @@ async def _show_cad_viewer(
     data_id = uuid.uuid4().hex
     _VIEWER_PACKAGES[data_id] = ViewerPackage(path=package_path, thread_id=thread_id)
     _SAVE_TARGETS[save_id] = _SaveTarget(
-        data=data, out_dir=_resolve_workdir(need_write=True), thread_id=thread_id, data_path=data_path, package_path=package_path
+        data=data, out_dir=_resolve_workdir(need_write=True), thread_id=thread_id, data_path=data_path, package_path=package_path,
+        align=align, previous=reopen.previous, **reopen.ai_state
     )
     align_state = _new_align_state(data, thread_id)
     if align_state is not None:
         _ALIGN_STATES[save_id] = align_state
     try:
-        answer = await _ask_selection(question, data, kinds, save_id, data_id, align_state is not None, initial_kind, delegate)
+        answer = await _ask_selection(question, data, kinds, save_id, data_id, align_state is not None, initial_kind, delegate, reopen)
     finally:
         target = _SAVE_TARGETS.pop(save_id, None)
         _ALIGN_STATES.pop(save_id, None)
@@ -847,20 +881,15 @@ async def _show_cad_viewer(
             what = "reordered the models (" + ", ".join(
                 f"{_ALL_MARKS[j]} -> {_ALL_MARKS[k]}" for k, j in enumerate(order) if j != k
             ) + ")"
-        # 任せた指示は開いた最初のビューアで実行済み（または実行中に利用者が入れ替えた）なので、開き直したビューアでは繰り返さない。
-        # ただし任せた指示の途中でビューアの AI が並べ替えた（reorder_models）ときは、続きを開き直したビューアで任せ直す
-        # （任せ直さないと、自動確定を待つメインの AI が利用者の操作まで止まる）。並べ替えは済んだと添えて、1 回だけにする。
-        resume = _ViewerAiTask()
-        if answer[0].get("swap_in_ai_task") is True and delegate.instruction and not delegate.resumed:
-            resume = _ViewerAiTask(
-                instruction=(
-                    f"{delegate.instruction}\n\n(Already done: the models were reordered as asked ({what}); this viewer was reopened "
-                    "with the new order. Do not reorder them again; do the rest of the request, if any.)"
-                ),
-                auto_confirm=delegate.auto_confirm,
-                resumed=True,
-            )
-        text = await _show_cad_viewer(question, new_base, "", select, shot, "", new_models, swapped_align, resume)
+        next_reopen = _Reopen(
+            previous=reopen.previous,
+            ai_carry=_carry_id(answer[0]),
+            ai_note=f"reorder_models: done, {what}. The viewer was reopened with the new order (do not reorder again); selections and colors started over.",
+            ai_state=_ai_state(target),
+        )
+        # 開き直したビューアが閉じるまで待つ間、前のモデルのデータ（大きいと数百 MB）を持ち続けない。
+        data = made = target = align_state = answer = None  # type: ignore[assignment]
+        text = await _show_cad_viewer(question, new_base, "", select, shot, "", new_models, swapped_align, None, next_reopen)
         swapped = (
             f"The user {what} in the viewer: the base model ① (selection; deviations are measured against it) "
             f"is now {new_base}, and the compared models are "
@@ -869,6 +898,29 @@ async def _show_cad_viewer(
         )
         # 何度も入れ替えたときに古い順に並ぶよう、開き直した結果（その中の入れ替えの注意）より前に置く。
         return "\n".join([swapped, text, *extra])
+    prepared = target.prepared if target is not None else None
+    if prepared is not None and answer[0].get("open_model") == prepared.open_id:
+        # ビューアの AI の open_model・利用者の「前のモデル」: 読み込み済みのモデルで開き直す。
+        shown = _model_name(data)
+        if prepared.back:
+            previous_models = reopen.previous[:-1]
+        else:
+            # 今のモデルは、色・表示の変更を反映したビューア用データで残す（元のファイルを上書きされても戻れるように）。
+            kept = await asyncio.to_thread(_keep_shown_model, data, data_path, answer[0], answer[2], align_state)
+            previous_models = (*reopen.previous, kept)[-_PREVIOUS_MODELS_MAX:]
+        next_reopen = _Reopen(
+            loaded=prepared.loaded,
+            previous=previous_models,
+            ai_carry=_carry_id(answer[0]),
+            ai_note=prepared.note,
+            ai_state=_ai_state(target),
+        )
+        who = "The user went back to the previous model in the viewer" if prepared.back else "The viewer's built-in AI opened another model in the viewer"
+        opened = f"{who}: {_model_name(prepared.loaded[0])} (shown before: {shown}). The result below is about the model shown last."
+        args = (prepared.file_path, "", select, shot, "", prepared.models, prepared.align, None, next_reopen)
+        data = made = target = align_state = answer = prepared = next_reopen = None  # type: ignore[assignment]
+        text = await _show_cad_viewer(question, *args)
+        return "\n".join([opened, text, *extra])
     # ビューアを閉じる合図（clear_ask・remove_element）は送信の待ち行列に入っただけで、イベントループに戻るまで
     # ブラウザへ届かない。この後の書き出し（大きな CAD ではビューア用データが数十 MB）を同期で行うと、その間
     # ビューアが閉じずに固まって見えるので、一度ループに譲ってから重い処理をスレッドで行う。
@@ -881,6 +933,124 @@ async def _show_cad_viewer(
     return text
 
 
+# 「前のモデル」で戻れる数の上限（古いものから外す）。
+_PREVIOUS_MODELS_MAX = 20
+
+
+def _carry_id(res: dict[str, Any]) -> str:
+    """ブラウザが手元に残した、右のパネルの AI とのやり取りの ID（無ければ空）。"""
+    raw = res.get("ai_carry")
+    return raw[:64] if isinstance(raw, str) else ""
+
+
+def _ai_state(target: "_SaveTarget | None") -> dict[str, Any]:
+    return {k: getattr(target, k) for k in _AI_STATE_FIELDS} if target is not None else {}
+
+
+def _model_name(data: dict) -> str:
+    """モデルのファイル（コードから作った形なら "a CadQuery shape"）。"""
+    return str((data.get("source") or {}).get("path") or "a CadQuery shape")
+
+
+def _keep_shown_model(
+    data: dict, data_path: Path, res: dict[str, Any], colors: list[dict[str, Any]], align_state: "_AlignState | None"
+) -> str:
+    """別のモデルを開く前に、今のモデルを色・表示・位置合わせの変更ごと残したビューア用データ（変更が無ければ開いたときのもの）。"""
+    try:
+        if align_state is not None and align_state.changed:
+            _store_alignment(data, align_state, res.get("deviation_tolerance"))
+            res = {**res, "_alignment_changed": True}
+        return _auto_save_view(data, res, colors) or str(data_path)
+    except Exception:  # noqa: BLE001 - 変更を残せなくても、新しいモデルは開く
+        logger.warning("show_cad_viewer: could not keep the changes of the model shown before", exc_info=True)
+        return str(data_path)
+
+
+# open_model の比較（形のブーリアン）ができる形式。
+_BREP_FORMATS = ("STEP", "IGES", "BREP", "BIN")
+
+
+async def _prepare_open_model(target: "_SaveTarget", save_id: str, path_raw: str, compare: bool) -> str:
+    """ビューアの AI の open_model のモデルを読み込んでおく（開き直しても失敗しないと分かってからビューアを閉じるため）。
+
+    Returns:
+        "" か、開けない理由（ビューアは今のモデルのまま続ける）。
+    """
+    path, err = _resolve_input_path(path_raw)
+    if path is None:
+        return err
+    if not path.is_file():
+        return f"the file does not exist: {path}"
+    data = target.data
+    models = _open_model_comparisons(data)
+    align_state = _ALIGN_STATES.get(save_id)
+    align = "bestfit" if models and (target.align == "bestfit" or (align_state is not None and align_state.changed)) else "none"
+    previous, no_diff = "", ""
+    if compare:
+        src = data.get("source") or {}
+        shown = str(src.get("path") or "")
+        # コードから作った形は format が形式の名前にならないので、残してある BREP があるかで見る。
+        if format_of(path) not in _BREP_FORMATS or not (src.get("format") in _BREP_FORMATS or src.get("brep")):
+            no_diff = "no 'diff': only STEP / IGES / BREP / BIN models can be compared"
+        elif shown and os.path.normcase(str(Path(shown).resolve())) == os.path.normcase(str(path.resolve())):
+            no_diff = "no 'diff': the file is the one that was already shown (write a changed version to a new file)"
+        else:
+            previous = await _resolve_compare_with(shown if shown and Path(shown).is_file() else str(target.data_path))
+            if previous.startswith("Error:"):
+                previous, no_diff = "", f"no 'diff': {previous.removeprefix('Error: ')}"
+    made = await _load_models(str(path), "", previous, models, align)
+    if isinstance(made, str):
+        return made.removeprefix("Error: ")
+    note = _opened_note(made, _model_name(data), no_diff)
+    target.prepared = _PreparedModel(uuid.uuid4().hex, made, str(path), models, align, False, note)
+    return ""
+
+
+def _open_model_comparisons(data: dict) -> list[str]:
+    """今の比較モデル ②③④ のうち、新しい ① でも比べられるもの（元のファイルが残っているもの）。"""
+    return [p for p in map(_comparison_input, _comparison_entries(data)) if p and Path(p).is_file()]
+
+
+def _opened_note(made: _Loaded, before: str, no_diff: str) -> str:
+    """開き直した結果（ビューアの AI のやり取りに足す。形の検査・前の版との差の数値を確かめさせる）。"""
+    data, _path, notes = made
+    model = {k: v for k, v in _model_summary(data).items() if k in ("format", "units", "size", "counts", "check", "features")}
+    info: dict[str, Any] = {"model": model}
+    if data.get("diff"):
+        info["diff"] = _diff_summary(data["diff"])
+    elif no_diff:
+        info["note"] = no_diff
+    if notes:
+        info["notes"] = notes
+    text = _clip_text(json.dumps(info, ensure_ascii=False, default=str), _AI_TOOL_RESULT_MAX_CHARS)
+    return f"open_model: the viewer now shows {_model_name(data)} (before: {before}). Selections and IDs start over. {text}"
+
+
+async def open_previous_model(payload: dict[str, Any]) -> dict[str, Any]:
+    """ビューアの「前のモデル」（app.py の action_callback "cad_viewer_previous"）。1 つ前のモデルを読み込んでおく。
+
+    Returns:
+        {"ok": True, "open_id"} か {"ok": False, "error"}。ブラウザは open_id を答えとして返し、ビューアが開き直る。
+    """
+    target = _SAVE_TARGETS.get(str(payload.get("save_id") or ""))
+    if target is None:
+        return {"ok": False, "error": "This viewer is no longer waiting for an answer."}
+    if (cl.user_session.get("thread_id") or "_no_session") != target.thread_id:
+        return {"ok": False, "error": "This viewer belongs to another conversation."}
+    if not target.previous:
+        return {"ok": False, "error": "There is no previous model."}
+    # ビューア用データには比較モデルと位置合わせも入っているので、読み直さない。
+    made = await _load_models(target.previous[-1], "", "", [], "none")
+    if isinstance(made, str):
+        return {"ok": False, "error": made.removeprefix("Error: ")}
+    note = (
+        f"The user went back to the previous model: the viewer now shows {_model_name(made[0])} (before: {_model_name(target.data)}). "
+        "Selections and IDs start over."
+    )
+    target.prepared = _PreparedModel(uuid.uuid4().hex, made, target.previous[-1], [], "none", True, note)
+    return {"ok": True, "open_id": target.prepared.open_id}
+
+
 # ツールの結果（ToolMessage.artifact）に付けると、app.py がメインの AI を呼ばずにこのターンを終える印。
 END_TURN_ARTIFACT_KEY = "end_turn"
 
@@ -889,7 +1059,7 @@ def _closed_without_request(answer: tuple) -> bool:
     """利用者が「閉じる」ボタンで閉じたか（それならメインの AI を呼ばずに、このターンを終える）。
 
     「閉じる」ボタンにはメインの AI への指示の欄が無いので、選択があっても頼まれたことは無い（メインの AI が選択を求めて
-    開いたときも同じ）。ビューアの AI が閉じた（close 操作・任せた指示を終えての自動確定。CadViewerBar.tsx が closed_by_ai を
+    開いたときも同じ）。ビューアの AI の提案（handoff 操作・任せた指示の結果を返す）を利用者が受けて閉じた（CadViewerBar.tsx が closed_by_ai を
     付ける）ときは、その指示・結果を使ってメインの AI が続ける。読み込めなかったとき（load_error）は利用者へ伝えるので終えない。
     """
     res, _picked, _colors, message = answer
@@ -899,7 +1069,7 @@ def _closed_without_request(answer: tuple) -> bool:
         return True
     if isinstance(res.get("load_error"), str) and res["load_error"].strip():
         return False
-    return not message and res.get("closed_by_ai") is not True and res.get("ai_auto_confirmed") is not True
+    return not message and res.get("closed_by_ai") is not True and res.get("ai_task_done") is not True
 
 
 def _finish_answer(
@@ -1001,7 +1171,7 @@ def _finish_answer_body(
         comparison,
         res.get("_compare_picked") or [],
         _valid_ai_log(res.get("ai_log")),
-        res.get("ai_auto_confirmed") is True,
+        res.get("ai_task_done") is True,
         ends_turn,
     )
 
@@ -1108,6 +1278,12 @@ class _SaveTarget:
     ai_last_usage: dict | None = None
     # 会話の記録（viewer_ai_log）へ最後に残した指示（"位置:文"）。同じ指示の続きの手番では指示を残し直さない。
     ai_logged_request: str = ""
+    # 開いたときの位置合わせ（比較モデルを新しい ① にも合わせ直すか）。
+    align: str = "none"
+    # 前に出していたモデルのビューア用データ（古い順。「前のモデル」で戻る先）。
+    previous: tuple[str, ...] = ()
+    # 次に開くよう読み込んだモデル（_prepare_open_model・open_previous_model）。
+    prepared: _PreparedModel | None = None
     # 書き出しの最中に持つ（同じビューアの保存を 1 つずつにし、確定したときに書き出しの終わりを待つため）。
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
@@ -1659,14 +1835,8 @@ _AI_TOOL_RESULT_MAX_CHARS = 8000
 _NOT_APPROVED_PREFIX = "Error: cannot write because the plan is not approved."
 _AI_WRITE_NOT_APPROVED = (
     "Error: cannot write because the plan of this conversation is not approved (Plan Mode). Do not try again. "
-    "Tell the user that writing files is locked in this conversation: use close with the request as 'message' so the "
+    "Tell the user that writing files is locked in this conversation: use handoff with the request as 'message' so the "
     "main assistant makes a plan for it, or ask the user to switch to Edit Automatically if allowed."
-)
-# AI が閉じられないとき（[cad_viewer] ai_can_close=false）の同じエラー。
-_AI_WRITE_NOT_APPROVED_NO_CLOSE = (
-    "Error: cannot write because the plan of this conversation is not approved (Plan Mode). Do not try again. "
-    "Tell the user that writing files is locked in this conversation: they can press Close and ask the main assistant "
-    "in the chat so it makes a plan for it, or switch to Edit Automatically if allowed."
 )
 
 
@@ -1767,7 +1937,9 @@ def _viewer_ai_tools_note(target: _SaveTarget, viewer_tools: list[Any], skills: 
         workdir = str(_resolve_workdir())
     except Exception:  # noqa: BLE001 - 作業ディレクトリが分からなくても検索は絶対パスでできる
         workdir = "(unknown)"
-    model_path = str((target.data.get("source") or {}).get("path") or "")
+    # コードから作った形はファイルが無いので、残してある BREP を示す（形を変えるコードが読めるように）。
+    source = target.data.get("source") or {}
+    model_path = str(source.get("path") or source.get("brep") or "")
     from ..skills import render_skills_block
 
     skills_text = render_skills_block(skills) if skills else ""
@@ -1806,7 +1978,7 @@ async def _run_viewer_ai_tool(tool_obj: Any, args: Any, target: _SaveTarget) -> 
     text = out if isinstance(out, str) else json.dumps(out, ensure_ascii=False, default=str)
     if text.startswith(_NOT_APPROVED_PREFIX):
         # Write・Edit の「計画が承認されていない」は、サブエージェント向けの文面（委譲元へ報告する）なので言い換える。
-        return (_AI_WRITE_NOT_APPROVED if _ai_can_close() else _AI_WRITE_NOT_APPROVED_NO_CLOSE), None
+        return _AI_WRITE_NOT_APPROVED, None
     return _clip_text(text, _AI_TOOL_RESULT_MAX_CHARS), None
 
 
@@ -1986,7 +2158,7 @@ async def _viewer_ai_step_core(payload: dict[str, Any]) -> tuple[dict[str, Any],
             log_base（要約した先頭の件数）、context（ブラウザが作ったモデルの概要と今の状態）。
 
     Returns:
-        (結果, 記録する target, 今の指示 "位置:文")。結果は {"ok": True, "actions", "reply", "done", "dropped", "found", "log_base"} か {"ok": False, "error"}（記録しない失敗は target が None）。
+        (結果, 記録する target, 今の指示 "位置:文")。結果は {"ok": True, "actions", "reply", "done", "dropped", "found", "log_base"（open_model があれば "open_id" も）} か {"ok": False, "error"}（記録しない失敗は target が None）。
         found は呼んだツールとその結果（無ければ空文字）。log_base は要約した先頭の件数（ブラウザは次からその後ろだけを送る）。
     """
     from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
@@ -2021,7 +2193,6 @@ async def _viewer_ai_step_core(payload: dict[str, Any]) -> tuple[dict[str, Any],
     sent_base = base
     log, base = await _viewer_ai_compacted(target, entries, base, role)
     kinds = {"system": SystemMessage, "user": HumanMessage, "assistant": AIMessage}
-    allow_close = _ai_can_close()
     context = viewer_ai.context_text(payload.get("context"))
     images, image_note = await _viewer_ai_images(target, log)
     skill_roots, skills = await asyncio.to_thread(_viewer_ai_skills)
@@ -2048,7 +2219,7 @@ async def _viewer_ai_step_core(payload: dict[str, Any]) -> tuple[dict[str, Any],
     def messages_for(with_images: list[tuple[str, str]], note: str) -> list[Any]:
         return [
             kinds[m["role"]](content=m["content"])
-            for m in viewer_ai.build_messages(log, context, with_images, note, extra_system, _state._LLM_CONFIG, allow_close)
+            for m in viewer_ai.build_messages(log, context, with_images, note, extra_system, _state._LLM_CONFIG)
         ]
 
     model = None
@@ -2058,7 +2229,7 @@ async def _viewer_ai_step_core(payload: dict[str, Any]) -> tuple[dict[str, Any],
         model = await build_model(_state._LLM_CONFIG, role=role)
         # llama-server は特定の関数名を指す tool_choice を無視するので、"required" にして本文だけの返事（何もしない）を減らす
         # （src/context_compaction.py の force_thread_note と同じ）。
-        bound = model.bind_tools([viewer_ai.tool_schema(allow_close), *viewer_tools], tool_choice="required")
+        bound = model.bind_tools([viewer_ai.tool_schema(), *viewer_tools], tool_choice="required")
         try:
             response = await bound.ainvoke(messages_for(images, image_note))
             await record_llm_usage("cad_viewer_ai", role, getattr(response, "usage_metadata", None))
@@ -2107,7 +2278,22 @@ async def _viewer_ai_step_core(payload: dict[str, Any]) -> tuple[dict[str, Any],
     usage = getattr(response, "usage_metadata", None)
     target.ai_last_usage = dict(usage) if isinstance(usage, dict) else None
     step_calls = [c for c in (getattr(response, "tool_calls", None) or []) if isinstance(c, dict) and c.get("name") == "viewer_step"]
-    step = viewer_ai.parse_step(step_calls, getattr(response, "content", "") if not found or step_calls else "", allow_close)
+    step = viewer_ai.parse_step(step_calls, getattr(response, "content", "") if not found or step_calls else "")
+    open_at = next((i for i, a in enumerate(step["actions"]) if a["op"] == "open_model"), None)
+    if open_at is not None:
+        # 開くモデルをここで読み込み、開けなければ操作を外して理由を AI へ返す（ビューアは今のモデルのまま）。
+        action = step["actions"][open_at]
+        try:
+            problem = await _prepare_open_model(target, save_id, action["path"], action.get("compare") is True)
+        except Exception as e:  # noqa: BLE001 - 読めないモデルは AI に伝えるだけ
+            logger.warning("show_cad_viewer: could not prepare the model for open_model", exc_info=True)
+            problem = f"{type(e).__name__}: {e}"
+        if problem:
+            step["actions"] = step["actions"][:open_at]
+            step["dropped"].append(f"open_model: {problem}. The viewer still shows the same model.")
+            step["done"] = False
+        elif target.prepared is not None:
+            step["open_id"] = target.prepared.open_id
     if found:
         # ツールの結果をまだ見ていないので、終えずにもう 1 周させる。
         step["done"] = False
@@ -3622,8 +3808,10 @@ async def _ask_selection(
     can_align: bool = False,
     initial_kind: str = "",
     delegate: _ViewerAiTask | None = None,
+    reopen: _Reopen | None = None,
 ) -> tuple[dict[str, Any], list[tuple[str, int]], list[dict[str, Any]], str] | str:
     delegate = delegate or _ViewerAiTask()
+    reopen = reopen or _Reopen()
     ai_enabled = bool(_setting("cad_viewer_ai_enabled", True)) and bool(save_id)
     # 3D ビューア専用のタイムアウト（[cad_viewer] timeout_seconds）。ビューアを閉じずにブラウザを閉じると、
     # 会話の生成がこの秒数まで待ち続けるので、既定は有限にしてある。
@@ -3669,12 +3857,15 @@ async def _ask_selection(
                 "ai_enabled": ai_enabled,
                 # 1 回の指示で AI を呼ぶ周回の上限（[cad_viewer] max_iterations。サブエージェントの ReAct ループの 1 周と同じ数え方）。
                 "ai_max_rounds": max(1, int(_setting("cad_viewer_max_iterations", 100) or 1)),
-                # メインの AI が任せた指示（開いたらすぐ右のパネルの AI が実行する）と、終わったら自動で確定するか。
+                # メインの AI が任せた指示（開いたらすぐ右のパネルの AI が実行する）と、終わったら結果を返すよう利用者に確かめるか。
                 **(
-                    {"ai_instruction": delegate.instruction, "ai_auto_confirm": delegate.auto_confirm}
+                    {"ai_instruction": delegate.instruction, "ai_return_result": delegate.return_result}
                     if ai_enabled and delegate.instruction
                     else {}
                 ),
+                # 開き直したビューア: 前のビューアから続けるやり取りと、「前のモデル」で戻れるか。
+                **({"ai_carry": reopen.ai_carry, "ai_note": reopen.ai_note} if ai_enabled and reopen.ai_carry else {}),
+                **({"can_go_back": True} if reopen.previous else {}),
             },
         )
         ask_message = cl.AskElementMessage(content=question, element=element, timeout=timeout)
@@ -3685,11 +3876,12 @@ async def _ask_selection(
             await element.remove()
         except Exception:  # noqa: BLE001 - 後片付けの失敗でツールの結果を失わせない
             logger.warning("Could not remove the 3D viewer element", exc_info=True)
-        # ① と比較モデルの入れ替え（すぐ開き直す）は、閉じたとは出さない。
+        # ① と比較モデルの入れ替え・別のモデルを開く（すぐ開き直す）は、閉じたとは出さない。
         # （0 = ② と False を取り違えないよう、型で見分ける。）
         swap_raw = res.get("swap_models") if isinstance(res, dict) else None
         is_swap = swap_raw is True or (isinstance(swap_raw, int) and not isinstance(swap_raw, bool)) or isinstance(swap_raw, list)
-        if res is not None and not is_swap:
+        is_open = isinstance(res, dict) and isinstance(res.get("open_model"), str)
+        if res is not None and not is_swap and not is_open:
             if res.get("submitted", True):
                 try:
                     answer = _echo_text(
@@ -3908,7 +4100,7 @@ def _format_result(
     comparison: dict[str, Any] | None = None,
     compare_picked: list[tuple[int, str, int]] | None = None,
     ai_log: list[dict[str, str]] | None = None,
-    ai_auto_confirmed: bool = False,
+    ai_task_done: bool = False,
     ends_turn: bool = False,
 ) -> str:
     """LLM へ返す概要（JSON 文字列）。
@@ -3921,21 +4113,21 @@ def _format_result(
     attr_changes = attr_changes or []
     compare_picked = compare_picked or []
     result: dict[str, Any] = {"status": "confirmed"}
-    if ai_auto_confirmed and not message:
-        # メインの AI が viewer_ai_instruction で任せた操作を、ビューアの AI が終えて自動で確定した（利用者は確定していない）。
+    if ai_task_done and not message:
+        # メインの AI が viewer_ai_instruction で任せた操作をビューアの AI が終え、利用者が結果を返すのを認めた。
         result["status"] = "done_by_viewer_ai"
         result["next_step"] = (
-            "The viewer's built-in AI carried out the viewer_ai_instruction you gave and the viewer was confirmed "
-            "automatically (the user did not press Close). viewer_ai_log shows what it did and what the viewer reported; "
+            "The viewer's built-in AI carried out the viewer_ai_instruction you gave, and the user "
+            "handed the result back to you. viewer_ai_log shows what it did and what the viewer reported; "
             "the selection, measurements and display below are the result. Check them against what you asked for, then "
             "continue the user's request with them (read selection_file with json_query only for the fields you need). "
             "If something you asked for is missing, call show_cad_viewer again with a clearer viewer_ai_instruction."
         )
     elif message:
-        # ビューアの AI が close 操作で渡した利用者の依頼。選択（や色の変更）はこの依頼の対象。
+        # ビューアの AI の handoff 操作で利用者が渡した依頼。選択（や色の変更）はこの依頼の対象。
         result["user_instruction"] = message
         result["user_instruction_note"] = (
-            "The user asked for this in the 3D viewer, and the viewer's built-in AI closed the viewer and passed it to you "
+            "The user asked for this in the 3D viewer: the viewer's built-in AI proposed to pass it to you, and the user accepted, "
             "together with the selection below. Treat it as the user's next request about the selected elements."
         )
         if screenshot_token:
@@ -3954,9 +4146,9 @@ def _format_result(
             "message refers to it."
         )
     else:
-        # ビューアの AI が、メインの AI への指示（message）を書かずに閉じた。選択の詳細を読みにサブエージェントを出す等の無駄な作業をさせない。
+        # メインの AI への指示（message）を書かずに引き継いだ。選択の詳細を読みにサブエージェントを出す等の無駄な作業をさせない。
         result["next_step"] = (
-            "The viewer's built-in AI closed the viewer without a request for you. If the user's earlier request already "
+            "The viewer was handed back without a request for you. If the user's earlier request already "
             "said what to do with the selection (e.g. 'make a hole in the face I pick'), do that. Otherwise do nothing "
             "more: do not read selection_file, do not call json_query or any other tool, and do not dispatch agents. Just "
             "reply in one or two short sentences with what was selected (selected_by_kind) and the measured values "
