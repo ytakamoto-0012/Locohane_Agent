@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import json
 import logging
 import math
@@ -798,7 +799,11 @@ async def _show_cad_viewer(
     # 比較モデル（②③④）でも選べるので、それらが持つ種類も含める。
     if data.get("topologyDeferred") and {"hole", "outer"} & set(select or []):
         # AI が穴・外周を選ばせたいときは、選べる状態で開く。
-        await _complete_topology(data, data_path)
+        notice = await _show_preparing_notice()
+        try:
+            await _complete_topology(data, data_path)
+        finally:
+            await _remove_notice(notice)
     have = set(_available_kinds(data, None))
     if data.get("topologyDeferred"):
         # 開いた後に求める。見つからなければビューアがボタンを消す。
@@ -843,20 +848,23 @@ async def _show_cad_viewer(
         # 確定したときは穴の数なども LLM へ返すので待つ。閉じた・開き直すときは使わない。
         settled = answer[0] if isinstance(answer, tuple) else {}
         reopening = settled.get("open_model") is not None or settled.get("swap_models") is not None
-        await _settle_topology(topology_task, wait=bool(settled) and bool(settled.get("submitted", True)) and not reopening)
-        _ALIGN_STATES.pop(save_id, None)
-        if target is not None and target.ai_guard is not None:
-            _clear_viewer_ai_guard(target.ai_guard[1])
-        if align_state is not None:
-            # 位置合わせの計算の途中で確定・閉じたときは、終わるのを待つ（終わった結果を LLM へ返す）。
-            async with align_state.lock:
-                _drop_align_state(align_state)
-        _VIEWER_PACKAGES.pop(data_id, None)
-        # ビューアは答え（時間切れ・閉じたを含む）を受け取った時点で消えるので、パッケージも消す（大きいため）。
         try:
-            package_path.unlink(missing_ok=True)
-        except OSError:
-            logger.debug("show_cad_viewer: could not remove the viewer package %s", package_path, exc_info=True)
+            await _settle_topology(topology_task, wait=bool(settled) and bool(settled.get("submitted", True)) and not reopening)
+        finally:
+            # 待つ間に停止されても、ビューアの後片付けは済ませる。
+            _ALIGN_STATES.pop(save_id, None)
+            if target is not None and target.ai_guard is not None:
+                _clear_viewer_ai_guard(target.ai_guard[1])
+            if align_state is not None:
+                # 位置合わせの計算の途中で確定・閉じたときは、終わるのを待つ（終わった結果を LLM へ返す）。
+                async with align_state.lock:
+                    _drop_align_state(align_state)
+            _VIEWER_PACKAGES.pop(data_id, None)
+            # ビューアは答え（時間切れ・閉じたを含む）を受け取った時点で消えるので、パッケージも消す（大きいため）。
+            try:
+                package_path.unlink(missing_ok=True)
+            except OSError:
+                logger.debug("show_cad_viewer: could not remove the viewer package %s", package_path, exc_info=True)
     if target is not None:
         # 「保存」の書き出しの途中で確定・閉じたときは、書き終わるのを待つ（待たないと書き出したことを LLM へ伝えられず、
         # 後からダウンロードボタンだけがチャットに出る）。もう新しい保存は受け付けない（_SAVE_TARGETS から外した）。
@@ -1463,8 +1471,10 @@ async def _complete_topology(data: dict, data_path: Path) -> None:
         logger.warning("show_cad_viewer: could not find the holes after opening", exc_info=True)
         topo = topo or {"topologyError": str(e)}
     finally:
-        out.unlink(missing_ok=True)
-        complete.unlink(missing_ok=True)
+        for tmp in (out, complete):
+            # 止めたばかりのサブプロセスがまだ開いていると、Windows では消せない（取り消しを別の例外に変えない）。
+            with contextlib.suppress(OSError):
+                tmp.unlink(missing_ok=True)
     # 求めている間にゼブラ・曲率のデータ（穴・外周も入っている）で置き換わっていれば、そちらを使う。
     if data.pop("topologyDeferred", None):
         data.update({k: topo[k] for k in _DEFERRED_TOPOLOGY_KEYS if k in topo})
@@ -1501,7 +1511,12 @@ async def _settle_topology(task: asyncio.Task | None, wait: bool) -> None:
         return
     if not wait and not task.done():
         task.cancel()
-    await asyncio.wait([task])
+    try:
+        await asyncio.wait([task])
+    except asyncio.CancelledError:
+        # asyncio.wait は取り消されても task を止めない。待つ間に停止されたら、サブプロセスも残さない。
+        task.cancel()
+        raise
     if not task.cancelled() and task.exception() is not None:
         logger.warning("show_cad_viewer: finding the holes after opening failed", exc_info=task.exception())
 
@@ -3334,8 +3349,15 @@ async def _viewer_data_from_file(
             return f"Error: compare_with needs the model itself: pass the model file{hint} or the code, not viewer data, as the new version."
         # 前に比べたときの結果は出し直さない（今回は比べていない）。
         data.pop("diff", None)
-        if not defer_analysis:
+        if not defer_analysis and data.get("topologyDeferred"):
             await _complete_topology(data, path)
+            # 位置合わせ・偏差（_attach_comparisons）はファイルの方を読むので、そろったデータを別のファイルに書く。
+            completed = _new_data_path(_resolve_exec_workdir())
+            try:
+                await asyncio.to_thread(_write_atomic, data, completed)
+                path = completed
+            except OSError:
+                logger.warning("show_cad_viewer: could not write the viewer data with the holes", exc_info=True)
         return data, path, []
     if compare_with and fmt not in _COMPARABLE_FORMATS:
         # STL・DXF は B-rep が無く比べられない（黙って diff の無い結果を返すと、比べたと思われる）。

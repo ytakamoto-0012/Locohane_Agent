@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import os
@@ -2847,3 +2848,48 @@ async def test_closing_or_submitting_before_the_holes_are_found(env, monkeypatch
     out = json.loads(await _call(file_path=str(other), select=["hole"]))
     assert out["selected_by_kind"] == {"hole": 1}
     assert _viewer.shown[-1]["initial_kind"] == "hole"
+
+
+@pytest.mark.asyncio
+async def test_stopping_while_waiting_for_the_holes_leaves_nothing_running(env, monkeypatch, tmp_path) -> None:
+    """確定した後、穴の検出を待つ間に停止したら、検出も止め、ビューアの後片付けも済ませる。"""
+    cq = pytest.importorskip("cadquery")
+    monkeypatch.setattr(cad_viewer, "_DEFER_TOPOLOGY_FACES", 5)
+    src = tmp_path / "plate.step"
+    cq.exporters.export(cq.Workplane().box(40, 40, 5).faces(">Z").workplane().hole(6), str(src))
+    started, stopped = asyncio.Event(), asyncio.Event()
+
+    async def never_ends(data, data_path):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    monkeypatch.setattr(cad_viewer, "_complete_topology", never_ends)
+    _viewer.response = {"submitted": True, "selected": []}
+    call = asyncio.create_task(_call(file_path=str(src)))
+    await asyncio.wait_for(started.wait(), 60)
+    await asyncio.sleep(0.2)
+    assert not call.done() and cad_viewer._VIEWER_PACKAGES
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    await asyncio.wait_for(stopped.wait(), 5)
+    assert not cad_viewer._SAVE_TARGETS and not cad_viewer._VIEWER_PACKAGES
+
+
+@pytest.mark.asyncio
+async def test_viewer_data_saved_before_the_holes_are_found_is_completed_for_comparison(env, monkeypatch, tmp_path) -> None:
+    """検出の前に保存されたビューア用データを比較に使うときは、穴までそろえたファイルを渡す（元のファイルは変えない）。"""
+    cq = pytest.importorskip("cadquery")
+    monkeypatch.setattr(cad_viewer, "_DEFER_TOPOLOGY_FACES", 5)
+    src = tmp_path / "plate.step"
+    cq.exporters.export(cq.Workplane().box(40, 40, 5).faces(">Z").workplane().hole(6), str(src))
+    data, path, _notes = await cad_viewer._viewer_data_from_file(str(src), defer_analysis=True)
+    assert data["topologyDeferred"]
+    before = path.read_bytes()
+    full, full_path, _notes = await cad_viewer._viewer_data_from_file(str(path))
+    written = json.loads(full_path.read_text(encoding="utf-8"))
+    assert "topologyDeferred" not in written and len(written["holeList"]) == len(full["holeList"]) == 2
+    assert path.read_bytes() == before
