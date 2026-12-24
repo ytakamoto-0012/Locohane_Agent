@@ -1182,7 +1182,7 @@
 .cad-viewer-body {
   display: flex;
   gap: 8px;
-  height: min(420px, 50vh);
+  height: min(580px, 68vh);
 }
 
 .cad-viewer-expanded .cad-viewer-body {
@@ -1191,14 +1191,27 @@
   min-height: 0;
 }
 
-.cad-viewer-host {
+/* 3D 表示の場所。スマホ以外では、上のメニュー・状態の行・下のボタン列をこの中に重ねる（.cad-viewer-overlaid）。 */
+.cad-viewer-stage {
   position: relative;
   flex: 1;
   min-width: 0;
+}
+
+.cad-viewer-host {
+  position: relative;
+  height: 100%;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   overflow: hidden;
   touch-action: none;
+}
+
+/* ビューア用データを読み込んでいる間の枠（CadViewerLoader。3D 表示の場所を持たない）。 */
+.cad-viewer-bar > .cad-viewer-host {
+  flex: 1 0 auto;
+  height: auto;
+  min-height: 220px;
 }
 
 /* 範囲選択の枠。完全包囲は実線、包囲＋交差は破線（CAD でよく使う見分け方）。 */
@@ -3998,7 +4011,7 @@
     flex: 1 1 auto;
   }
 
-  .cad-viewer-host {
+  .cad-viewer-stage {
     order: -1;
     flex: 1 0 auto;
     height: 50dvh;
@@ -4058,7 +4071,7 @@
     min-height: 120px;
   }
 
-  .cad-viewer-host {
+  .cad-viewer-stage {
     min-height: 0;
   }
 
@@ -4260,6 +4273,235 @@
   background: #0f766e;
 }
 
+
+/* 3D 表示に重ねるメニュー・状態の行・ボタン列（スマホ以外）。上は 1 段だけを出し、「選択」「表示・解析」のボタンは
+   マウスを乗せるか押すと下に開く。重ねる枠そのものはマウスを通し、ボタンの無い所では 3D の操作ができる。 */
+.cad-viewer-overlaid {
+  container-type: inline-size;
+}
+
+.cad-viewer-overlaid .cad-viewer-toolbar {
+  position: absolute;
+  inset: 6px;
+  z-index: 5;
+  align-content: flex-start;
+  align-items: center;
+  gap: 4px;
+  pointer-events: none;
+}
+
+.cad-viewer-overlaid .cad-viewer-toolbar > * {
+  pointer-events: auto;
+}
+
+.cad-viewer-overlaid .cad-viewer-menu {
+  display: flex;
+  gap: 4px;
+}
+
+.cad-viewer-overlaid .cad-viewer-toolbar > .cad-viewer-group,
+.cad-viewer-overlaid .cad-viewer-menu > .cad-viewer-chip,
+.cad-viewer-overlaid .cad-viewer-panels > .cad-viewer-chip:not(.active) {
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+}
+
+/* 色の付いたボタンは半透明のアクセント色なので、下の 3D が透けないよう地の色を敷く。 */
+.cad-viewer-overlaid .cad-viewer-menu > .cad-viewer-chip.active,
+.cad-viewer-overlaid .cad-viewer-panels > .cad-viewer-chip.active {
+  background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--surface);
+}
+
+.cad-viewer-overlaid .cad-viewer-chip {
+  white-space: nowrap;
+}
+
+.cad-viewer-overlaid .cad-viewer-chip-text {
+  display: none;
+}
+
+/* 開いたまとまりは、必ず 1 段目の下から始める。 */
+.cad-viewer-overlaid .cad-viewer-break {
+  order: 1;
+  pointer-events: none;
+}
+
+.cad-viewer-overlaid .cad-viewer-modes:not(.cad-viewer-group-open),
+.cad-viewer-overlaid .cad-viewer-views:not(.cad-viewer-group-open) {
+  display: none;
+}
+
+.cad-viewer-overlaid .cad-viewer-group-open {
+  order: 2;
+  flex: 0 1 auto;
+  max-width: 100%;
+  max-height: calc(100% - 40px);
+  overflow-y: auto;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+}
+
+/* 計測・断面・解析などを使っている間の印（開かなくても分かるように）。 */
+.cad-viewer-menu-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 4px;
+  border-radius: 50%;
+  background: var(--accent);
+  vertical-align: middle;
+}
+
+/* 下端: 左下の XYZ 軸（CadScene.ts、最大 96px）の右に状態の行、右端にボタン。狭いときはボタンの上に状態の行を折り返す。 */
+.cad-viewer-bottom {
+  position: absolute;
+  left: 104px;
+  right: 6px;
+  bottom: 6px;
+  z-index: 4;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 4px 8px;
+  pointer-events: none;
+}
+
+.cad-viewer-bottom .cad-viewer-status {
+  flex: 1 1 220px;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: 2px;
+  min-width: 0;
+  font-size: 11px;
+}
+
+/* 重ねた行は折り返しても 3D 表示の大きさが変わらないので、2 行まで見せる。 */
+.cad-viewer-bottom .cad-viewer-status > * {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  flex: none;
+  max-width: 100%;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--surface) 75%, transparent);
+  line-height: 1.5;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.cad-viewer-bottom .cad-viewer-status > :empty {
+  display: none;
+}
+
+.cad-viewer-bottom .ask-form-actions {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  margin-left: auto;
+}
+
+.cad-viewer-bottom .cad-viewer-actions-right {
+  gap: 4px;
+}
+
+.cad-viewer-bottom button {
+  pointer-events: auto;
+}
+
+.cad-viewer-bottom .cad-viewer-save-menu {
+  pointer-events: auto;
+}
+
+.cad-viewer-bottom .cad-viewer-actions-right > button,
+.cad-viewer-bottom .cad-viewer-save-wrap > button {
+  padding: 4px 12px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.cad-viewer-bottom .ask-form-cancel {
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+}
+
+.cad-viewer-bottom .cad-viewer-actions-right > .ask-form-submit:not(:hover) {
+  background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--surface);
+}
+
+.cad-viewer-bottom .cad-viewer-save-status {
+  max-width: 280px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  pointer-events: auto;
+}
+
+/* 3D 表示の中の表示（進み具合・画面分割のモデルの欄・非表示領域の説明・凡例・モードの印）を、重ねたメニューとボタンからよける。 */
+.cad-viewer-overlaid .cad-viewer-host {
+  --cad-overlay-top: 38px;
+  --cad-overlay-bottom: 40px;
+}
+
+@container (max-width: 620px) {
+  .cad-viewer-overlaid .cad-viewer-host {
+    --cad-overlay-top: 72px;
+    --cad-overlay-bottom: 96px;
+  }
+
+  /* 2 段に収める: 1 段目に元に戻す・非表示／表示・パネル、2 段目にまとまりを開くボタン。 */
+  .cad-viewer-overlaid .cad-viewer-toolbar > .cad-viewer-group {
+    order: -2;
+  }
+
+  .cad-viewer-overlaid .cad-viewer-panels {
+    order: -1;
+    gap: 3px;
+  }
+
+  .cad-viewer-overlaid .cad-viewer-toolbar .cad-viewer-chip {
+    padding: 3px 7px;
+  }
+
+  .cad-viewer-overlaid .cad-viewer-group-open {
+    max-height: calc(100% - 72px);
+  }
+
+  .cad-viewer-bottom .cad-viewer-status > * {
+    -webkit-line-clamp: 3;
+  }
+}
+
+.cad-viewer-overlaid .cad-viewer-pane-model {
+  top: calc(var(--cad-overlay-top) + 4px);
+}
+
+.cad-viewer-overlaid .cad-viewer-progress-stack {
+  top: calc(var(--cad-overlay-top) + 30px);
+}
+
+.cad-viewer-overlaid .cad-viewer-progress-single {
+  top: calc(var(--cad-overlay-top) + 4px);
+}
+
+.cad-viewer-overlaid .cad-viewer-hidden-banner {
+  top: calc(var(--cad-overlay-top) + 6px);
+}
+
+.cad-viewer-overlaid .cad-viewer-legend-box {
+  bottom: var(--cad-overlay-bottom);
+}
+
+.cad-viewer-overlaid .cad-viewer-mode-badge {
+  bottom: calc(var(--cad-overlay-bottom) + 34px);
+}
+
+/* 閉じる処理の間は、重ねたボタンも操作を受け付けない。 */
+.cad-viewer-bar.cad-viewer-busy .cad-viewer-overlaid * {
+  pointer-events: none;
+}
 
 /* チャット欄へファイルをドラッグしている間の、ドロップ先の表示（Composer.tsx）。チャット欄の大きさに合わせて重ねる。 */
 .composer-drop-overlay {

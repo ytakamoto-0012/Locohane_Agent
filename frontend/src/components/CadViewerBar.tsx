@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactElement } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FocusEvent as ReactFocusEvent, type MutableRefObject, type PointerEvent as ReactPointerEvent, type ReactElement } from 'react';
 import { BACKEND_URL, chatApi, sessionIdState, useChatData, useValue, type IAction } from '../chat';
 import { useI18n } from '../i18n';
 import type { MessageKey } from '../i18n/messages';
@@ -205,6 +205,11 @@ const SELECTED_COLOR = '#ff7a00';
 
 /** スマホなど狭い画面の条件（styles.css の 3D ビューアのスマホ向け @media と同じ境目。横向きの低い画面も含む）。 */
 const NARROW_QUERY = '(max-width: 768px), (max-height: 500px) and (orientation: landscape)';
+
+type ToolbarGroup = 'select' | 'view';
+/** 上のメニューのまとまりを、マウスを乗せてから開く・外れてから閉じるまでの時間（ミリ秒）。 */
+const HOVER_OPEN_MS = 100;
+const HOVER_CLOSE_MS = 350;
 
 function isNarrowScreen(): boolean {
   return typeof window !== 'undefined' && window.matchMedia?.(NARROW_QUERY).matches === true;
@@ -959,8 +964,37 @@ function CadViewerPanel({
   const usable = useMemo(() => comparisons.map((c) => !c.error && !!c.mesh?.indices && !!c.mesh.positions), [comparisons]);
   const hasRefModel = usable.some(Boolean);
   const [sidebarOpen, setSidebarOpen] = useState(() => !isNarrowScreen());
-  // 幅の狭い画面で開いているツールバーのまとまり（広い画面では CSS で常に全部を出すので使わない）。
-  const [menuGroup, setMenuGroup] = useState<'select' | 'view' | null>(null);
+  // 上のメニューで開いているまとまり。menuGroup はボタンを押して開いたもの（もう一度押すまで開いたまま）、hoverGroup は
+  // 3D 表示に重ねたメニュー（スマホ以外）でマウスを乗せている間だけ開くもの。
+  const [menuGroup, setMenuGroup] = useState<ToolbarGroup | null>(null);
+  const [hoverGroup, setHoverGroup] = useState<ToolbarGroup | null>(null);
+  const hoverTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(hoverTimer.current), []);
+  const openGroup = (narrow ? null : hoverGroup) ?? menuGroup;
+  const enterGroup = (g: ToolbarGroup, e: ReactPointerEvent) => {
+    // 視点のドラッグ中に通り過ぎたとき・タッチでは開かない（タッチは押して開く）。
+    if (narrow || e.buttons || e.pointerType === 'touch') return;
+    window.clearTimeout(hoverTimer.current);
+    hoverTimer.current = window.setTimeout(() => setHoverGroup(g), HOVER_OPEN_MS);
+  };
+  const leaveGroup = () => {
+    window.clearTimeout(hoverTimer.current);
+    hoverTimer.current = window.setTimeout(() => {
+      // 選択肢の一覧を開いている・数値を入力している間は、マウスが外れても閉じない（フォーカスが外れたら閉じる）。
+      const el = document.activeElement;
+      const typing = el instanceof HTMLSelectElement || (el instanceof HTMLInputElement && el.type !== 'checkbox');
+      if (typing && el.closest('.cad-viewer-group-open') && barRef.current?.contains(el)) return;
+      setHoverGroup(null);
+    }, HOVER_CLOSE_MS);
+  };
+  const blurGroup = (e: ReactFocusEvent<HTMLElement>) => {
+    if (!e.currentTarget.contains(e.relatedTarget) && !e.currentTarget.matches(':hover')) leaveGroup();
+  };
+  const pressGroup = (g: ToolbarGroup) => {
+    window.clearTimeout(hoverTimer.current);
+    setHoverGroup(null);
+    setMenuGroup((cur) => (cur === g ? null : g));
+  };
   // STEP の属性の編集（製品名 → 編集後の一覧）。
   const [attributeEdits, setAttributeEdits] = useState<CadAttributeEdits>({});
   // 前の版からの変化の重ね表示（compare_with で比べたときだけ）。
@@ -4515,6 +4549,594 @@ function CadViewerPanel({
     setHandoff(null);
   };
 
+  // 上のメニュー・状態の行・下のボタン列。スマホでは 3D 表示の上下に並べ、それ以外では 3D 表示を広く取るため、その上に重ねる。
+  const toolActive = measureOpen || sectionOpen || normalsOpen || alignOpen || analysisMode !== 'normal';
+  const selectMenuLabel = valueModeOn
+    ? t('cad.group.valueLabel')
+    : t('cad.menu.selectNow', { kind: t(KIND_LABEL[mode]), box: t(BOX_MODES.find((b) => b.id === boxMode)?.label ?? BOX_MODES[0].label) });
+  const visibilityGroup = (
+    <div className="cad-viewer-group" role="group" aria-label={t('cad.group.visibility')}>
+      {hiddenSpace ? (
+        <>
+          <button type="button" className="cad-viewer-chip active" title={t('cad.showSelectedTitle')} disabled={selection.length === 0} onClick={showSelected}>
+            {t('cad.show')}
+          </button>
+          <button type="button" className="cad-viewer-chip" title={t('cad.showAllTitle')} disabled={hiddenCount === 0} onClick={showAll}>
+            {t('cad.showAll')}
+          </button>
+          <button type="button" className="cad-viewer-chip" title={t('cad.showBackTitle')} onClick={() => leaveHiddenSpace()}>
+            {t('cad.showBack')}
+          </button>
+        </>
+      ) : (
+        <>
+          <button type="button" className="cad-viewer-chip" title={t('cad.hideTitle')} disabled={selection.length === 0} onClick={hideSelected}>
+            {t('cad.hide')}
+          </button>
+          <button type="button" className="cad-viewer-chip" title={t('cad.showTitle')} disabled={hiddenCount === 0} onClick={enterHiddenSpace}>
+            {t('cad.show')}
+          </button>
+        </>
+      )}
+    </div>
+  );
+  const toolbar = (
+    <div className="cad-viewer-toolbar">
+      {/* 元に戻す・やり直すは左上に置く。 */}
+      <div className="cad-viewer-history cad-viewer-group">
+        <button type="button" className="cad-viewer-chip" title={t('cad.undoTitle')} aria-label={t('cad.undo')} disabled={!history.canUndo} onClick={history.undo}>
+          ↶<span className="cad-viewer-chip-text"> {t('cad.undo')}</span>
+        </button>
+        <button type="button" className="cad-viewer-chip" title={t('cad.redoTitle')} aria-label={t('cad.redo')} disabled={!history.canRedo} onClick={history.redo}>
+          ↷<span className="cad-viewer-chip-text"> {t('cad.redo')}</span>
+        </button>
+        {canGoBack && (
+          <button type="button" className="cad-viewer-chip" title={t('cad.previousTitle')} disabled={!!closing || !!aiBusy} onClick={() => void goBack()}>
+            {t('cad.previous')}
+          </button>
+        )}
+      </div>
+      {!narrow && visibilityGroup}
+      {/* ボタンのまとまりを 1 つずつ開いて、上のメニューを 1 段に収める（スマホ以外ではマウスを乗せても開く）。 */}
+      <div className="cad-viewer-menu">
+        {(['select', 'view'] as const).map((g) => (
+          <button
+            key={g}
+            type="button"
+            className={`cad-viewer-chip${openGroup === g ? ' active' : ''}`}
+            aria-expanded={openGroup === g}
+            title={t(narrow ? 'cad.menu.title' : menuGroup === g ? 'cad.menu.unpinTitle' : 'cad.menu.pinTitle')}
+            onPointerEnter={(e) => enterGroup(g, e)}
+            onPointerLeave={leaveGroup}
+            onClick={() => pressGroup(g)}
+          >
+            {g === 'select' ? (narrow ? t('cad.menu.select') : selectMenuLabel) : t('cad.menu.view')}
+            {g === 'view' && toolActive && <span className="cad-viewer-menu-dot" aria-hidden="true" />}{' '}
+            {!narrow && menuGroup === g ? '📌' : openGroup === g ? '▴' : '▾'}
+          </button>
+        ))}
+      </div>
+      {/* 1 段目: 選択。ボタンは役割ごとに枠で囲んだまとまり（.cad-viewer-group）に分ける。
+          数値ラベル（カラーマップの間だけ）と選択モード（種類・範囲選択）は切り替えなので、使っていない側は 1 つのボタンに畳む。 */}
+      <div
+        className={`cad-viewer-modes${openGroup === 'select' ? ' cad-viewer-group-open' : ''}`}
+        onPointerEnter={(e) => enterGroup('select', e)}
+        onPointerLeave={leaveGroup}
+        onBlur={blurGroup}
+      >
+        {valueModeOn ? (
+          <div className="cad-viewer-group cad-viewer-group-folded">
+            <button type="button" className="cad-viewer-chip" title={t('cad.group.selectTitle')} onClick={leaveValueMode}>
+              {t('cad.group.selectFolded', { kind: t(KIND_LABEL[mode]), box: t(BOX_MODES.find((b) => b.id === boxMode)?.label ?? BOX_MODES[0].label) })}
+            </button>
+          </div>
+        ) : (
+          <>
+            {/* 選ぶ要素の種類。穴・外周の条件（法線の角度差・大きさ・縫合）は、そのボタンのすぐ右に同じ枠の中で出す。 */}
+            <div className="cad-viewer-group">
+              <span className="cad-viewer-group-items" role="radiogroup" aria-label={t('cad.selectKind')}>
+                {kinds.map((k) => (
+                  <button
+                    key={k}
+                    type="button"
+                    role="radio"
+                    aria-checked={mode === k}
+                    className={`cad-viewer-chip${mode === k && !measureTool && !valueModeOn ? ' active' : ''}`}
+                    onClick={() => {
+                      setMode(k);
+                      chooseMeasureTool(null);
+                      leaveValueMode();
+                    }}
+                  >
+                    {t(KIND_LABEL[k])}
+                  </button>
+                ))}
+              </span>
+              {(mode === 'hole' || (canSew && mode === 'outer')) && (
+                <span className="cad-viewer-group-context" role="group" aria-label={t(mode === 'hole' ? 'cad.group.holeOptions' : 'cad.group.outerOptions')}>
+                  {mode === 'hole' && (
+                    <label className="cad-viewer-chip cad-viewer-hole-angle" title={t('cad.holeAngleTitle')}>
+                      {t('cad.holeAngle')}
+                      <NumberInput min={0} max={90} step={0.5} value={holeAngle} aria-label={t('cad.holeAngleTitle')} onChange={setHoleAngle} />°
+                    </label>
+                  )}
+                  {mode === 'hole' && (
+                    <label className="cad-viewer-chip cad-viewer-hole-size" title={t('cad.holeSizeTitle')}>
+                      <input type="checkbox" checked={holeSizeOn} aria-label={t('cad.holeSizeToggle')} onChange={(e) => setHoleSizeOn(e.target.checked)} />
+                      {t('cad.holeSize')}
+                      <NumberInput min={0} step={0.1} value={holeSize} disabled={!holeSizeOn} aria-label={t('cad.holeSizeTitle')} onChange={setHoleSize} />
+                    </label>
+                  )}
+                  {canSew && (
+                    <span className="cad-viewer-chip cad-viewer-sew" title={sewText || t('cad.sewTitle')}>
+                      {t('cad.sewTol')}
+                      <NumberInput
+                        min={0}
+                        step={0.1}
+                        value={sewTol}
+                        aria-label={t('cad.sewTitle')}
+                        disabled={sewState.kind === 'sewing' || !!closing}
+                        onChange={setSewTol}
+                        onEnter={(v) => void sew(v)}
+                      />
+                      <button type="button" className="cad-viewer-chip" disabled={sewState.kind === 'sewing' || !!closing} onClick={() => void sew(sewTol)}>
+                        {sewState.kind === 'sewing' ? t('cad.sewing') : t('cad.sew')}
+                      </button>
+                      {appliedSew > 0 && (
+                        <button
+                          type="button"
+                          className="cad-viewer-chip"
+                          title={t('cad.unsewTitle')}
+                          disabled={sewState.kind === 'sewing' || !!closing}
+                          onClick={() => void sew(0)}
+                        >
+                          {t('cad.unsew')}
+                        </button>
+                      )}
+                    </span>
+                  )}
+                </span>
+              )}
+            </div>
+            {/* 選び方（通常・範囲選択）と、選択の操作（全選択・全選択解除・同じ色・同じ部品・連続面）は同じ枠にまとめる。 */}
+            <div className="cad-viewer-group">
+              <span className="cad-viewer-group-items" role="radiogroup" aria-label={t('cad.group.boxMode')}>
+              {BOX_MODES.map((b) => (
+                <button
+                  key={b.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={boxMode === b.id}
+                  title={t(b.title)}
+                  className={`cad-viewer-chip${boxMode === b.id && !measureTool && !valueModeOn ? ' active' : ''}`}
+                  onClick={() => {
+                    setBoxMode(b.id);
+                    chooseMeasureTool(null);
+                    leaveValueMode();
+                  }}
+                >
+                  {t(b.label)}
+                </button>
+              ))}
+              </span>
+              <button type="button" className="cad-viewer-chip" title={t('cad.selectAllTitle')} onClick={selectAll}>
+                {t('cad.selectAll')}
+              </button>
+              <button type="button" className="cad-viewer-chip" title={t('cad.deselectAllTitle')} disabled={selection.length === 0} onClick={() => setSelection([])}>
+                {t('cad.deselectAll')}
+              </button>
+              <button type="button" className="cad-viewer-chip" title={t('cad.sameColorTitle')} disabled={!canSameColor} onClick={() => selectSame('color')}>
+                {t('cad.sameColor')}
+              </button>
+              {hasParts && (
+                <button type="button" className="cad-viewer-chip" title={t('cad.samePartTitle')} disabled={!canSamePart} onClick={() => selectSame('part')}>
+                  {t('cad.samePart')}
+                </button>
+              )}
+              {kinds.includes('face') && (
+                <button type="button" className="cad-viewer-chip" title={t('cad.connectedFacesTitle')} disabled={!canConnected} onClick={selectConnected}>
+                  {t('cad.connectedFaces')}
+                </button>
+              )}
+              {kinds.includes('face') && faceAngles && (
+                <label className="cad-viewer-chip cad-viewer-hole-size" title={t('cad.connectedAngleTitle')}>
+                  <input type="checkbox" checked={connectedAngleOn} aria-label={t('cad.connectedAngleToggle')} onChange={(e) => setConnectedAngleOn(e.target.checked)} />
+                  {t('cad.connectedAngle')}
+                  <NumberInput
+                    min={0}
+                    max={180}
+                    step={1}
+                    value={connectedAngle}
+                    disabled={!connectedAngleOn}
+                    aria-label={t('cad.connectedAngleTitle')}
+                    onChange={setConnectedAngle}
+                  />
+                  °
+                </label>
+              )}
+            </div>
+          </>
+        )}
+        {colormapOn &&
+          (valueModeOn ? (
+            <div className="cad-viewer-group" role="group" aria-label={t('cad.group.valueLabel')}>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={valuePins}
+                  title={t('cad.valueLabel.pinTitle')}
+                  className={`cad-viewer-chip${valuePins && !measureTool ? ' active' : ''}`}
+                  onClick={() => enterValueMode('pins')}
+                >
+                  {t('cad.valueLabel.pin')}
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={valueRegion}
+                  title={t('cad.valueLabel.regionTitle')}
+                  className={`cad-viewer-chip${valueRegion && !measureTool ? ' active' : ''}`}
+                  onClick={() => enterValueMode('region')}
+                >
+                  {t('cad.valueLabel.region')}
+                </button>
+                {hasComparisonModel && (
+                  <label className="cad-viewer-chip" title={t('cad.valueLabel.linkTitle')}>
+                    <input type="checkbox" checked={valueLinked} disabled={!valueModeOn} onChange={(e) => setValueLinked(e.target.checked)} />
+                    {t('cad.valueLabel.link')}
+                  </label>
+                )}
+                <button
+                  type="button"
+                  className="cad-viewer-chip"
+                  disabled={!valueLabelCount}
+                  title={t('cad.valueLabel.clearTitle')}
+                  onClick={() => sceneRef.current?.clearValueLabels()}
+                >
+                  {t('cad.valueLabel.clear', { count: valueLabelCount })}
+                </button>
+            </div>
+          ) : (
+            <div className="cad-viewer-group cad-viewer-group-folded">
+              <button type="button" className="cad-viewer-chip" title={t('cad.valueLabel.pinTitle')} onClick={() => enterValueMode('pins')}>
+                {t('cad.group.valueLabel')} ▸
+              </button>
+            </div>
+          ))}
+      </div>
+      <span className="cad-viewer-break" aria-hidden="true" />
+      {/* 2 段目: 表示・非表示・視点・ツール・表面の解析。 */}
+      <div
+        className={`cad-viewer-views${openGroup === 'view' ? ' cad-viewer-group-open' : ''}`}
+        onPointerEnter={(e) => enterGroup('view', e)}
+        onPointerLeave={leaveGroup}
+        onBlur={blurGroup}
+      >
+        {narrow && visibilityGroup}
+        <div className="cad-viewer-group" role="group" aria-label={t('cad.group.camera')}>
+          {localAxes.length > 0 && (
+            <label className="cad-viewer-chip cad-viewer-coords" title={t('cad.coordsTitle')}>
+              {t('cad.coords')}
+              <select
+                value={localAxisId === null ? '' : String(localAxisId)}
+                aria-label={t('cad.coords')}
+                onChange={(e) => {
+                  const id = e.target.value === '' ? null : Number(e.target.value);
+                  setLocalAxisId(id);
+                  // 切り替えたら、その座標系の斜めの向きから見る（視点のボタンもその座標系になる）。
+                  const axis = id === null ? null : (localAxes[id] ?? null);
+                  sceneRef.current?.setLocalAxis(axis);
+                  sceneRef.current?.setView('iso');
+                }}
+              >
+                <option value="">{t('cad.coords.world')}</option>
+                {localAxes.map((a) => (
+                  <option key={a.id} value={String(a.id)}>
+                    {a.model ? t('cad.coords.localOf', { mark: MODEL_MARKS[a.model], id: (a.sourceId ?? 0) + 1 }) : t('cad.coords.local', { id: a.id + 1 })}
+                    {a.rightHanded === false ? t('cad.coords.leftHanded') : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {VIEWS.map((v) => (
+            <button
+              key={v}
+              type="button"
+              className="cad-viewer-chip cad-viewer-view"
+              title={t(`cad.view.${v}` as MessageKey) + (localAxis ? " (X' Y' Z')" : '')}
+              onClick={() => sceneRef.current?.setView(v)}
+            >
+              {localAxis ? `${v.toUpperCase()}'` : v.toUpperCase()}
+            </button>
+          ))}
+          <button type="button" className="cad-viewer-chip" title={t('cad.fitTitle')} onClick={() => sceneRef.current?.fitAll()}>
+            {t('cad.fit')}
+          </button>
+          <button
+            type="button"
+            className={`cad-viewer-chip${pivotPicking ? ' active' : ''}`}
+            aria-pressed={pivotPicking}
+            title={t('cad.pivotTitle')}
+            onClick={() => {
+              setPivotPicking((x) => !x);
+              setZebraBasePicking(false);
+              setLinePicking(false);
+              setDatumPicking(null);
+            }}
+          >
+            {t('cad.pivot')}
+          </button>
+          <button
+            type="button"
+            className={`cad-viewer-chip${originAxes ? ' active' : ''}`}
+            aria-pressed={originAxes}
+            title={t('cad.originAxesTitle')}
+            onClick={() => setOriginAxes((x) => !x)}
+          >
+            {t('cad.originAxes')}
+          </button>
+        </div>
+        <div className="cad-viewer-group" role="group" aria-label={t('cad.group.tools')}>
+          <button
+            type="button"
+            className={`cad-viewer-chip${measureOpen ? ' active' : ''}`}
+            aria-pressed={measureOpen}
+            title={t('cad.measureTitle')}
+            onClick={() => {
+              const open = !measureOpen;
+              setMeasureOpen(open);
+              chooseMeasureTool(open ? (measureTool ?? MEASURE_TOOLS[0]) : null);
+            }}
+          >
+            {t('cad.measure')}
+          </button>
+          <button
+            type="button"
+            className={`cad-viewer-chip${sectionOpen ? ' active' : ''}`}
+            aria-pressed={sectionOpen}
+            title={t('cad.sectionTitle')}
+            onClick={() => setSectionOpen((x) => !x)}
+          >
+            {t('cad.section')}
+          </button>
+          {normalsAvailable && (
+            <button
+              type="button"
+              className={`cad-viewer-chip${normalsOpen ? ' active' : ''}`}
+              aria-pressed={normalsOpen}
+              title={t('cad.normalsTitle')}
+              onClick={() => setNormalsOpen((x) => !x)}
+            >
+              {t('cad.normals')}
+            </button>
+          )}
+          {hasReference && (
+            <button
+              type="button"
+              className={`cad-viewer-chip${alignOpen ? ' active' : ''}`}
+              aria-pressed={alignOpen}
+              title={t('cad.alignTitle')}
+              onClick={() => setAlignOpen((x) => !x)}
+            >
+              {t('cad.align')}
+            </button>
+          )}
+        </div>
+        <div className="cad-viewer-group" role="group" aria-label={t('cad.group.analysis')}>
+          {pmiItems.length > 0 && (
+            <button
+              type="button"
+              className={`cad-viewer-chip${pmiLabels ? ' active' : ''}`}
+              aria-pressed={pmiLabels}
+              title={t('cad.pmiLabelsTitle')}
+              onClick={() => setPmiLabels((x) => !x)}
+            >
+              {t('cad.pmiLabels')}
+            </button>
+          )}
+          {hasDiff && (
+            <button
+              type="button"
+              className={`cad-viewer-chip${diffVisible ? ' active' : ''}`}
+              aria-pressed={diffVisible}
+              title={t('cad.diffTitle')}
+              onClick={() => setDiffVisible((x) => !x)}
+            >
+              {t('cad.diff')}
+            </button>
+          )}
+          {(['zebra', 'curvature', 'deviation', 'gauge', 'stoning'] as const).map((m) =>
+            m === 'curvature' && !hasCurvature ? null : m === 'deviation' && !hasReference ? null : isPanelMode(m) && !data.mesh?.indices ? null : (
+              <button
+                key={m}
+                type="button"
+                className={`cad-viewer-chip${analysisMode === m ? ' active' : ''}`}
+                aria-pressed={analysisMode === m}
+                title={t(`cad.analysis.${m}Title` as MessageKey)}
+                onClick={() => setAnalysisMode((cur) => (cur === m ? 'normal' : m))}
+              >
+                {t(`cad.analysis.${m}` as MessageKey)}
+              </button>
+            )
+          )}
+        </div>
+        {splitLayouts.length > 1 && (
+          <select
+            className="cad-viewer-chip cad-viewer-split-select"
+            value={split}
+            title={t('cad.splitTitle')}
+            aria-label={t('cad.split')}
+            onChange={(e) => setSplit(e.target.value as SplitLayout)}
+          >
+            {splitLayouts.map((l) => (
+              <option key={l} value={l}>
+                {l === 'single' ? `${t('cad.split')}: ${t('cad.split.single')}` : t(`cad.split.${l}` as MessageKey)}
+              </option>
+            ))}
+          </select>
+        )}
+      </div>
+      <div className="cad-viewer-panels">
+        {aiEnabled && (
+          <button
+            type="button"
+            className={`cad-viewer-chip cad-viewer-ai-toggle${aiOpen ? ' active' : ''}`}
+            aria-pressed={aiOpen}
+            title={t('cad.aiTitle')}
+            onClick={() => setAiOpen((x) => !x)}
+          >
+            {t('cad.ai')}
+            {aiBusy && <span className="cad-viewer-spinner" aria-hidden="true" />}
+          </button>
+        )}
+        <button
+          type="button"
+          className={`cad-viewer-chip${sidebarOpen ? ' active' : ''}`}
+          aria-pressed={sidebarOpen}
+          onClick={() => setSidebarOpen((x) => !x)}
+        >
+          {t('cad.sidebar')}
+        </button>
+        <button type="button" className="cad-viewer-chip cad-viewer-expand-toggle" onClick={() => setExpanded((x) => !x)}>
+          {expanded ? t('cad.shrink') : t('cad.expand')}
+        </button>
+      </div>
+    </div>
+  );
+  const statusLine = (
+    <div className="cad-viewer-status">
+      {remaining !== null && !closing && (
+        <span className="cad-viewer-timeout" role="status">
+          {t('cad.timeoutLeft', { min: Math.floor(remaining / 60), sec: String(remaining % 60).padStart(2, '0') })}
+        </span>
+      )}
+      {analysisLoadText && (
+        <span className="cad-viewer-legend" role="status" title={analysisLoadText}>
+          {analysisLoadText}
+        </span>
+      )}
+      {sewText && (mode === 'hole' || mode === 'outer') && (
+        <span className="cad-viewer-legend" title={sewText}>
+          {sewText}
+        </span>
+      )}
+      <span className="cad-viewer-hover" title={hoverText || undefined}>
+        {hoverText}
+      </span>
+      {hasDiff && diffVisible && (
+        <span className="cad-viewer-legend" title={t('cad.diffLegend')}>
+          {t('cad.diffLegend')}
+        </span>
+      )}
+      {comparisons.map((c, i) =>
+        c.error ? (
+          <span key={`cmp-error-${i}`} className="cad-viewer-legend cad-viewer-align-error" title={c.error}>
+            {t('cad.deviation.error', { mark: MODEL_MARKS[i + 1], error: c.error })}
+          </span>
+        ) : null
+      )}
+      <span className="cad-viewer-summary">{summary}</span>
+    </div>
+  );
+  const actions = (
+    <div className="ask-form-actions">
+      {/* 撮影・保存・閉じるは右にまとめる。閉じると選択・測った値をメインの AI へ返す（キャンセルは無い）。 */}
+      <div className="cad-viewer-actions-right">
+        {(shotText || normalsText) && (
+          <span className={`cad-viewer-save-status${shotState.kind === 'error' || normalsState.kind === 'error' ? ' error' : ''}`} title={[normalsText, shotText].filter(Boolean).join(' / ')}>
+            {[normalsText, shotText].filter(Boolean).join(' / ')}
+          </span>
+        )}
+        {saveId && (
+          <button type="button" className="ask-form-cancel" title={t('cad.screenshotTitle')} disabled={shotState.kind === 'busy' || !!closing} onClick={() => void takeScreenshot()}>
+            {shotState.kind === 'busy' ? t('cad.screenshotBusy') : t('cad.screenshot')}
+          </button>
+        )}
+        {saveText && (
+          <span className={`cad-viewer-save-status${saveState.kind === 'error' || (saveState.kind === 'saved' && saveState.notes.length) ? ' error' : ''}`} title={saveText}>
+            {saveText}
+          </span>
+        )}
+        {saveId && (
+          <span className="cad-viewer-save-wrap" ref={saveWrapRef}>
+            <button
+              type="button"
+              className="ask-form-cancel"
+              title={t('cad.saveTitle')}
+              aria-expanded={saveMenu}
+              disabled={saveState.kind === 'saving' || !!closing}
+              onClick={() => setSaveMenu((v) => !v)}
+            >
+              {saveState.kind === 'saving' ? t('cad.saving') : t('cad.save')}
+            </button>
+            {saveMenu && (
+              <div className="cad-viewer-save-menu" role="dialog" aria-label={t('cad.save')}>
+                {comparisons.some((_, i) => usable[i]) && (
+                  <label>
+                    {t('cad.saveModel')}
+                    <select value={saveModel} onChange={(e) => setSaveModel(Number(e.target.value))}>
+                      {[0, ...comparisons.flatMap((_, i) => (usable[i] ? [i + 1] : []))].map((m) => {
+                        const src = m === 0 ? data.source.path : comparisons[m - 1]?.source?.path;
+                        return (
+                          <option key={m} value={m}>
+                            {MODEL_MARKS[m]} {(src ?? '').split(/[\\/]/).pop()}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </label>
+                )}
+                <label>
+                  {t('cad.saveFormat')}
+                  <select value={saveFormatNow ?? ''} onChange={(e) => setSaveFormat(e.target.value as ExportFormat)}>
+                    {saveFormats.map((f) => (
+                      <option key={f} value={f}>
+                        {t(`cad.saveFormat.${f}` as MessageKey)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {saveFormatNow === 'step' && (
+                  <label title={t('cad.saveStepSchemaTitle')}>
+                    {t('cad.saveStepSchema')}
+                    <select value={stepSchema} onChange={(e) => setStepSchema(e.target.value as StepSchema)}>
+                      {STEP_SCHEMAS.map((s) => (
+                        <option key={s} value={s}>
+                          {t(`cad.saveStepSchema.${s}` as MessageKey)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                {saveModel > 0 && (
+                  <label title={t('cad.saveAlignedTitle')}>
+                    <input type="checkbox" checked={saveAligned} onChange={(e) => setSaveAligned(e.target.checked)} />
+                    {t('cad.saveAligned')}
+                  </label>
+                )}
+                {!saveFormats.length && <span className="cad-viewer-save-note">{t('cad.saveNoFormat')}</span>}
+                <div className="cad-viewer-save-note">{t(saveModel === 0 ? 'cad.saveNoteBase' : 'cad.saveNoteCompare')}</div>
+                <div className="cad-viewer-save-buttons">
+                  <button type="button" className="ask-form-cancel" onClick={() => setSaveMenu(false)}>
+                    {t('cad.saveCancel')}
+                  </button>
+                  <button type="button" className="ask-form-submit" disabled={!saveFormatNow} onClick={() => void save()}>
+                    {t('cad.saveRun')}
+                  </button>
+                </div>
+              </div>
+            )}
+          </span>
+        )}
+        <button type="button" className="ask-form-submit" title={t('cad.confirmTitle')} disabled={!!closing} onClick={() => submit()}>
+          {closing === 'submit' && <span className="cad-viewer-spinner" aria-hidden="true" />}
+          {closing === 'submit' ? t('cad.submitting') : t('cad.confirm')}
+        </button>
+      </div>
+    </div>
+  );
+
   return (
     <div
       ref={barRef}
@@ -4524,436 +5146,7 @@ function CadViewerPanel({
       onPointerLeave={() => (pointerInside.current = false)}
     >
       {question && <div className="ask-form-question">{question}</div>}
-      <div className="cad-viewer-toolbar">
-        {/* 元に戻す・やり直すは左上に置く。 */}
-        <div className="cad-viewer-history cad-viewer-group">
-          <button type="button" className="cad-viewer-chip" title={t('cad.undoTitle')} aria-label={t('cad.undo')} disabled={!history.canUndo} onClick={history.undo}>
-            ↶<span className="cad-viewer-chip-text"> {t('cad.undo')}</span>
-          </button>
-          <button type="button" className="cad-viewer-chip" title={t('cad.redoTitle')} aria-label={t('cad.redo')} disabled={!history.canRedo} onClick={history.redo}>
-            ↷<span className="cad-viewer-chip-text"> {t('cad.redo')}</span>
-          </button>
-          {canGoBack && (
-            <button type="button" className="cad-viewer-chip" title={t('cad.previousTitle')} disabled={!!closing || !!aiBusy} onClick={() => void goBack()}>
-              {t('cad.previous')}
-            </button>
-          )}
-        </div>
-        {/* 幅の狭い画面だけ出す（styles.css）。ボタンのまとまりを 1 つずつ開いて、上のメニューを 1 段に収める。 */}
-        <div className="cad-viewer-menu">
-          {(['select', 'view'] as const).map((g) => (
-            <button
-              key={g}
-              type="button"
-              className={`cad-viewer-chip${menuGroup === g ? ' active' : ''}`}
-              aria-expanded={menuGroup === g}
-              title={t('cad.menu.title')}
-              onClick={() => setMenuGroup((cur) => (cur === g ? null : g))}
-            >
-              {t(g === 'select' ? 'cad.menu.select' : 'cad.menu.view')} {menuGroup === g ? '▴' : '▾'}
-            </button>
-          ))}
-        </div>
-        {/* 1 段目: 選択。ボタンは役割ごとに枠で囲んだまとまり（.cad-viewer-group）に分ける。
-            数値ラベル（カラーマップの間だけ）と選択モード（種類・範囲選択）は切り替えなので、使っていない側は 1 つのボタンに畳む。 */}
-        <div className={`cad-viewer-modes${menuGroup === 'select' ? ' cad-viewer-group-open' : ''}`}>
-          {valueModeOn ? (
-            <div className="cad-viewer-group cad-viewer-group-folded">
-              <button type="button" className="cad-viewer-chip" title={t('cad.group.selectTitle')} onClick={leaveValueMode}>
-                {t('cad.group.selectFolded', { kind: t(KIND_LABEL[mode]), box: t(BOX_MODES.find((b) => b.id === boxMode)?.label ?? BOX_MODES[0].label) })}
-              </button>
-            </div>
-          ) : (
-            <>
-              {/* 選ぶ要素の種類。穴・外周の条件（法線の角度差・大きさ・縫合）は、そのボタンのすぐ右に同じ枠の中で出す。 */}
-              <div className="cad-viewer-group">
-                <span className="cad-viewer-group-items" role="radiogroup" aria-label={t('cad.selectKind')}>
-                  {kinds.map((k) => (
-                    <button
-                      key={k}
-                      type="button"
-                      role="radio"
-                      aria-checked={mode === k}
-                      className={`cad-viewer-chip${mode === k && !measureTool && !valueModeOn ? ' active' : ''}`}
-                      onClick={() => {
-                        setMode(k);
-                        chooseMeasureTool(null);
-                        leaveValueMode();
-                      }}
-                    >
-                      {t(KIND_LABEL[k])}
-                    </button>
-                  ))}
-                </span>
-                {(mode === 'hole' || (canSew && mode === 'outer')) && (
-                  <span className="cad-viewer-group-context" role="group" aria-label={t(mode === 'hole' ? 'cad.group.holeOptions' : 'cad.group.outerOptions')}>
-                    {mode === 'hole' && (
-                      <label className="cad-viewer-chip cad-viewer-hole-angle" title={t('cad.holeAngleTitle')}>
-                        {t('cad.holeAngle')}
-                        <NumberInput min={0} max={90} step={0.5} value={holeAngle} aria-label={t('cad.holeAngleTitle')} onChange={setHoleAngle} />°
-                      </label>
-                    )}
-                    {mode === 'hole' && (
-                      <label className="cad-viewer-chip cad-viewer-hole-size" title={t('cad.holeSizeTitle')}>
-                        <input type="checkbox" checked={holeSizeOn} aria-label={t('cad.holeSizeToggle')} onChange={(e) => setHoleSizeOn(e.target.checked)} />
-                        {t('cad.holeSize')}
-                        <NumberInput min={0} step={0.1} value={holeSize} disabled={!holeSizeOn} aria-label={t('cad.holeSizeTitle')} onChange={setHoleSize} />
-                      </label>
-                    )}
-                    {canSew && (
-                      <span className="cad-viewer-chip cad-viewer-sew" title={sewText || t('cad.sewTitle')}>
-                        {t('cad.sewTol')}
-                        <NumberInput
-                          min={0}
-                          step={0.1}
-                          value={sewTol}
-                          aria-label={t('cad.sewTitle')}
-                          disabled={sewState.kind === 'sewing' || !!closing}
-                          onChange={setSewTol}
-                          onEnter={(v) => void sew(v)}
-                        />
-                        <button type="button" className="cad-viewer-chip" disabled={sewState.kind === 'sewing' || !!closing} onClick={() => void sew(sewTol)}>
-                          {sewState.kind === 'sewing' ? t('cad.sewing') : t('cad.sew')}
-                        </button>
-                        {appliedSew > 0 && (
-                          <button
-                            type="button"
-                            className="cad-viewer-chip"
-                            title={t('cad.unsewTitle')}
-                            disabled={sewState.kind === 'sewing' || !!closing}
-                            onClick={() => void sew(0)}
-                          >
-                            {t('cad.unsew')}
-                          </button>
-                        )}
-                      </span>
-                    )}
-                  </span>
-                )}
-              </div>
-              {/* 選び方（通常・範囲選択）と、選択の操作（全選択・全選択解除・同じ色・同じ部品・連続面）は同じ枠にまとめる。 */}
-              <div className="cad-viewer-group">
-                <span className="cad-viewer-group-items" role="radiogroup" aria-label={t('cad.group.boxMode')}>
-                {BOX_MODES.map((b) => (
-                  <button
-                    key={b.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={boxMode === b.id}
-                    title={t(b.title)}
-                    className={`cad-viewer-chip${boxMode === b.id && !measureTool && !valueModeOn ? ' active' : ''}`}
-                    onClick={() => {
-                      setBoxMode(b.id);
-                      chooseMeasureTool(null);
-                      leaveValueMode();
-                    }}
-                  >
-                    {t(b.label)}
-                  </button>
-                ))}
-                </span>
-                <button type="button" className="cad-viewer-chip" title={t('cad.selectAllTitle')} onClick={selectAll}>
-                  {t('cad.selectAll')}
-                </button>
-                <button type="button" className="cad-viewer-chip" title={t('cad.deselectAllTitle')} disabled={selection.length === 0} onClick={() => setSelection([])}>
-                  {t('cad.deselectAll')}
-                </button>
-                <button type="button" className="cad-viewer-chip" title={t('cad.sameColorTitle')} disabled={!canSameColor} onClick={() => selectSame('color')}>
-                  {t('cad.sameColor')}
-                </button>
-                {hasParts && (
-                  <button type="button" className="cad-viewer-chip" title={t('cad.samePartTitle')} disabled={!canSamePart} onClick={() => selectSame('part')}>
-                    {t('cad.samePart')}
-                  </button>
-                )}
-                {kinds.includes('face') && (
-                  <button type="button" className="cad-viewer-chip" title={t('cad.connectedFacesTitle')} disabled={!canConnected} onClick={selectConnected}>
-                    {t('cad.connectedFaces')}
-                  </button>
-                )}
-                {kinds.includes('face') && faceAngles && (
-                  <label className="cad-viewer-chip cad-viewer-hole-size" title={t('cad.connectedAngleTitle')}>
-                    <input type="checkbox" checked={connectedAngleOn} aria-label={t('cad.connectedAngleToggle')} onChange={(e) => setConnectedAngleOn(e.target.checked)} />
-                    {t('cad.connectedAngle')}
-                    <NumberInput
-                      min={0}
-                      max={180}
-                      step={1}
-                      value={connectedAngle}
-                      disabled={!connectedAngleOn}
-                      aria-label={t('cad.connectedAngleTitle')}
-                      onChange={setConnectedAngle}
-                    />
-                    °
-                  </label>
-                )}
-              </div>
-            </>
-          )}
-          {colormapOn &&
-            (valueModeOn ? (
-              <div className="cad-viewer-group" role="group" aria-label={t('cad.group.valueLabel')}>
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked={valuePins}
-                    title={t('cad.valueLabel.pinTitle')}
-                    className={`cad-viewer-chip${valuePins && !measureTool ? ' active' : ''}`}
-                    onClick={() => enterValueMode('pins')}
-                  >
-                    {t('cad.valueLabel.pin')}
-                  </button>
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked={valueRegion}
-                    title={t('cad.valueLabel.regionTitle')}
-                    className={`cad-viewer-chip${valueRegion && !measureTool ? ' active' : ''}`}
-                    onClick={() => enterValueMode('region')}
-                  >
-                    {t('cad.valueLabel.region')}
-                  </button>
-                  {hasComparisonModel && (
-                    <label className="cad-viewer-chip" title={t('cad.valueLabel.linkTitle')}>
-                      <input type="checkbox" checked={valueLinked} disabled={!valueModeOn} onChange={(e) => setValueLinked(e.target.checked)} />
-                      {t('cad.valueLabel.link')}
-                    </label>
-                  )}
-                  <button
-                    type="button"
-                    className="cad-viewer-chip"
-                    disabled={!valueLabelCount}
-                    title={t('cad.valueLabel.clearTitle')}
-                    onClick={() => sceneRef.current?.clearValueLabels()}
-                  >
-                    {t('cad.valueLabel.clear', { count: valueLabelCount })}
-                  </button>
-              </div>
-            ) : (
-              <div className="cad-viewer-group cad-viewer-group-folded">
-                <button type="button" className="cad-viewer-chip" title={t('cad.valueLabel.pinTitle')} onClick={() => enterValueMode('pins')}>
-                  {t('cad.group.valueLabel')} ▸
-                </button>
-              </div>
-            ))}
-        </div>
-        <span className="cad-viewer-break" aria-hidden="true" />
-        {/* 2 段目: 表示・非表示・視点・ツール・表面の解析。 */}
-        <div className={`cad-viewer-views${menuGroup === 'view' ? ' cad-viewer-group-open' : ''}`}>
-          <div className="cad-viewer-group" role="group" aria-label={t('cad.group.visibility')}>
-            {hiddenSpace ? (
-              <>
-                <button type="button" className="cad-viewer-chip active" title={t('cad.showSelectedTitle')} disabled={selection.length === 0} onClick={showSelected}>
-                  {t('cad.show')}
-                </button>
-                <button type="button" className="cad-viewer-chip" title={t('cad.showAllTitle')} disabled={hiddenCount === 0} onClick={showAll}>
-                  {t('cad.showAll')}
-                </button>
-                <button type="button" className="cad-viewer-chip" title={t('cad.showBackTitle')} onClick={() => leaveHiddenSpace()}>
-                  {t('cad.showBack')}
-                </button>
-              </>
-            ) : (
-              <>
-                <button type="button" className="cad-viewer-chip" title={t('cad.hideTitle')} disabled={selection.length === 0} onClick={hideSelected}>
-                  {t('cad.hide')}
-                </button>
-                <button type="button" className="cad-viewer-chip" title={t('cad.showTitle')} disabled={hiddenCount === 0} onClick={enterHiddenSpace}>
-                  {t('cad.show')}
-                </button>
-              </>
-            )}
-          </div>
-          <div className="cad-viewer-group" role="group" aria-label={t('cad.group.camera')}>
-            {localAxes.length > 0 && (
-              <label className="cad-viewer-chip cad-viewer-coords" title={t('cad.coordsTitle')}>
-                {t('cad.coords')}
-                <select
-                  value={localAxisId === null ? '' : String(localAxisId)}
-                  aria-label={t('cad.coords')}
-                  onChange={(e) => {
-                    const id = e.target.value === '' ? null : Number(e.target.value);
-                    setLocalAxisId(id);
-                    // 切り替えたら、その座標系の斜めの向きから見る（視点のボタンもその座標系になる）。
-                    const axis = id === null ? null : (localAxes[id] ?? null);
-                    sceneRef.current?.setLocalAxis(axis);
-                    sceneRef.current?.setView('iso');
-                  }}
-                >
-                  <option value="">{t('cad.coords.world')}</option>
-                  {localAxes.map((a) => (
-                    <option key={a.id} value={String(a.id)}>
-                      {a.model ? t('cad.coords.localOf', { mark: MODEL_MARKS[a.model], id: (a.sourceId ?? 0) + 1 }) : t('cad.coords.local', { id: a.id + 1 })}
-                      {a.rightHanded === false ? t('cad.coords.leftHanded') : ''}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
-            {VIEWS.map((v) => (
-              <button
-                key={v}
-                type="button"
-                className="cad-viewer-chip cad-viewer-view"
-                title={t(`cad.view.${v}` as MessageKey) + (localAxis ? " (X' Y' Z')" : '')}
-                onClick={() => sceneRef.current?.setView(v)}
-              >
-                {localAxis ? `${v.toUpperCase()}'` : v.toUpperCase()}
-              </button>
-            ))}
-            <button type="button" className="cad-viewer-chip" title={t('cad.fitTitle')} onClick={() => sceneRef.current?.fitAll()}>
-              {t('cad.fit')}
-            </button>
-            <button
-              type="button"
-              className={`cad-viewer-chip${pivotPicking ? ' active' : ''}`}
-              aria-pressed={pivotPicking}
-              title={t('cad.pivotTitle')}
-              onClick={() => {
-                setPivotPicking((x) => !x);
-                setZebraBasePicking(false);
-                setLinePicking(false);
-                setDatumPicking(null);
-              }}
-            >
-              {t('cad.pivot')}
-            </button>
-            <button
-              type="button"
-              className={`cad-viewer-chip${originAxes ? ' active' : ''}`}
-              aria-pressed={originAxes}
-              title={t('cad.originAxesTitle')}
-              onClick={() => setOriginAxes((x) => !x)}
-            >
-              {t('cad.originAxes')}
-            </button>
-          </div>
-          <div className="cad-viewer-group" role="group" aria-label={t('cad.group.tools')}>
-            <button
-              type="button"
-              className={`cad-viewer-chip${measureOpen ? ' active' : ''}`}
-              aria-pressed={measureOpen}
-              title={t('cad.measureTitle')}
-              onClick={() => {
-                const open = !measureOpen;
-                setMeasureOpen(open);
-                chooseMeasureTool(open ? (measureTool ?? MEASURE_TOOLS[0]) : null);
-              }}
-            >
-              {t('cad.measure')}
-            </button>
-            <button
-              type="button"
-              className={`cad-viewer-chip${sectionOpen ? ' active' : ''}`}
-              aria-pressed={sectionOpen}
-              title={t('cad.sectionTitle')}
-              onClick={() => setSectionOpen((x) => !x)}
-            >
-              {t('cad.section')}
-            </button>
-            {normalsAvailable && (
-              <button
-                type="button"
-                className={`cad-viewer-chip${normalsOpen ? ' active' : ''}`}
-                aria-pressed={normalsOpen}
-                title={t('cad.normalsTitle')}
-                onClick={() => setNormalsOpen((x) => !x)}
-              >
-                {t('cad.normals')}
-              </button>
-            )}
-            {hasReference && (
-              <button
-                type="button"
-                className={`cad-viewer-chip${alignOpen ? ' active' : ''}`}
-                aria-pressed={alignOpen}
-                title={t('cad.alignTitle')}
-                onClick={() => setAlignOpen((x) => !x)}
-              >
-                {t('cad.align')}
-              </button>
-            )}
-          </div>
-          <div className="cad-viewer-group" role="group" aria-label={t('cad.group.analysis')}>
-            {pmiItems.length > 0 && (
-              <button
-                type="button"
-                className={`cad-viewer-chip${pmiLabels ? ' active' : ''}`}
-                aria-pressed={pmiLabels}
-                title={t('cad.pmiLabelsTitle')}
-                onClick={() => setPmiLabels((x) => !x)}
-              >
-                {t('cad.pmiLabels')}
-              </button>
-            )}
-            {hasDiff && (
-              <button
-                type="button"
-                className={`cad-viewer-chip${diffVisible ? ' active' : ''}`}
-                aria-pressed={diffVisible}
-                title={t('cad.diffTitle')}
-                onClick={() => setDiffVisible((x) => !x)}
-              >
-                {t('cad.diff')}
-              </button>
-            )}
-            {(['zebra', 'curvature', 'deviation', 'gauge', 'stoning'] as const).map((m) =>
-              m === 'curvature' && !hasCurvature ? null : m === 'deviation' && !hasReference ? null : isPanelMode(m) && !data.mesh?.indices ? null : (
-                <button
-                  key={m}
-                  type="button"
-                  className={`cad-viewer-chip${analysisMode === m ? ' active' : ''}`}
-                  aria-pressed={analysisMode === m}
-                  title={t(`cad.analysis.${m}Title` as MessageKey)}
-                  onClick={() => setAnalysisMode((cur) => (cur === m ? 'normal' : m))}
-                >
-                  {t(`cad.analysis.${m}` as MessageKey)}
-                </button>
-              )
-            )}
-          </div>
-          {splitLayouts.length > 1 && (
-            <select
-              className="cad-viewer-chip cad-viewer-split-select"
-              value={split}
-              title={t('cad.splitTitle')}
-              aria-label={t('cad.split')}
-              onChange={(e) => setSplit(e.target.value as SplitLayout)}
-            >
-              {splitLayouts.map((l) => (
-                <option key={l} value={l}>
-                  {l === 'single' ? `${t('cad.split')}: ${t('cad.split.single')}` : t(`cad.split.${l}` as MessageKey)}
-                </option>
-              ))}
-            </select>
-          )}
-        </div>
-        <div className="cad-viewer-panels">
-          {aiEnabled && (
-            <button
-              type="button"
-              className={`cad-viewer-chip cad-viewer-ai-toggle${aiOpen ? ' active' : ''}`}
-              aria-pressed={aiOpen}
-              title={t('cad.aiTitle')}
-              onClick={() => setAiOpen((x) => !x)}
-            >
-              {t('cad.ai')}
-              {aiBusy && <span className="cad-viewer-spinner" aria-hidden="true" />}
-            </button>
-          )}
-          <button
-            type="button"
-            className={`cad-viewer-chip${sidebarOpen ? ' active' : ''}`}
-            aria-pressed={sidebarOpen}
-            onClick={() => setSidebarOpen((x) => !x)}
-          >
-            {t('cad.sidebar')}
-          </button>
-          <button type="button" className="cad-viewer-chip cad-viewer-expand-toggle" onClick={() => setExpanded((x) => !x)}>
-            {expanded ? t('cad.shrink') : t('cad.expand')}
-          </button>
-        </div>
-      </div>
+      {narrow && toolbar}
       <div className="cad-viewer-body">
         {sidebarOpen && (
           <CadSidebar
@@ -5008,99 +5201,108 @@ function CadViewerPanel({
             }}
           />
         )}
-        <div
-          className={`cad-viewer-host${hiddenSpace ? ' cad-viewer-hidden-space' : ''}${dragBoxMode ? ' cad-viewer-box-mode' : ''}${valueClickMode ? ' cad-viewer-value-mode' : ''}`}
-          ref={hostRef}
-        >
-          {dragBoxMode && status === 'ready' && !hiddenSpace && (
-            <div className={`cad-viewer-mode-badge${dragBoxMode === 'region' ? ' region' : ''}`} role="status">
-              {t(dragBoxMode === 'region' ? 'cad.modeBadge.region' : dragBoxMode === 'crossing' ? 'cad.modeBadge.crossing' : 'cad.modeBadge.window')}
-            </div>
-          )}
-          {valueClickMode && status === 'ready' && !hiddenSpace && (
-            <div className="cad-viewer-mode-badge value" role="status">
-              {t('cad.modeBadge.value')}
-            </div>
-          )}
-          {hiddenSpace && status === 'ready' && (
-            <div className="cad-viewer-hidden-banner" role="status">
-              {hiddenCount ? t('cad.hiddenSpace', { count: hiddenCount }) : t('cad.hiddenSpaceEmpty')}
-            </div>
-          )}
-          {status === 'ready' && split === 'single' && progressItems(null).length > 0 && (
-            <div className="cad-viewer-progress-stack cad-viewer-progress-single">
-              {progressItems(null).map((p) => (
-                <PanelProgress key={p.key} label={p.label} value={p.value} />
-              ))}
-            </div>
-          )}
-          {status === 'ready' && split !== 'single' && (
-            // 画面分割の枠と、画面ごとに映すモデルの選択（3D 表示は CadScene が 1 つの canvas に分けて描く）。
-            <div
-              className="cad-viewer-panes"
-              style={{
-                gridTemplateColumns: `repeat(${splitGrid(split).cols}, 1fr)`,
-                gridTemplateRows: `repeat(${splitGrid(split).rows}, 1fr)`
-              }}
-            >
-              {Array.from({ length: splitGrid(split).cols * splitGrid(split).rows }, (_, i) => (
-                <div key={i} className="cad-viewer-pane">
-                  <select
-                    className="cad-viewer-pane-model"
-                    value={paneModels[i] ?? 0}
-                    title={t('cad.split.paneModel')}
-                    aria-label={t('cad.split.paneModel')}
-                    style={{ borderColor: (paneModels[i] ?? 0) === 0 ? modelColor : compareColors[(paneModels[i] ?? 1) - 1] }}
-                    onChange={(e) => {
-                      const m = Number(e.target.value);
-                      setPaneModels((cur) => cur.map((x, k) => (k === i ? m : x)));
-                    }}
-                  >
-                    {shownModels.map((m) => {
-                      const src = m === 0 ? data.source.path : comparisons[m - 1]?.source?.path;
-                      const name = (src ?? '').split(/[\\/]/).pop() || t(m === 0 ? 'cad.side.compareModel' : 'cad.side.compareReference', { mark: MODEL_MARKS[m] });
-                      return (
-                        <option key={m} value={m}>
-                          {MODEL_MARKS[m]} {name}
-                        </option>
-                      );
-                    })}
-                  </select>
-                  {progressItems(paneModels[i] ?? 0).length > 0 && (
-                    <div className="cad-viewer-progress-stack">
-                      {progressItems(paneModels[i] ?? 0).map((p) => (
-                        <PanelProgress key={p.key} label={p.label} value={p.value} />
-                      ))}
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-          {status === 'ready' && (deviationOn || surfaceDisplay.mode === 'scalar') && (
-            <ScalarLegend
-              title={
-                deviationOn
-                  ? t('cad.deviation.legend')
-                  : panelMode
-                    ? panelLabel
-                    : curvDiffOn
-                      ? t('cad.curvature.legendDiff', { name: t(`cad.curvature.${curvatureKind}` as MessageKey) })
-                      : t(`cad.curvature.${curvatureKind}` as MessageKey)
-              }
-              min={deviationOn ? effDevRange.min : surfaceDisplay.mode === 'scalar' ? surfaceDisplay.scalar.min : 0}
-              max={deviationOn ? effDevRange.max : surfaceDisplay.mode === 'scalar' ? surfaceDisplay.scalar.max : 1}
-              tolerance={deviationOn ? tolerance : surfaceDisplay.mode === 'scalar' ? surfaceDisplay.scalar.tolerance : 0}
-              scheme={deviationOn ? 'deviation' : surfaceDisplay.mode === 'scalar' ? surfaceDisplay.scalar.scheme : 'rainbow'}
-              outOfRange={outOfRange}
-            />
-          )}
-          {status === 'loading' && <div className="cad-viewer-overlay">{t('cad.loading')}</div>}
-          {status === 'error' && <div className="cad-viewer-overlay">{t('cad.webglError')}</div>}
-          {closing && (
-            <div className="cad-viewer-overlay cad-viewer-closing" role="status">
-              <span className="cad-viewer-spinner" aria-hidden="true" />
-              {t(closing === 'submit' ? 'cad.submitting' : closing === 'swap' ? 'cad.side.swapping' : 'cad.opening')}
+        <div className={`cad-viewer-stage${narrow ? '' : ' cad-viewer-overlaid'}`}>
+          <div
+            className={`cad-viewer-host${hiddenSpace ? ' cad-viewer-hidden-space' : ''}${dragBoxMode ? ' cad-viewer-box-mode' : ''}${valueClickMode ? ' cad-viewer-value-mode' : ''}`}
+            ref={hostRef}
+          >
+            {dragBoxMode && status === 'ready' && !hiddenSpace && (
+              <div className={`cad-viewer-mode-badge${dragBoxMode === 'region' ? ' region' : ''}`} role="status">
+                {t(dragBoxMode === 'region' ? 'cad.modeBadge.region' : dragBoxMode === 'crossing' ? 'cad.modeBadge.crossing' : 'cad.modeBadge.window')}
+              </div>
+            )}
+            {valueClickMode && status === 'ready' && !hiddenSpace && (
+              <div className="cad-viewer-mode-badge value" role="status">
+                {t('cad.modeBadge.value')}
+              </div>
+            )}
+            {hiddenSpace && status === 'ready' && (
+              <div className="cad-viewer-hidden-banner" role="status">
+                {hiddenCount ? t('cad.hiddenSpace', { count: hiddenCount }) : t('cad.hiddenSpaceEmpty')}
+              </div>
+            )}
+            {status === 'ready' && split === 'single' && progressItems(null).length > 0 && (
+              <div className="cad-viewer-progress-stack cad-viewer-progress-single">
+                {progressItems(null).map((p) => (
+                  <PanelProgress key={p.key} label={p.label} value={p.value} />
+                ))}
+              </div>
+            )}
+            {status === 'ready' && split !== 'single' && (
+              // 画面分割の枠と、画面ごとに映すモデルの選択（3D 表示は CadScene が 1 つの canvas に分けて描く）。
+              <div
+                className="cad-viewer-panes"
+                style={{
+                  gridTemplateColumns: `repeat(${splitGrid(split).cols}, 1fr)`,
+                  gridTemplateRows: `repeat(${splitGrid(split).rows}, 1fr)`
+                }}
+              >
+                {Array.from({ length: splitGrid(split).cols * splitGrid(split).rows }, (_, i) => (
+                  <div key={i} className="cad-viewer-pane">
+                    <select
+                      className="cad-viewer-pane-model"
+                      value={paneModels[i] ?? 0}
+                      title={t('cad.split.paneModel')}
+                      aria-label={t('cad.split.paneModel')}
+                      style={{ borderColor: (paneModels[i] ?? 0) === 0 ? modelColor : compareColors[(paneModels[i] ?? 1) - 1] }}
+                      onChange={(e) => {
+                        const m = Number(e.target.value);
+                        setPaneModels((cur) => cur.map((x, k) => (k === i ? m : x)));
+                      }}
+                    >
+                      {shownModels.map((m) => {
+                        const src = m === 0 ? data.source.path : comparisons[m - 1]?.source?.path;
+                        const name = (src ?? '').split(/[\\/]/).pop() || t(m === 0 ? 'cad.side.compareModel' : 'cad.side.compareReference', { mark: MODEL_MARKS[m] });
+                        return (
+                          <option key={m} value={m}>
+                            {MODEL_MARKS[m]} {name}
+                          </option>
+                        );
+                      })}
+                    </select>
+                    {progressItems(paneModels[i] ?? 0).length > 0 && (
+                      <div className="cad-viewer-progress-stack">
+                        {progressItems(paneModels[i] ?? 0).map((p) => (
+                          <PanelProgress key={p.key} label={p.label} value={p.value} />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+            {status === 'ready' && (deviationOn || surfaceDisplay.mode === 'scalar') && (
+              <ScalarLegend
+                title={
+                  deviationOn
+                    ? t('cad.deviation.legend')
+                    : panelMode
+                      ? panelLabel
+                      : curvDiffOn
+                        ? t('cad.curvature.legendDiff', { name: t(`cad.curvature.${curvatureKind}` as MessageKey) })
+                        : t(`cad.curvature.${curvatureKind}` as MessageKey)
+                }
+                min={deviationOn ? effDevRange.min : surfaceDisplay.mode === 'scalar' ? surfaceDisplay.scalar.min : 0}
+                max={deviationOn ? effDevRange.max : surfaceDisplay.mode === 'scalar' ? surfaceDisplay.scalar.max : 1}
+                tolerance={deviationOn ? tolerance : surfaceDisplay.mode === 'scalar' ? surfaceDisplay.scalar.tolerance : 0}
+                scheme={deviationOn ? 'deviation' : surfaceDisplay.mode === 'scalar' ? surfaceDisplay.scalar.scheme : 'rainbow'}
+                outOfRange={outOfRange}
+              />
+            )}
+            {status === 'loading' && <div className="cad-viewer-overlay">{t('cad.loading')}</div>}
+            {status === 'error' && <div className="cad-viewer-overlay">{t('cad.webglError')}</div>}
+            {closing && (
+              <div className="cad-viewer-overlay cad-viewer-closing" role="status">
+                <span className="cad-viewer-spinner" aria-hidden="true" />
+                {t(closing === 'submit' ? 'cad.submitting' : closing === 'swap' ? 'cad.side.swapping' : 'cad.opening')}
+              </div>
+            )}
+          </div>
+          {!narrow && toolbar}
+          {!narrow && (
+            <div className="cad-viewer-bottom">
+              {statusLine}
+              {actions}
             </div>
           )}
         </div>
@@ -5534,134 +5736,8 @@ function CadViewerPanel({
           </aside>
         )}
       </div>
-      <div className="cad-viewer-status">
-        {remaining !== null && !closing && (
-          <span className="cad-viewer-timeout" role="status">
-            {t('cad.timeoutLeft', { min: Math.floor(remaining / 60), sec: String(remaining % 60).padStart(2, '0') })}
-          </span>
-        )}
-        {analysisLoadText && (
-          <span className="cad-viewer-legend" role="status" title={analysisLoadText}>
-            {analysisLoadText}
-          </span>
-        )}
-        {sewText && (mode === 'hole' || mode === 'outer') && (
-          <span className="cad-viewer-legend" title={sewText}>
-            {sewText}
-          </span>
-        )}
-        <span className="cad-viewer-hover" title={hoverText || undefined}>
-          {hoverText}
-        </span>
-        {hasDiff && diffVisible && (
-          <span className="cad-viewer-legend" title={t('cad.diffLegend')}>
-            {t('cad.diffLegend')}
-          </span>
-        )}
-        {comparisons.map((c, i) =>
-          c.error ? (
-            <span key={`cmp-error-${i}`} className="cad-viewer-legend cad-viewer-align-error" title={c.error}>
-              {t('cad.deviation.error', { mark: MODEL_MARKS[i + 1], error: c.error })}
-            </span>
-          ) : null
-        )}
-        <span className="cad-viewer-summary">{summary}</span>
-      </div>
-      <div className="ask-form-actions">
-        {/* 撮影・保存・閉じるは右にまとめる。閉じると選択・測った値をメインの AI へ返す（キャンセルは無い）。 */}
-        <div className="cad-viewer-actions-right">
-          {(shotText || normalsText) && (
-            <span className={`cad-viewer-save-status${shotState.kind === 'error' || normalsState.kind === 'error' ? ' error' : ''}`} title={[normalsText, shotText].filter(Boolean).join(' / ')}>
-              {[normalsText, shotText].filter(Boolean).join(' / ')}
-            </span>
-          )}
-          {saveId && (
-            <button type="button" className="ask-form-cancel" title={t('cad.screenshotTitle')} disabled={shotState.kind === 'busy' || !!closing} onClick={() => void takeScreenshot()}>
-              {shotState.kind === 'busy' ? t('cad.screenshotBusy') : t('cad.screenshot')}
-            </button>
-          )}
-          {saveText && (
-            <span className={`cad-viewer-save-status${saveState.kind === 'error' || (saveState.kind === 'saved' && saveState.notes.length) ? ' error' : ''}`} title={saveText}>
-              {saveText}
-            </span>
-          )}
-          {saveId && (
-            <span className="cad-viewer-save-wrap" ref={saveWrapRef}>
-              <button
-                type="button"
-                className="ask-form-cancel"
-                title={t('cad.saveTitle')}
-                aria-expanded={saveMenu}
-                disabled={saveState.kind === 'saving' || !!closing}
-                onClick={() => setSaveMenu((v) => !v)}
-              >
-                {saveState.kind === 'saving' ? t('cad.saving') : t('cad.save')}
-              </button>
-              {saveMenu && (
-                <div className="cad-viewer-save-menu" role="dialog" aria-label={t('cad.save')}>
-                  {comparisons.some((_, i) => usable[i]) && (
-                    <label>
-                      {t('cad.saveModel')}
-                      <select value={saveModel} onChange={(e) => setSaveModel(Number(e.target.value))}>
-                        {[0, ...comparisons.flatMap((_, i) => (usable[i] ? [i + 1] : []))].map((m) => {
-                          const src = m === 0 ? data.source.path : comparisons[m - 1]?.source?.path;
-                          return (
-                            <option key={m} value={m}>
-                              {MODEL_MARKS[m]} {(src ?? '').split(/[\\/]/).pop()}
-                            </option>
-                          );
-                        })}
-                      </select>
-                    </label>
-                  )}
-                  <label>
-                    {t('cad.saveFormat')}
-                    <select value={saveFormatNow ?? ''} onChange={(e) => setSaveFormat(e.target.value as ExportFormat)}>
-                      {saveFormats.map((f) => (
-                        <option key={f} value={f}>
-                          {t(`cad.saveFormat.${f}` as MessageKey)}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  {saveFormatNow === 'step' && (
-                    <label title={t('cad.saveStepSchemaTitle')}>
-                      {t('cad.saveStepSchema')}
-                      <select value={stepSchema} onChange={(e) => setStepSchema(e.target.value as StepSchema)}>
-                        {STEP_SCHEMAS.map((s) => (
-                          <option key={s} value={s}>
-                            {t(`cad.saveStepSchema.${s}` as MessageKey)}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  )}
-                  {saveModel > 0 && (
-                    <label title={t('cad.saveAlignedTitle')}>
-                      <input type="checkbox" checked={saveAligned} onChange={(e) => setSaveAligned(e.target.checked)} />
-                      {t('cad.saveAligned')}
-                    </label>
-                  )}
-                  {!saveFormats.length && <span className="cad-viewer-save-note">{t('cad.saveNoFormat')}</span>}
-                  <div className="cad-viewer-save-note">{t(saveModel === 0 ? 'cad.saveNoteBase' : 'cad.saveNoteCompare')}</div>
-                  <div className="cad-viewer-save-buttons">
-                    <button type="button" className="ask-form-cancel" onClick={() => setSaveMenu(false)}>
-                      {t('cad.saveCancel')}
-                    </button>
-                    <button type="button" className="ask-form-submit" disabled={!saveFormatNow} onClick={() => void save()}>
-                      {t('cad.saveRun')}
-                    </button>
-                  </div>
-                </div>
-              )}
-            </span>
-          )}
-          <button type="button" className="ask-form-submit" title={t('cad.confirmTitle')} disabled={!!closing} onClick={() => submit()}>
-            {closing === 'submit' && <span className="cad-viewer-spinner" aria-hidden="true" />}
-            {closing === 'submit' ? t('cad.submitting') : t('cad.confirm')}
-          </button>
-        </div>
-      </div>
+      {narrow && statusLine}
+      {narrow && actions}
     </div>
   );
 }

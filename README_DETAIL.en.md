@@ -2003,10 +2003,16 @@ and does not stop at the top or bottom; in exchange, the up direction is not kep
   `_closed_without_request` in `src/tools/cad_viewer.py` marks the result's artifact with `end_turn`, and `_ends_turn_after_tool` in `app.py`'s
   on_tool_end ends the turn the same way as a denied plan (commits the ToolMessage to the checkpoint, then closes the stream).
   "Close" while the data is still loading records (not as an error) that nothing was selected, and also ends the turn.
-- **Top menu layout**: the first row starts with undo and redo at its left end, followed by selection (kind of element / box selection mode /
-  value labels / select all, same color, connected faces and other operations). The second row holds hide and show / the view (view buttons,
+- **Menu over the 3D view** (except on phones): to give the 3D view more room, the top menu, the operation hint and the bottom buttons are laid over it
+  (`.cad-viewer-stage` / `.cad-viewer-overlaid` in `CadViewerBar.tsx`). Always shown at the top are undo / redo, hide / show, "Select: Face / Normal" and
+  "View / analysis" on the left, and AI, Panel and expand on the right. "Select" and "View / analysis" open below while the mouse is over them; a click
+  marks them with 📌 and keeps them open until the next click (passing over them while dragging the view does not open them, and they stay open while a
+  choice or input field inside is in use). A dot on "View / analysis" shows that a measure, section, normals, align or surface analysis tool is in use.
+  The operation hint and model size are to the right of the axes at the bottom left; screenshot, save and close are at the bottom right.
+- **Top menu layout**: "Select" holds (kind of element / box selection mode /
+  value labels / select all, same color, connected faces and other operations). "View / analysis" holds the view (view buttons,
   fit all, rotation center, origin axes) / measure, section, normals and align / surface analysis (PMI, difference, zebra, curvature,
-  deviation, 3-point gauge, stoning) / split, with AI, Panel and expand at its right end. Each group of buttons is framed. Value labels (only
+  deviation, 3-point gauge, stoning) / split. Each group of buttons is framed. Value labels (only
   while a color map is shown) and the selection modes (kind, box selection) are exclusive, so the side not in use folds into one button
   ("Value labels ▸", "Select (Hole / Normal) ▸") that switches to it and unfolds it. The "Hole" and
   "Outline" conditions (Normal ±, Size ±, Sew ±) appear tinted right next to the kind buttons in the same frame. In the right panel, input
