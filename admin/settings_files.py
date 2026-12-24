@@ -18,7 +18,7 @@ from admin.i18n import t as _t
 
 # 編集可能なテキストファイル（app.py の _load_settings_text 参照）。
 TEXT_FILE_NAMES = frozenset({"header.md", "tab_title.md", "welcome.md"})
-# frontend/src/components/Header.tsx が試す順（この順でファイルを探す）。
+# app.py の _header_icon_url が探す順と同じ。
 ICON_EXTENSIONS = ("png", "svg", "jpg", "jpeg")
 # favicon.png / favicon.svg（public/settings/favicon.png 等）。
 FAVICON_EXTENSIONS = ("png", "svg", "ico")

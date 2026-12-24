@@ -217,3 +217,19 @@ def test_favicon_prefers_persona_avatar():
     route = source[source.index("async def _serve_settings_file") :]
     assert route.index('filename.split(".", 1)[0] == "favicon"') < route.index("_resolve_settings_file(filename)")
     assert "avatar = _assistant_avatar_path()" in route
+
+
+def test_settings_route_never_lets_the_browser_reuse_old_files():
+    """表示設定の配信はどの応答もキャッシュさせない（アイコンを「共通に戻す」しても前の画像が残らないように）。"""
+    source = (PROJECT_ROOT / "app.py").read_text(encoding="utf-8")
+    route = source[source.index("async def _serve_settings_file") : source.index("routes = _asgi_app.router.routes")]
+    assert route.count('"Cache-Control": "no-cache"') == route.count("return ") == 3
+
+
+def test_header_icon_url_changes_when_reset_to_shared():
+    """ヘッダーのアイコンは更新日時付きの URL で渡す（専用と共通で URL が変わり、前の画像を使い回さない）。"""
+    source = (PROJECT_ROOT / "app.py").read_text(encoding="utf-8")
+    assert '"header_icon": _header_icon_url()' in source
+    header = (PROJECT_ROOT / "frontend/src/components/Header.tsx").read_text(encoding="utf-8")
+    assert "headerIconUrl(config)" in header
+    assert "/public/settings/icon." not in header

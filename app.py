@@ -1547,9 +1547,11 @@ SETTINGS_DIR = Path(__file__).resolve().parent / "public" / "settings"
 # インスタンス専用の表示設定（管理ツールの「表示設定」でインスタンスを選んで
 # 保存したもの）。ここにあるファイルが public/settings/ より優先される。
 INSTANCE_SETTINGS_DIR = _INSTANCE_DIR / "settings"
-# icon.* / favicon.* は拡張子違いを1組として扱う（フロントエンドは拡張子を順に
+# icon.* / favicon.* は拡張子違いを1組として扱う（app.py は拡張子を順に
 # 試すため、インスタンス側に1つでもあれば共通側の別拡張子を見せてはいけない）。
 _SETTINGS_IMAGE_KINDS = ("icon", "favicon", "avatar")
+# ヘッダーのアイコン（icon.*）を探す順。
+_ICON_EXTENSIONS = ("png", "svg", "jpg", "jpeg")
 # AI の人物設定のアイコン（avatar.*。設定ダッシュボードの表示設定でインスタンスごとに置く。admin/settings_files.py）。
 _AVATAR_EXTENSIONS = ("png", "svg", "jpg", "jpeg", "webp", "gif")
 
@@ -1568,7 +1570,23 @@ def _assistant_avatar_url() -> str:
 
     差し替えたときにブラウザのキャッシュで古い画像が出ないよう、更新日時を ?v= に付ける。
     """
-    path = _assistant_avatar_path()
+    return _versioned_settings_url(_assistant_avatar_path())
+
+
+def _header_icon_url() -> str:
+    """ヘッダーのアイコン（icon.*。インスタンス専用 > 共通）の URL（無ければ空文字）。
+
+    専用と共通は同じファイル名なので、?v= が無いと「共通に戻す」をしてもブラウザが前の画像を使い回す。
+    """
+    for ext in _ICON_EXTENSIONS:
+        path = _resolve_settings_file(f"icon.{ext}")
+        if path is not None:
+            return _versioned_settings_url(path)
+    return ""
+
+
+def _versioned_settings_url(path: Path | None) -> str:
+    """表示設定の画像の URL に、更新日時を ?v= で付ける（path が None なら空文字）。"""
     if path is None:
         return ""
     try:
@@ -1639,10 +1657,12 @@ def _register_instance_settings_route() -> None:
         # MessageThread.tsx）。ヘッダー等と同じくログイン前に見えてよい表示用の値。
         # starter_max_buttons: 定型文をボタンで並べる上限（[chat_starters].max_buttons。超えたら一覧から選ぶ。StarterPrompts.tsx）。
         # assistant_avatar: AI の回答の横の丸アイコンの画像の URL（表示設定の avatar.*。空なら「AI」の文字のまま）。
+        # header_icon: ヘッダーのアイコンの画像の URL（表示設定の icon.*。無ければ空でアイコンを出さない。Header.tsx）。
         return {
             "default_language": _config.ui_default_language,
             "assistant_name": _config.persona_name,
             "assistant_avatar": _assistant_avatar_url(),
+            "header_icon": _header_icon_url(),
             "starter_max_buttons": _config.chat_starter_max_buttons,
         }
 
@@ -1669,7 +1689,9 @@ def _register_instance_settings_route() -> None:
                 media_type="text/markdown; charset=utf-8",
                 headers={"Cache-Control": "no-cache"},
             )
-        return FileResponse(path)
+        # インスタンス専用と共通の画像は同じ URL（icon.png 等）で返す。Cache-Control が無いと、ブラウザが Last-Modified から
+        # 決めた期間（古いファイルほど長い）は問い合わせずに使い回し、「共通に戻す」や差し替えをしても前の画像が出続ける。
+        return FileResponse(path, headers={"Cache-Control": "no-cache"})
 
     routes = _asgi_app.router.routes
     routes.insert(0, routes.pop())

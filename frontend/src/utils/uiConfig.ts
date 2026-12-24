@@ -8,6 +8,8 @@ export interface UiConfig {
   assistant_name?: string;
   /** AI の回答の横の丸アイコンの画像の URL（設定ダッシュボードの表示設定の avatar.*。未設定なら空で「AI」の文字のまま）。 */
   assistant_avatar?: string;
+  /** ヘッダーのアイコンの画像の URL（表示設定の icon.*。差し替えで変わる ?v= 付き。無ければ空）。 */
+  header_icon?: string;
   /** 定型文をボタンで並べる上限（config.ini [chat_starters] max_buttons）。超えたら一覧から選ぶ。0 以下なら常にボタン。 */
   starter_max_buttons?: number;
 }
@@ -48,6 +50,11 @@ export function useAssistantName(): string {
 export function assistantAvatarUrl(config: UiConfig): string {
   const value = typeof config.assistant_avatar === 'string' ? config.assistant_avatar.trim() : '';
   return value.startsWith('/') ? `${BACKEND_URL}${value}` : value;
+}
+
+/** ヘッダーに出すアイコンの URL（無ければ空文字）。 */
+export function headerIconUrl(config: UiConfig): string {
+  return config.header_icon ? `${BACKEND_URL}${config.header_icon}` : '';
 }
 
 /** AI のアイコンの画像の URL（取れるまで・取れなければ・未設定なら空文字。空なら「AI」の文字を出す）。 */

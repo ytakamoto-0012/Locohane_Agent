@@ -3,10 +3,9 @@ import { BACKEND_URL } from '../chat';
 import { useI18n } from '../i18n';
 import { ThemePicker } from './ThemePicker';
 import { Icon } from './Icon';
-import { assistantAvatarUrl, fetchUiConfig } from '../utils/uiConfig';
+import { assistantAvatarUrl, fetchUiConfig, headerIconUrl } from '../utils/uiConfig';
 
 const DEFAULT_TITLE = 'Locohane';
-const ICON_EXTENSIONS = ['png', 'svg', 'jpg', 'jpeg'];
 
 export function Header({
   mobile,
@@ -20,7 +19,7 @@ export function Header({
 }) {
   const { t } = useI18n();
   const [title, setTitle] = useState(DEFAULT_TITLE);
-  const [iconExtIndex, setIconExtIndex] = useState(0);
+  const [icon, setIcon] = useState('');
   const [version, setVersion] = useState<string | null>(null);
   // AI の人物設定のアイコン（表示設定の avatar.*）があれば、ヘッダーのアイコンもそれにする（無ければ従来の icon.*）。
   // 取れるまでは何も出さない（共通のアイコンが一瞬出てから入れ替わらないように）。null = まだ取れていない。
@@ -28,7 +27,10 @@ export function Header({
 
   useEffect(() => {
     fetchUiConfig()
-      .then((config) => setAvatar(assistantAvatarUrl(config)))
+      .then((config) => {
+        setIcon(headerIconUrl(config));
+        setAvatar(assistantAvatarUrl(config));
+      })
       .catch(() => setAvatar(''));
     fetch(`${BACKEND_URL}/public/settings/header.md`)
       .then((res) => (res.ok ? res.text() : Promise.reject()))
@@ -76,13 +78,8 @@ export function Header({
         ) : null}
         {avatar === null ? null : avatar ? (
           <img className="app-header-icon app-header-icon--avatar" src={avatar} alt="" onError={() => setAvatar('')} />
-        ) : iconExtIndex < ICON_EXTENSIONS.length ? (
-          <img
-            className="app-header-icon"
-            src={`${BACKEND_URL}/public/settings/icon.${ICON_EXTENSIONS[iconExtIndex]}`}
-            alt=""
-            onError={() => setIconExtIndex((index) => index + 1)}
-          />
+        ) : icon ? (
+          <img className="app-header-icon" src={icon} alt="" onError={() => setIcon('')} />
         ) : null}
         <span className="app-header-title">{title}</span>
       </div>
