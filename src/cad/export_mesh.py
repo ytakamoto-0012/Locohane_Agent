@@ -31,6 +31,7 @@ from OCP.TopLoc import TopLoc_Location
 from OCP.TopoDS import TopoDS, TopoDS_Shape
 from OCP.TopTools import TopTools_IndexedMapOfShape
 
+from . import timing
 from .features import model_digest, recognize_features
 from .mesh_data import TooManyTrianglesError, build_viewer_data, hex_color, rnd, vec
 from .profile_holes import recognize_profile_holes
@@ -163,8 +164,10 @@ def _load_xcaf(path: str, fmt: str) -> list[Part]:
         reader.SetPropsMode(True)
     if reader.ReadFile(path) != IFSelect_RetDone:
         raise CadLoadError(f"Could not read the {fmt} file: {path}")
+    timing.mark("read_file")
     if not reader.Transfer(doc):
         raise CadLoadError(f"Could not convert the {fmt} file to shapes: {path}")
+    timing.mark("transfer")
     shape_tool = XCAFDoc_DocumentTool.ShapeTool_s(doc.Main())
     color_tool = XCAFDoc_DocumentTool.ColorTool_s(doc.Main())
 
@@ -426,6 +429,100 @@ _CURVE_NAMES = {
 }
 
 
+class _Repeats:
+    """同じ形（TShape）を配置だけ変えて何度も使っている面・エッジ・部品を見つけ、2 個目以降の計算を 1 個目の結果の移動で済ませる。
+
+    部品の多いアセンブリでは、同じ部品（ボルト等）の面の面積・法線・体積の積分や三角形の取り出しを配置ごとに繰り返すのが
+    開く時間の大きな部分になるため。1 個目と、繰り返しの無い形は今までどおり直接求める。
+    """
+
+    def __init__(self) -> None:
+        self._map = TopTools_IndexedMapOfShape()
+        self._first: dict[tuple[int, Any], tuple[TopLoc_Location, Any]] = {}
+        # 同じ部品の面・エッジは続けて並ぶので、最後に求めた移動を使い回す。
+        self._last: tuple[TopLoc_Location, TopLoc_Location, tuple[np.ndarray, np.ndarray] | None] | None = None
+
+    def key(self, shape: TopoDS_Shape) -> tuple[int, Any]:
+        """配置を除いた形の番号と向き（向きが違えば法線・三角形の回り方が変わるので別の形とみなす）。"""
+        return self._map.Add(shape.Located(TopLoc_Location())), shape.Orientation()
+
+    def find(self, key: tuple[int, Any], shape: TopoDS_Shape) -> tuple[Any, np.ndarray, np.ndarray] | None:
+        """1 個目があれば (その結果, 回転 3×3, 平行移動) を返す。移動が拡大・鏡映を含むときは None（直接求める）。"""
+        hit = self._first.get(key)
+        if hit is None:
+            return None
+        loc0, value = hit
+        loc = shape.Location()
+        if self._last is None or not (self._last[0].IsEqual(loc0) and self._last[1].IsEqual(loc)):
+            self._last = (loc0, loc, _rigid_motion(loc0, loc))
+        motion = self._last[2]
+        return None if motion is None else (value, *motion)
+
+    def add(self, key: tuple[int, Any], shape: TopoDS_Shape, value: Any) -> None:
+        self._first.setdefault(key, (shape.Location(), value))
+
+
+def _rigid_motion(loc0: TopLoc_Location, loc: TopLoc_Location) -> tuple[np.ndarray, np.ndarray] | None:
+    """配置 loc0 の形を loc へ動かす (回転 3×3, 平行移動)。拡大・鏡映を含めば None。"""
+    trsf = loc.Transformation().Multiplied(loc0.Transformation().Inverted())
+    if trsf.IsNegative() or abs(trsf.ScaleFactor() - 1.0) > 1e-9:
+        return None
+    m = np.array([[trsf.Value(r, c) for c in range(1, 5)] for r in range(1, 4)])
+    rot = m[:, :3]
+    if np.abs(rot - np.eye(3)).max() < 1e-12:
+        rot = np.eye(3)
+    return rot, m[:, 3]
+
+
+# 面・エッジの情報のうち、配置で動く点と向き。
+_POINT_KEYS = ("center", "axisOrigin", "apex", "sphereCenter", "circleCenter", "ellipseCenter", "start", "end")
+_DIRECTION_KEYS = ("normal", "normalAtCenter", "axisDirection", "direction")
+
+
+def _moved_info(info: dict[str, Any], new_id: int, rot: np.ndarray, shift: np.ndarray) -> dict[str, Any]:
+    """面・エッジの情報を剛体で動かした写し（長さ・面積・半径はそのまま。外接箱は呼び出し側で直す）。"""
+    out = dict(info)
+    out["id"] = new_id
+    for k in _POINT_KEYS:
+        if k in out:
+            out[k] = vec(rot @ np.array(out[k]) + shift)
+    for k in _DIRECTION_KEYS:
+        if k in out:
+            out[k] = vec(rot @ np.array(out[k]))
+    return out
+
+
+def _moved_face_info(info: dict[str, Any], face_id: int, f: TopoDS_Shape, rot: np.ndarray, shift: np.ndarray) -> dict[str, Any]:
+    out = _moved_info(info, face_id, rot, shift)
+    if "normal" in out:
+        # 丸めた法線を回すと、原点から遠い平面の planeOffset の誤差が大きくなるので、面から求め直す。
+        out["normal"] = vec(_plane_normal(f, BRepAdaptor_Surface(TopoDS.Face_s(f))))
+    if out.get("planeOffset") is not None:
+        out["planeOffset"] = rnd(float(np.dot(out["normal"], out["center"])))
+    if np.array_equal(rot, np.eye(3)):
+        box = info["bbox"]
+        out["bbox"] = {"min": vec(np.add(box["min"], shift)), "max": vec(np.add(box["max"], shift)), "size": list(box["size"])}
+    else:
+        # 曲面の外接箱は回すと大きさが変わるので求め直す。
+        out["bbox"] = _box_info(cq.Face(TopoDS.Face_s(f)).BoundingBox())
+    return out
+
+
+def _box_info(bb: Any) -> dict[str, Any]:
+    return {"min": vec((bb.xmin, bb.ymin, bb.zmin)), "max": vec((bb.xmax, bb.ymax, bb.zmax)), "size": vec((bb.xlen, bb.ylen, bb.zlen))}
+
+
+def _volume(shape: cq.Shape, repeats: _Repeats) -> float:
+    """体積（同じ形の 2 個目以降は 1 個目の値。剛体の移動で変わらない）。"""
+    key = repeats.key(shape.wrapped)
+    hit = repeats.find(key, shape.wrapped)
+    if hit is not None:
+        return hit[0]
+    value = shape.Volume()
+    repeats.add(key, shape.wrapped, value)
+    return value
+
+
 def _face_info(face_id: int, f: TopoDS_Shape) -> tuple[dict[str, Any], float]:
     """面の情報と、丸める前の面積（形全体の表面積の合計に使う）。"""
     face = cq.Face(TopoDS.Face_s(f))
@@ -437,7 +534,10 @@ def _face_info(face_id: int, f: TopoDS_Shape) -> tuple[dict[str, Any], float]:
     center = cq.Vector(*center_xyz)
     info["center"] = vec(center_xyz)
     try:
-        info["normal" if stype == GeomAbs_SurfaceType.GeomAbs_Plane else "normalAtCenter"] = vec(face.normalAt(center).toTuple())
+        if stype == GeomAbs_SurfaceType.GeomAbs_Plane:
+            info["normal"] = vec(_plane_normal(face.wrapped, adaptor))
+        else:
+            info["normalAtCenter"] = vec(face.normalAt(center).toTuple())
     except Exception:  # noqa: BLE001 - 退化した面は法線を出さない
         pass
     if stype == GeomAbs_SurfaceType.GeomAbs_Plane:
@@ -468,9 +568,17 @@ def _face_info(face_id: int, f: TopoDS_Shape) -> tuple[dict[str, Any], float]:
             axisOrigin=_pnt(tor.Location()),
             axisDirection=_dir(tor.Axis().Direction()),
         )
-    bb = face.BoundingBox()
-    info["bbox"] = {"min": vec((bb.xmin, bb.ymin, bb.zmin)), "max": vec((bb.xmax, bb.ymax, bb.zmax)), "size": vec((bb.xlen, bb.ylen, bb.zlen))}
+    info["bbox"] = _box_info(face.BoundingBox())
     return info, area
+
+
+def _plane_normal(face: TopoDS_Shape, adaptor: BRepAdaptor_Surface) -> tuple[float, float, float]:
+    """平面の外向きの法線。どこでも同じなので、面の中心を面へ投影し直す normalAt を使わずに求める。"""
+    axes = adaptor.Plane().Position()
+    n = axes.XDirection().Crossed(axes.YDirection())
+    if face.Orientation() == TopAbs_REVERSED:
+        n.Reverse()
+    return _xyz(n)
 
 
 def _cylinder_concave(face: TopoDS_Shape, adaptor: BRepAdaptor_Surface, cyl) -> bool | None:
@@ -740,13 +848,17 @@ def shapes_to_viewer_data(parts: list[Part], *, source: dict[str, Any], units: s
 
     # 三角形の辺の最小の長さはモデルの単位の絶対値なので、小さい部品（対角が数 mm）では穴・曲面がほとんど分かれなくなる。
     # モデルの大きさの MIN_MESH_DIAG_RATIO 倍を上限にする。
+    first_ang = ang
     min_size = min(options.min_mesh_size, diag * MIN_MESH_DIAG_RATIO) if options.min_mesh_size > 0 else options.min_mesh_size
 
     # 三角形が上限を超えたら、まずゼブラ用の細かさをやめ、それでも超えれば粗くして作り直す（3 回まで）。
     # 頂点の取り出し（_triangulate_face）は 1 頂点ずつの Python 呼び出しで遅いので、数が収まってから取り出す。
     attempt = 0
+    timing.mark("parts")
     while True:
         mesh_shape(root, lin, ang, min_size)
+        # 三角形が上限を超えて分け直した分は mesh_retry（大きいモデルではこれが長くなる）。
+        timing.mark("mesh_retry" if attempt or ang != first_ang else "mesh")
         total = _count_triangles(face_map, n_faces)
         if options.max_triangles <= 0 or total <= options.max_triangles:
             break
@@ -763,7 +875,23 @@ def shapes_to_viewer_data(parts: list[Part], *, source: dict[str, Any], units: s
         from OCP.BRepTools import BRepTools
 
         BRepTools.Clean_s(root)
-    face_meshes = [_triangulate_face(face_map.FindKey(i)) for i in range(1, n_faces + 1)]
+    face_meshes: list[tuple[np.ndarray, np.ndarray]] = []
+    face_keys: list[tuple[int, Any]] = []
+    mesh_repeats = _Repeats()
+    for i in range(1, n_faces + 1):
+        f = face_map.FindKey(i)
+        key = mesh_repeats.key(f)
+        face_keys.append(key)
+        hit = mesh_repeats.find(key, f)
+        if hit is not None:
+            (nodes, tris), rot, shift = hit
+            face_meshes.append((nodes @ rot.T + shift, tris))
+        else:
+            made = _triangulate_face(f)
+            mesh_repeats.add(key, f, made)
+            face_meshes.append(made)
+
+    timing.mark("triangles")
 
     # 部品と色（面ごと）。DXF はレイヤーが 1 つでも部品として残す（サイドバーにレイヤーの設定を出すため）。
     with_parts = len(parts) > 1 or any(p.layer is not None for p in parts)
@@ -815,21 +943,32 @@ def shapes_to_viewer_data(parts: list[Part], *, source: dict[str, Any], units: s
     edge_faces, edge_seam = _adjacency(face_map, TopAbs_EDGE, edge_map, seam_of=True)
     vertex_edges, _ = _adjacency(edge_map, TopAbs_VERTEX, vertex_map)
 
+    timing.mark("adjacency")
     seg_points: list[np.ndarray] = []
     edge_ranges: list[list[int]] = []
     edges: list[dict] = []
     face_edges: list[set[int]] = [set() for _ in range(n_faces)]
     seg_offset = 0
+    edge_repeats = _Repeats()
     for i in range(1, n_edges + 1):
         e = edge_map.FindKey(i)
-        pts = _polyline(e, lin, ang, min_size if min_size > 0 else 0.0)
+        key = edge_repeats.key(e)
+        hit = edge_repeats.find(key, e)
+        if hit is not None:
+            (pts, info), rot, shift = hit
+            pts = pts @ rot.T + shift
+            info = _moved_info(info, i - 1, rot, shift)
+        else:
+            pts = _polyline(e, lin, ang, min_size if min_size > 0 else 0.0)
+            info = _edge_info(i - 1, e)
+            # この後で隣の面・部品を info に書き足すので、写しを残す。
+            edge_repeats.add(key, e, (pts, dict(info)))
         segs = np.stack([pts[:-1], pts[1:]], axis=1).reshape(-1, 3) if len(pts) >= 2 else np.zeros((0, 3))
         nseg = len(segs) // 2
         edge_ranges.append([seg_offset, nseg])
         seg_offset += nseg
         if nseg:
             seg_points.append(segs)
-        info = _edge_info(i - 1, e)
         adj = edge_faces[i - 1]
         info["faces"] = adj
         for f in adj:
@@ -843,10 +982,20 @@ def shapes_to_viewer_data(parts: list[Part], *, source: dict[str, Any], units: s
             info["part"] = int(edge_part[i - 1])
         edges.append(info)
 
+    timing.mark("edges")
     faces: list[dict] = []
     surface_area = 0.0
+    face_repeats = _Repeats()
     for i in range(1, n_faces + 1):
-        info, area = _face_info(i - 1, face_map.FindKey(i))
+        f = face_map.FindKey(i)
+        key = face_keys[i - 1]
+        hit = face_repeats.find(key, f)
+        if hit is not None:
+            (base, area), rot, shift = hit
+            info = _moved_face_info(base, i - 1, f, rot, shift)
+        else:
+            info, area = _face_info(i - 1, f)
+            face_repeats.add(key, f, (dict(info), area))
         surface_area += area
         info["edges"] = sorted(face_edges[i - 1])
         if face_color[i - 1] is not None:
@@ -855,6 +1004,7 @@ def shapes_to_viewer_data(parts: list[Part], *, source: dict[str, Any], units: s
             info["part"] = int(face_part[i - 1])
         faces.append(info)
 
+    timing.mark("faces")
     vertices: list[dict] = []
     vertex_points = []
     for i in range(1, n_vertices + 1):
@@ -873,6 +1023,7 @@ def shapes_to_viewer_data(parts: list[Part], *, source: dict[str, Any], units: s
         for kind, items in (("face", faces), ("edge", edges), ("vertex", vertices)):
             for idx, sels in _selector_hints(compound, kind, len(items)).items():
                 items[idx]["selectors"] = sels
+    timing.mark("vertices_selectors")
     # 穴・ボスの判定の許容差には、三角形に分けた後の正確な大きさを使う（三角形があるのですぐ求まる）。
     features = recognize_features(faces, edges, _diag(root, exact=True))
     all_positions = np.concatenate(positions).astype(np.float32) if positions else np.zeros((0, 3), np.float32)
@@ -880,6 +1031,7 @@ def shapes_to_viewer_data(parts: list[Part], *, source: dict[str, Any], units: s
     # 丸以外の穴（四角・角 R の四角・正多角形）と、円柱面でない丸穴（src/cad/profile_holes.py）。
     features += recognize_profile_holes(all_positions, all_indices, face_ranges, faces, features)
 
+    timing.mark("features")
     data = build_viewer_data(
         source=source,
         units=units,
@@ -902,8 +1054,10 @@ def shapes_to_viewer_data(parts: list[Part], *, source: dict[str, Any], units: s
         )
         if analysis:
             data["analysis"] = analysis
+    timing.mark("pack")
+    volumes = _Repeats()
     if with_parts:
-        data["parts"] = [_part_info(pi, part, face_part, edge_part) for pi, part in enumerate(parts)]
+        data["parts"] = [_part_info(pi, part, face_part, edge_part, volumes) for pi, part in enumerate(parts)]
         data["stats"]["parts"] = len(parts)
     data["check"] = check_shape(
         compound,
@@ -911,30 +1065,36 @@ def shapes_to_viewer_data(parts: list[Part], *, source: dict[str, Any], units: s
         n_parts=len(parts),
         surface_area=surface_area,
         validate=source.get("kind") != "file" or n_faces <= BREP_CHECK_MAX_FILE_FACES,
+        volumes=volumes,
     )
+    timing.mark("volume_check")
     data["features"] = features
     data["modelDigest"] = model_digest(faces, edges, vertices)
     if source.get("format") == "STEP" and source.get("path") and parts and parts[0].label is not None:
         from .step_xcaf import attach_step_info
 
         attach_step_info(data, parts, face_map, edge_map, source["path"])
+        timing.mark("step_attributes")
     return data
 
 
 def check_shape(
-    compound: cq.Shape, edges: list[dict], n_parts: int = 1, *, surface_area: float | None = None, validate: bool = True
+    compound: cq.Shape, edges: list[dict], n_parts: int = 1, *, surface_area: float | None = None, validate: bool = True,
+    volumes: _Repeats | None = None,
 ) -> dict[str, Any]:
     """形の検査（ソリッドの数・正しい B-rep か・閉じているか・体積・表面積）と、気づいた点。
 
     CadQuery の union が部品の一部を落としても valid のまま、のように「形が違うのに成功する」ことがあるため、
     数値を LLM へ必ず返す（絵より先に数値で確かめさせる）。
     surface_area: 面ごとに求めた面積の合計（あれば形全体をもう一度積分しない）。
+    volumes: 部品ごとに求めた体積（同じ形の体積を求め直さない）。
     validate=False: B-rep の正しさの検査を省く（面の多い CAD ファイル。valid は None、validSkipped に理由）。
     """
     from OCP.BRepCheck import BRepCheck_Analyzer
     from OCP.TopAbs import TopAbs_SHELL, TopAbs_SOLID
 
     root = compound.wrapped
+    volumes = volumes if volumes is not None else _Repeats()
     solids = _index_map(root, TopAbs_SOLID).Extent()
     shells = _index_map(root, TopAbs_SHELL).Extent()
     out: dict[str, Any] = {"solids": solids, "shells": shells}
@@ -954,7 +1114,7 @@ def check_shape(
     out["openEdges"] = open_edges
     if solids:
         try:
-            out["volume"] = rnd(sum(cq.Solid(s).Volume() for s in _solids(root)), 4)
+            out["volume"] = rnd(sum(_volume(cq.Solid(s), volumes) for s in _solids(root)), 4)
         except Exception:  # noqa: BLE001
             pass
     try:
@@ -997,7 +1157,7 @@ def _is_element(part: Part) -> bool:
     return part.layer is None and not any(_solids(part.shape)) and _index_map(part.shape, TopAbs_FACE).Extent() <= 1
 
 
-def _part_info(pi: int, part: Part, face_part: np.ndarray, edge_part: np.ndarray) -> dict[str, Any]:
+def _part_info(pi: int, part: Part, face_part: np.ndarray, edge_part: np.ndarray, volumes: _Repeats) -> dict[str, Any]:
     shape = cq.Shape.cast(part.shape)
     bb = shape.BoundingBox()
     info: dict[str, Any] = {
@@ -1016,7 +1176,7 @@ def _part_info(pi: int, part: Part, face_part: np.ndarray, edge_part: np.ndarray
     if _is_element(part):
         info["element"] = True
     try:
-        info["volume"] = rnd(shape.Volume())
+        info["volume"] = rnd(_volume(shape, volumes))
     except Exception:  # noqa: BLE001
         pass
     return info

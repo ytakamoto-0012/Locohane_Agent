@@ -417,3 +417,23 @@ def test_export_formats_iges_stl_and_aligned_position(tmp_path) -> None:
     stl_data = {"source": {"format": "STL", "path": str(out)}, "mesh": edited["mesh"], "faces": [], "exportOptions": {"format": "step"}}
     with pytest.raises(ExportError, match="Save it as STL"):
         export_model(stl_data, tmp_path / "x.step")
+
+
+def test_products_read_only_the_needed_entities(tmp_path) -> None:
+    """属性は、形状の実体を持たずに読む。文字列の中の ';'・後ろにある重心の点・コメントがあっても同じ結果になる。"""
+    body = (
+        "ISO-10303-21;\nHEADER;\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n%s"
+        "#1=PRODUCT('P-1','a;#9=PRODUCT(''x'')','d',(#2));\n#3=PRODUCT_DEFINITION_FORMATION('','',#1);\n#4=PRODUCT_DEFINITION('design','',#3,#2);\n"
+        "#5=PROPERTY_DEFINITION('geometric validation property','centroid',#4);\n#6=REPRESENTATION('',(#8),#2);\n"
+        "#7=PROPERTY_DEFINITION_REPRESENTATION(#5,#6);\n#20=CARTESIAN_POINT('unused',(9.,9.,9.));\n#8=CARTESIAN_POINT('centre point',(1.,2.,3.));\n"
+        "ENDSEC;\nEND-ISO-10303-21;\n"
+    )
+    for i, comment in enumerate(("", "/* it's a comment; */\n")):
+        path = tmp_path / f"p{i}.step"
+        path.write_text(body % comment, encoding="utf-8")
+        info = step_p21.read_step_info(path)
+        assert info["header"]["ap"] == "AP214"
+        assert [(p["product_id"], p["name"]) for p in info["products"]] == [("P-1", "a;#9=PRODUCT('x')")]
+        assert info["products"][0]["validation"] == {"centre point": [1.0, 2.0, 3.0]}
+    (tmp_path / "empty.step").write_bytes(b"")
+    assert step_p21.read_step_info(tmp_path / "empty.step") == {} == step_p21.read_step_info(tmp_path / "none.step")

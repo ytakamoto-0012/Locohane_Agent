@@ -3411,6 +3411,23 @@ async def on_cad_viewer_sew(action: cl.Action) -> dict:
     return await sew_viewer_data(dict(action.payload or {}))
 
 
+@cl.action_callback("cad_viewer_topology")
+async def on_cad_viewer_topology(action: cl.Action) -> dict:
+    """3D ビューア（CadViewerBar.tsx）が、穴・外周の検出を後回しにした大きな CAD を開いた直後に呼ぶ action_callback。
+
+    検出が終わるのを待って返す（src/tools/cad_viewer.py の deferred_topology_viewer_data）。ビューアは回答待ちのまま（閉じない）。
+
+    Args:
+        action: payload に save_id が入る。
+
+    Returns:
+        {"ok": True, 穴・外周・面のまとまり・ローカル座標系, "stats"} か {"ok": False, "error"}。
+    """
+    from src.tools.cad_viewer import deferred_topology_viewer_data
+
+    return await deferred_topology_viewer_data(dict(action.payload or {}))
+
+
 @cl.action_callback("cad_viewer_analysis")
 async def on_cad_viewer_analysis(action: cl.Action) -> dict:
     """3D ビューア（CadViewerBar.tsx）でゼブラ・曲率を初めて選んだときに呼ばれる action_callback。

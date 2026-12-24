@@ -919,7 +919,7 @@ function CadViewerPanel({
   const [connectedAngle, setConnectedAngle] = useState(connectedAngleDefault > 0 ? Math.min(connectedAngleDefault, 180) : 10);
   // 「縫合」: 縫合トレランス、求め直しの状態、このビューアで縫合したか（確定・閉じるときに backend へ伝える）。
   // 縫合で穴・外周が無くなっても欄は残す（縫合をやめて戻せるように）。
-  const [canSew] = useState(() => !!saveId && !!(data.holes || data.holeList?.length || data.outerList?.length));
+  const [canSew, setCanSew] = useState(() => !!saveId && !!(data.holes || data.holeList?.length || data.outerList?.length));
   const [sewTol, setSewTol] = useState(data.holes?.sewTolerance || sewDefault);
   const [sewState, setSewState] = useState<{ kind: 'idle' } | { kind: 'sewing' } | { kind: 'error'; message: string }>({ kind: 'idle' });
   const [appliedSew, setAppliedSew] = useState(data.holes?.sewTolerance ?? 0);
@@ -1155,7 +1155,7 @@ function CadViewerPanel({
     });
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data, comparisons, usable, deviationValues]);
+  }, [data, comparisons, usable, deviationValues, topologyVersion]);
   const localAxis = localAxisId === null ? null : (localAxes[localAxisId] ?? null);
   // 画面分割と、画面ごとに映すモデル（0 = ①、1〜3 = ②③④）。初めは ①②③④ の順。
   const shownModels = useMemo(() => [0, ...usable.flatMap((u, i) => (u ? [i + 1] : []))], [usable]);
@@ -2292,6 +2292,53 @@ function CadViewerPanel({
       setSewState({ kind: 'error', message: err instanceof Error ? err.message : t('cad.sewFailed') });
     }
   };
+  // 面の多い CAD は、穴・外周・面のまとまり・ローカル座標系を求める前に開く（data.topologyDeferred）。backend が求め終わるのを
+  // 待って受け取り、縫合と同じくデータに入れて縁の線だけ作り直す（シーン・選択・視点はそのまま）。
+  const [topologyLoad, setTopologyLoad] = useState<{ kind: 'idle' } | { kind: 'busy' } | { kind: 'error'; message: string }>({ kind: 'idle' });
+  const dataRef = useRef(data);
+  dataRef.current = data;
+  useEffect(() => {
+    if (!saveId || !dataRef.current.topologyDeferred) return;
+    let disposed = false;
+    setTopologyLoad({ kind: 'busy' });
+    const action: IAction = { id: '', name: 'cad_viewer_topology', payload: { save_id: saveId }, label: '', tooltip: '', forId: '' };
+    void (async () => {
+      let error = '';
+      try {
+        const res = await chatApi.callAction(action, sessionId);
+        const r = res?.response;
+        const cur = dataRef.current;
+        if (disposed) return;
+        if (!r?.ok) error = String(r?.error ?? t('cad.topologyLoadFailed'));
+        else if (cur.topologyDeferred) {
+          // 待つ間にゼブラ・曲率のデータ（穴・外周も入っている）に置き換わっていれば、そのまま使う。
+          error = r.topologyError ? String(r.topologyError) : '';
+          replaceTopology(cur, r as CadTopology);
+          cur.localAxes = (r as CadTopology).localAxes;
+          delete cur.topologyDeferred;
+          sceneRef.current?.reloadTopology();
+          setAppliedSew(cur.holes?.sewTolerance ?? 0);
+        }
+      } catch (err) {
+        error = err instanceof Error ? err.message : t('cad.topologyLoadFailed');
+      }
+      if (disposed) return;
+      const cur = dataRef.current;
+      setCanSew(!!(cur.holes || cur.holeList?.length || cur.outerList?.length));
+      setTopologyVersion((v) => v + 1);
+      setTopologyLoad(error ? { kind: 'error', message: error } : { kind: 'idle' });
+      setMode((m) => ((m === 'hole' && !cur.holeList?.length) || (m === 'outer' && !cur.outerList?.length) ? (kinds.includes('face') ? 'face' : kinds[0]) : m));
+    })();
+    return () => {
+      disposed = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 開いたときに 1 回だけ受け取る
+  }, []);
+  // 後から求めた結果、穴・外周が無かったら、そのボタンは出さない（kinds はシーンを作り直さないよう変えない）。
+  const kindFound = (k: 'hole' | 'outer') => !!data.topologyDeferred || [data, ...comparisons].some((d) => !!(k === 'hole' ? d.holeList : d.outerList)?.length);
+  const shownKinds = kinds.filter((k) => (k !== 'hole' && k !== 'outer') || mode === k || appliedSew > 0 || kindFound(k));
+  const topologyLoadText =
+    topologyLoad.kind === 'busy' ? t('cad.topologyLoading') : topologyLoad.kind === 'error' ? `${t('cad.topologyLoadFailed')} ${topologyLoad.message}` : '';
   // ゼブラ・曲率のデータを後から作る（app.py の cad_viewer_analysis。開くときに作らなかったとき = data.analysisDeferred）。
   // backend が元の CAD ファイルをゼブラ用の細かさで三角形に分け直し、法線・主曲率を足したデータでパッケージを書き直すので、
   // 同じ data_id で取り直してデータを置き換える（シーンは作り直す）。穴・外周は三角形から求めるので ID が変わることがあり、
@@ -4635,7 +4682,7 @@ function CadViewerPanel({
             {/* 選ぶ要素の種類。穴・外周の条件（法線の角度差・大きさ・縫合）は、そのボタンのすぐ右に同じ枠の中で出す。 */}
             <div className="cad-viewer-group">
               <span className="cad-viewer-group-items" role="radiogroup" aria-label={t('cad.selectKind')}>
-                {kinds.map((k) => (
+                {shownKinds.map((k) => (
                   <button
                     key={k}
                     type="button"
@@ -5009,6 +5056,11 @@ function CadViewerPanel({
       {remaining !== null && !closing && (
         <span className="cad-viewer-timeout" role="status">
           {t('cad.timeoutLeft', { min: Math.floor(remaining / 60), sec: String(remaining % 60).padStart(2, '0') })}
+        </span>
+      )}
+      {topologyLoadText && (
+        <span className="cad-viewer-legend" role="status" title={topologyLoadText}>
+          {topologyLoadText}
         </span>
       )}
       {analysisLoadText && (

@@ -466,6 +466,7 @@ Locohane/
 │   │   ├── export_mesh.py     # B-rep（STEP/IGES/BREP/BIN/DXF・コードの結果）→ ビューア用データ（cadquery が要る）
 │   │   ├── export_model.py    # ビューアの「保存」: 色・隠した部品を反映した 3D モデルを STEP / DXF / 色付き STL に書き出す
 │   │   ├── stl_reader.py / mesh_data.py # STL（色付き含む）の読み込み・平面領域へのまとめ・ビューア用データの組み立て（numpy のみ）
+│   │   ├── timing.py         # CAD の変換の工程ごとの時間（ログに出す）
 │   │   ├── fastjson.py / unique_rows.py # 大きな JSON の速い読み書き（orjson、無ければ json）・np.unique(axis=0) の速い代わり
 │   │   └── formats.py         # 対応する拡張子
 │   ├── project_instructions.py # .locohane/LOCOHANE.md の読込
@@ -2525,6 +2526,15 @@ three.js はビューアを開いたときだけ読み込む（`frontend/src/com
   法線の差から推定する（Rusinkiewicz 2004、`method: mesh`）。STL の表示用の法線は、つながる三角形のうち向きの差が 40 度以内のものだけを
   面積で平均する（箱の角のような折れ目は平らなまま）。`[cad_viewer] surface_analysis = false` で求めない（ボタンも出ない）。
   三角形 100 万個の STL で約 6 秒、B-rep は三角形化が 1〜2 割遅くなる。
+- **大きなアセンブリを早く開く**: 同じ部品（同じ形を配置だけ変えたもの）の面・エッジの情報、三角形、体積は 1 個目だけ計算し、2 個目以降は
+  配置の分だけ動かす（`src/cad/export_mesh.py` の `_Repeats`。拡大・鏡映の配置は直接求める）。STEP の製品の属性は、本文を正規表現で走査して
+  要る実体だけを読む（`src/cad/step_p21.py` の `_ProductEntities`）。面が 2,000 以上の CAD（`src/tools/cad_viewer.py` の `_DEFER_TOPOLOGY_FACES`。
+  比較モデル・`compare_with` の無い表示）は、穴・外周・面のまとまり・ローカル座標系（`src/cad/topology.py`）を求める前に開き（ビューア用データに
+  `topologyDeferred`）、開いた直後に別のプロセス（`run_cad.py --topology` の `complete`）で求めて `cad_viewer_topology` でビューアへ渡す。求まるまで
+  下の帯に検出中と出て、穴・外周の選択、「縫合」、「連続面」、ローカル座標系は使えない（ほかの操作はできる）。確定したときは終わるのを待って LLM へ
+  返し、閉じたときは止める。そろったデータはキャッシュに残すので、次からは初めからそろっている。`select` に穴・外周があるときは求めてから開く。
+  変換にかかった時間は工程ごとにログ（`converted a … MB file in … s (seconds per step: …)`、`src/cad/timing.py`）に出る。`transfer` は OCCT が
+  形を作る時間、`mesh_retry` は三角形が `max_triangles` を超えて粗く分け直した時間。
 - **CAD は選んだときに作る**（`[cad_viewer] surface_analysis_on_open = false`、既定）: CAD（STEP・IGES・BREP・BIN）は、ゼブラ用の細かい三角形
   （`analysis_angular_deflection_deg`）と頂点ごとの法線・主曲率を開くときに作らず、表示用の細かさ（`angular_deflection_deg`）だけで三角形に分けて開く
   （ビューア用データに `analysisDeferred`）。部品の多いアセンブリでは、細かい三角形が表示用の数倍〜十倍になり、その分の法線・曲率の計算、

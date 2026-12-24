@@ -250,9 +250,9 @@ async def test_same_file_is_shown_again_from_the_cache(env, tmp_path, monkeypatc
     os.utime(stl, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
     ran: list[str] = []
 
-    async def _count_run(cmd, workdir):
+    async def _count_run(cmd, workdir, *args):
         ran.append(cmd[1])
-        return await real_run(cmd, workdir)
+        return await real_run(cmd, workdir, *args)
 
     monkeypatch.setattr(cad_viewer, "_run", _count_run)
     await _call(file_path=str(stl))
@@ -2791,3 +2791,59 @@ async def test_surface_analysis_on_open_makes_it_when_opening(env, monkeypatch, 
     await _call(file_path=str(src))
     shown = _viewer.shown[0]["data"]
     assert "analysisDeferred" not in shown and shown["analysis"]["k1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("submitted", [True, False])
+async def test_holes_of_a_large_cad_are_found_after_opening(env, monkeypatch, tmp_path, submitted) -> None:
+    """面の多い CAD は穴・外周を求める前に開き、開いた後（cad_viewer_topology）に足す。確定したら LLM への結果にも入り、
+    そろったデータをキャッシュに残すので、次に開くときは後回しにしない。"""
+    cq = pytest.importorskip("cadquery")
+    monkeypatch.setattr(cad_viewer, "_DEFER_TOPOLOGY_FACES", 5)
+    src = tmp_path / "plate.step"
+    cq.exporters.export(cq.Workplane().box(40, 40, 5).faces(">Z").workplane().rarray(20, 20, 2, 2).hole(6), str(src))
+
+    async def wait_for_holes(props):
+        before = json.loads(json.dumps(props["data"]))
+        sew = await cad_viewer.sew_viewer_data({"save_id": props["save_id"], "tolerance": 0.5})
+        return before, props["select"], sew, await cad_viewer.deferred_topology_viewer_data({"save_id": props["save_id"]})
+
+    _viewer.on_show = wait_for_holes
+    _viewer.response = {"submitted": submitted, "selected": []}
+    out = await _call(file_path=str(src))
+    before, kinds, sew, topo = _viewer.on_show_result
+    assert before["topologyDeferred"] and "holeList" not in before and {"hole", "outer"} <= set(kinds)
+    assert not sew["ok"]
+    assert topo["ok"] and len(topo["holeList"]) == 8 and topo["faceComponents"] and topo["stats"]["holes"] == 8
+    if submitted:
+        assert json.loads(out)["model"]["holes"]["count"] == 8
+        saved = json.loads(open(json.loads(out)["viewer_data"], encoding="utf-8").read())
+        assert "topologyDeferred" not in saved and len(saved["holeList"]) == 8
+
+    async def look(props):
+        return props["data"]
+
+    _viewer.on_show = look
+    await _call(file_path=str(src))
+    again = _viewer.on_show_result
+    assert "topologyDeferred" not in again and again["holeList"] == topo["holeList"]
+
+
+@pytest.mark.asyncio
+async def test_closing_or_submitting_before_the_holes_are_found(env, monkeypatch, tmp_path) -> None:
+    """検出の途中で確定したら終わるのを待ち、閉じたらサブプロセスごと止める。AI が穴を選ばせたいときは検出してから開く。"""
+    cq = pytest.importorskip("cadquery")
+    monkeypatch.setattr(cad_viewer, "_DEFER_TOPOLOGY_FACES", 5)
+    src = tmp_path / "plate.step"
+    cq.exporters.export(cq.Workplane().box(40, 40, 5).faces(">Z").workplane().hole(6), str(src))
+    _viewer.response = {"submitted": False}
+    assert "closed the 3D viewer" in await _call(file_path=str(src))
+    assert not cad_viewer._SAVE_TARGETS
+    _viewer.response = {"submitted": True, "selected": []}
+    assert json.loads(await _call(file_path=str(src)))["model"]["holes"]["count"] == 2
+    other = tmp_path / "other.step"
+    other.write_bytes(src.read_bytes())
+    _viewer.response = {"submitted": True, "selected": [{"kind": "hole", "id": 0}]}
+    out = json.loads(await _call(file_path=str(other), select=["hole"]))
+    assert out["selected_by_kind"] == {"hole": 1}
+    assert _viewer.shown[-1]["initial_kind"] == "hole"

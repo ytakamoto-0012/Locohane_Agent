@@ -576,6 +576,7 @@ export function buildAiContext(data: CadData, s: AiViewerState): Record<string, 
   if (parts.length > CONTEXT_PARTS_MAX) model.parts_more = `${parts.length - CONTEXT_PARTS_MAX} more parts (use query target=parts)`;
   if (data.features?.length) model.features = featureGroups(data);
   if (data.holeList?.length) model.holes = holeGroups(data);
+  if (data.topologyDeferred) model.holes_status = 'holes, outer boundaries, connected faces and local axes are still being searched; they are not known yet';
   // ①②③④ の座標系（②③④ のものは ① の座標に動かしてある。model はその線のあるモデル）。
   const axes = s.localAxes ?? data.localAxes ?? [];
   if (axes.length) model.local_axes = axes.map((a) => ({ id: a.id, origin: round(a.origin, 3), ...(a.model ? { model: MODEL_MARKS[a.model] } : {}) }));

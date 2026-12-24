@@ -457,6 +457,7 @@ Locohane/
 │   │   ├── export_mesh.py     # B-rep (STEP/IGES/BREP/BIN/DXF, result of code) -> viewer data (needs cadquery)
 │   │   ├── export_model.py    # the viewer's "Save": exports the 3D model with colors / hidden parts applied as STEP / DXF / colored STL
 │   │   ├── stl_reader.py / mesh_data.py # reading STL (including colored), grouping into planar regions, building viewer data (numpy only)
+│   │   ├── timing.py         # time per step of the CAD conversion (shown in the log)
 │   │   ├── fastjson.py / unique_rows.py # fast reading / writing of large JSON (orjson, else json), a fast np.unique(axis=0)
 │   │   └── formats.py         # supported extensions
 │   ├── project_instructions.py # loading .locohane/LOCOHANE.md
@@ -2430,6 +2431,17 @@ switch the face display (press again for the normal display). Drawing is done by
   The display normals of an STL average only the connected triangles within 40 degrees of each other (creases such as box corners stay flat).
   `[cad_viewer] surface_analysis = false` turns it off (the buttons are not shown). It takes about 6 seconds for a 1-million-triangle STL, and B-rep
   tessellation becomes 10-20% slower.
+- **Opening large assemblies faster**: for repeated parts (the same shape at another placement) the face and edge information, triangles and
+  volumes are computed once and moved for the others (`_Repeats` in `src/cad/export_mesh.py`; scaled or mirrored placements are computed
+  directly). The product attributes of a STEP file are read by scanning the text with a regular expression and keeping only the entities needed
+  (`_ProductEntities` in `src/cad/step_p21.py`). A CAD file with 2,000 faces or more (`_DEFER_TOPOLOGY_FACES` in `src/tools/cad_viewer.py`; no compared
+  models, no `compare_with`) opens before its holes, outer boundaries, connected faces and local axes (`src/cad/topology.py`) are found
+  (`topologyDeferred` in the viewer data). Another process (`complete` of `run_cad.py --topology`) finds them right after opening, and the viewer
+  receives them through `cad_viewer_topology`. Until then the bar at the bottom says so, and selecting holes and outer boundaries, Sew, connected
+  faces and local axes are not available (everything else is). Confirming waits for them; closing stops the search. The completed data goes
+  into the cache, so the next opening has everything from the start. When `select` asks for holes or outer boundaries, they are found before opening.
+  The log shows the conversion time per step (`converted a … MB file in … s (seconds per step: …)`, `src/cad/timing.py`): `transfer` is the time
+  OCCT takes to build the shapes, `mesh_retry` the time to tessellate again more coarsely when the triangles exceed `max_triangles`.
 - **CAD makes it when chosen** (`[cad_viewer] surface_analysis_on_open = false`, the default): a CAD file (STEP, IGES, BREP, BIN) opens with the display
   tessellation (`angular_deflection_deg`) only, without the fine zebra triangles (`analysis_angular_deflection_deg`) and the per-vertex normals and
   curvatures (`analysisDeferred` in the viewer data). In assemblies with many parts the fine triangles are several to ten times the display ones, and

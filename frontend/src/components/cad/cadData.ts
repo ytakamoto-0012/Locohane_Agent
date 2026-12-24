@@ -373,6 +373,8 @@ export interface CadData {
    * ゼブラ・曲率等を選んだら app.py の cad_viewer_analysis で作らせ、同じ data_id で取り直したデータに置き換える。
    */
   analysisDeferred?: boolean;
+  /** 面の多い CAD で、穴・外周・面のまとまり・ローカル座標系をまだ求めていない（開いた直後に app.py の cad_viewer_topology で受け取る）。 */
+  topologyDeferred?: unknown;
   /**
    * 比較モデル ② ③ ④（show_cad_viewer の compare_models。src/cad/reference.py）。この data（①）が基準で、偏差は
    * それぞれのモデルの頂点から ① の表面までの距離。読めなかったモデルは error だけを持つ（並びの位置は ② ③ ④ のまま）。
@@ -633,7 +635,7 @@ export interface CadViewerProps {
 }
 
 /** 「縫合」（app.py の action_callback "cad_viewer_sew"）が返す、求め直した穴・外周・面のまとまり。 */
-export type CadTopology = Pick<CadData, 'holeList' | 'holes' | 'outerList' | 'outers' | 'faceComponents' | 'faceAdjacency'> & {
+export type CadTopology = Pick<CadData, 'localAxes' | 'holeList' | 'holes' | 'outerList' | 'outers' | 'faceComponents' | 'faceAdjacency'> & {
   stats?: Record<string, number>;
 };
 

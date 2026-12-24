@@ -416,3 +416,43 @@ def test_min_mesh_size_keeps_small_holes_from_multiplying_triangles() -> None:
     side = max(range(len(limited["faces"])), key=lambda i: limited["faces"][i].get("radius", 0) if limited["faces"][i].get("geomType") == "CYLINDER" else 0)
     assert limited["faces"][side]["radius"] == 50
     assert limited["mesh"]["faceRanges"][side][1] >= 360
+
+
+def test_repeated_parts_give_the_same_data_as_direct_computation(cq, tmp_path, monkeypatch) -> None:
+    """同じ部品を回転・平行移動して何度も使うアセンブリでは 2 個目以降の計算を 1 個目から移すが、直接求めた値と変わらない。"""
+    import base64
+
+    import numpy as np
+
+    from src.cad import export_mesh as em
+
+    part = cq.Workplane().box(30, 20, 6).edges("|Z").fillet(3).faces(">Z").workplane().hole(5).faces("<Z").workplane().circle(4).extrude(8, taper=5)
+    assy = cq.Assembly(name="Assy")
+    for k in range(5):
+        assy.add(part, name=f"P{k}", loc=cq.Location((1500 * k, 40 * k, 7), (1, 2, 3), 0 if k == 1 else 41 * k))
+    path = tmp_path / "assy.step"
+    assy.export(str(path))
+    opts = em.Options(surface_analysis=False)
+    fast = em.cad_file_to_viewer_data(path, "STEP", opts)
+    monkeypatch.setattr(em._Repeats, "find", lambda self, key, shape: None)
+    direct = em.cad_file_to_viewer_data(path, "STEP", opts)
+
+    def check(a, b, where):
+        if isinstance(a, dict):
+            assert a.keys() == b.keys(), where
+            for k in a:
+                check(a[k], b[k], f"{where}/{k}")
+        elif isinstance(a, list):
+            assert len(a) == len(b), where
+            for x, y in zip(a, b):
+                check(x, y, where)
+        elif isinstance(a, float):
+            assert a == pytest.approx(b, abs=1e-5), where
+        else:
+            assert a == b, where
+
+    for key in ("faces", "edgeList", "vertexList", "parts", "check", "features", "bbox"):
+        check(fast[key], direct[key], key)
+    assert fast["mesh"]["indices"] == direct["mesh"]["indices"]
+    pos = [np.frombuffer(base64.b64decode(d["mesh"]["positions"]), "<f4") for d in (fast, direct)]
+    assert np.abs(pos[0] - pos[1]).max() < 1e-3

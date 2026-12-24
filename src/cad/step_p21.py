@@ -17,6 +17,7 @@ OCCT（XCAF）は形・名前・色・レイヤー・GD&T は読み書きでき�
 
 from __future__ import annotations
 
+import mmap
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -253,32 +254,65 @@ def _sections(text: str) -> tuple[str, str]:
     return header, data[:end] if end >= 0 else data
 
 
-def _entities(data: str) -> dict[int, tuple[str, str]]:
-    """DATA 節の実体（#id → (型, 引数の文字列)）。複合の実体（#1=(A()B());）は型を "" にする。
+# 実体 1 つ（#id = 型(引数);）。文字列の中の ';' では切れない。1 文字ずつ Python で回すと数百 MB の STEP で分単位になるので、
+# 正規表現（バックトラックしない書き方）で切り出す。
+_ENTITY = r"#(\d+)\s*=\s*([A-Z_][A-Z_0-9]*)?\s*\(([^;']*+(?:'[^']*+'[^;']*+)*+);"
+_ENTITY_STR = re.compile(_ENTITY)
+_ENTITY_BYTES = re.compile(_ENTITY.encode("ascii"))
 
-    文字列の中の ';' で切れないよう、文字列を読み飛ばしながら 1 つずつ切り出す。
-    """
+
+def _entities(data: str) -> dict[int, tuple[str, str]]:
+    """DATA 節の実体（#id → (型, 引数の文字列)）。複合の実体（#1=(A()B());）は型を "" にする。"""
     out: dict[int, tuple[str, str]] = {}
-    i, n = 0, len(data)
-    while i < n:
-        j = data.find("#", i)
-        if j < 0:
-            break
-        # 文の終わり（文字列の外の ';'）を探す。
-        k, in_str = j, False
-        while k < n:
-            ch = data[k]
-            if ch == "'":
-                in_str = not in_str
-            elif ch == ";" and not in_str:
-                break
-            k += 1
-        stmt = data[j : k + 1]
-        i = k + 1
-        m = re.match(r"#(\d+)\s*=\s*([A-Z_][A-Z_0-9]*)?\s*\((.*)\)\s*;\s*$", stmt, re.S)
-        if m:
-            out[int(m.group(1))] = (m.group(2) or "", m.group(3))
+    for m in _ENTITY_STR.finditer(data):
+        body = m.group(3).rstrip()
+        if body.endswith(")"):
+            out[int(m.group(1))] = (m.group(2) or "", body[:-1])
     return out
+
+
+def _decode(raw: bytes) -> str:
+    """read_text と同じく UTF-8 を先に試し、だめなら ISO 8859-1 で読む。"""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("latin-1")
+
+
+def _is_product_entity(etype: bytes, body: bytes) -> bool:
+    """製品の属性に使う型か（形状の実体はファイルの大半を占めるので、メモリーに持たない）。"""
+    if not etype:
+        return b"MEASURE_REPRESENTATION_ITEM" in body
+    return etype.startswith((b"PRODUCT", b"PROPERTY_DEFINITION")) or etype.endswith((b"REPRESENTATION", b"REPRESENTATION_ITEM"))
+
+
+class _ProductEntities:
+    """DATA 節のうち、製品の属性に使う実体だけを持つ辞書（ents）。ほかの実体は load で ID を指定して読む。"""
+
+    def __init__(self, data: Any, start: int, end: int) -> None:
+        self._data, self._start, self._end = data, start, end
+        self.ents: dict[int, tuple[str, str]] = {}
+        for m in _ENTITY_BYTES.finditer(data, start, end):
+            etype = m.group(2) or b""
+            if _is_product_entity(etype, m.group(3) if not etype else b""):
+                self._add(m)
+
+    def _add(self, m: Any) -> None:
+        body = m.group(3).rstrip()
+        if body.endswith(b")"):
+            self.ents[int(m.group(1))] = ((m.group(2) or b"").decode("ascii"), _decode(body[:-1]))
+
+    def load(self, ids: set[int]) -> None:
+        """まだ持っていない ids の実体を読む（検証プロパティの重心が指す CARTESIAN_POINT 等）。"""
+        missing = {str(i).encode("ascii") for i in ids if i not in self.ents}
+        if not missing:
+            return
+        for m in _ENTITY_BYTES.finditer(self._data, self._start, self._end):
+            if m.group(1) in missing:
+                self._add(m)
+                missing.discard(m.group(1))
+                if not missing:
+                    return
 
 
 # ---------------------------------------------------------------------------
@@ -383,8 +417,22 @@ def _params(ents: dict[int, tuple[str, str]], eid: int, cache: dict[int, list[An
 
 def read_products(text: str) -> list[dict[str, Any]]:
     """製品（PRODUCT）ごとの品番・名前・説明と、その PRODUCT_DEFINITION に付いた属性。"""
-    _header, data = _sections(text)
-    ents = _entities(data)
+    raw = _strip_comments(text).encode("utf-8", "surrogatepass")
+    return _read_products(raw, *_data_range(raw))
+
+
+def _data_range(raw: Any) -> tuple[int, int]:
+    """DATA 節の範囲（bytes か mmap の中の位置）。"""
+    start = raw.find(b"DATA;")
+    if start < 0:
+        return 0, 0
+    end = raw.find(b"ENDSEC;", start)
+    return start + 5, end if end >= 0 else len(raw)
+
+
+def _read_products(raw: Any, start: int, end: int) -> list[dict[str, Any]]:
+    source = _ProductEntities(raw, start, end)
+    ents = source.ents
     cache: dict[int, list[Any]] = {}
     products: dict[int, dict[str, Any]] = {}
     for eid, (etype, _args) in ents.items():
@@ -416,6 +464,20 @@ def read_products(text: str) -> list[dict[str, Any]]:
             p = _params(ents, eid, cache)
             if len(p) > 1 and isinstance(p[0], Ref) and isinstance(p[1], Ref):
                 prop_reps.setdefault(p[0].id, []).append(p[1].id)
+    # 製品の属性が指す REPRESENTATION と、その項目のうち、まだ読んでいないもの。
+    used_reps: set[int] = set()
+    for eid, (etype, _args) in ents.items():
+        if etype == "PROPERTY_DEFINITION" and eid in prop_reps:
+            p = _params(ents, eid, cache)
+            if len(p) > 2 and isinstance(p[2], Ref) and p[2].id in pd_to_product:
+                used_reps.update(prop_reps[eid])
+    source.load(used_reps)
+    used_items: set[int] = set()
+    for rep in used_reps:
+        p = _params(ents, rep, cache)
+        if len(p) > 1 and isinstance(p[1], list):
+            used_items.update(ref.id for ref in p[1] if isinstance(ref, Ref))
+    source.load(used_items)
     for eid, (etype, _args) in ents.items():
         if etype != "PROPERTY_DEFINITION":
             continue
@@ -459,10 +521,18 @@ def read_text(path: str | Path) -> tuple[str, str]:
 def read_step_info(path: str | Path) -> dict[str, Any]:
     """STEP ファイルのヘッダーと製品の属性。読めなければ空の dict。"""
     try:
-        text, _enc = read_text(path)
-    except OSError:
+        with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as raw:
+            if raw.find(b"/*") >= 0:
+                # コメントは文字列の区切りを乱すことがあるので、除いてから読む。
+                text = _strip_comments(_decode(raw[:]))
+                return {"header": read_header(text), "products": read_products(text)}
+            # 数百 MB になるので全体を文字列にせず、ファイルを割り当てたまま要る所だけ読む。
+            start, end = _data_range(raw)
+            header = _decode(raw[: start or len(raw)])
+            return {"header": read_header(header), "products": _read_products(raw, start, end)}
+    except (OSError, ValueError):
+        # ValueError: 空のファイルは mmap できない。
         return {}
-    return {"header": read_header(text), "products": read_products(text)}
 
 
 # ---------------------------------------------------------------------------

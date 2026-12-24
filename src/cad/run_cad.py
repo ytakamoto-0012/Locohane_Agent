@@ -26,6 +26,7 @@ CadQuery コードの場合は、ツールが「書き込みガード + CODE_PRO
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import sys
 from pathlib import Path
@@ -35,7 +36,7 @@ if __package__ in (None, ""):
     # スクリプトとして起動されたとき（python run_cad.py）は、プロジェクトのルートを import 先に足す。
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from src.cad import fastjson  # noqa: E402
+from src.cad import fastjson, timing  # noqa: E402
 from src.cad.formats import NO_CADQUERY_FORMATS, format_of, supported_extensions_text  # noqa: E402
 from src.cad.mesh_data import write_viewer_json  # noqa: E402
 
@@ -107,8 +108,16 @@ def _done(data: dict[str, Any], out_path: str, raw: dict[str, Any] | None = None
     from src.cad.topology import attach_topology
 
     # 開いた形の穴（トポロジートレランス）とローカル AXIS（100・200・300 の直交する 3 本の線）を足す。
-    attach_topology(data, raw)
+    # 面の多い CAD では時間がかかるので、ビューアを開いた後に --topology（options の complete）で求める。
+    defer_faces = int(raw.get("defer_topology_faces") or 0)
+    if 0 < defer_faces <= len(data.get("faces") or []):
+        data["topologyDeferred"] = True
+    else:
+        attach_topology(data, raw)
+        timing.mark("holes")
     write_viewer_json(data, out_path)
+    timing.mark("write")
+    print(f"{timing.TIMING_MARKER} {timing.summary()}")
     print(f"{OK_MARKER} {json.dumps(data['stats'])}")
 
 
@@ -186,14 +195,24 @@ def _export(data_path: str, out_path: str) -> None:
 
 def _topology(data_path: str, out_path: str, raw: dict[str, Any]) -> None:
     """3D ビューアの「縫合」: ビューア用データの穴・外周・面のまとまりを、options の許容差・縫合トレランスで求め直し、
-    その部分（src/cad/topology.py の TOPOLOGY_KEYS と穴・外周の数）だけを --out に書く。numpy だけで動く。"""
-    from src.cad.topology import DEFAULT_HOLE_TOLERANCE, TOPOLOGY_KEYS, apply_holes
+    その部分（src/cad/topology.py の TOPOLOGY_KEYS と穴・外周の数）だけを --out に書く。numpy だけで動く。
+
+    options に complete（パス）があれば、開くときに後回しにした分（topologyDeferred）を求める: ローカル AXIS も求めて --out に入れ、
+    全部そろったビューア用データを complete に書く。"""
+    from src.cad.topology import DEFAULT_HOLE_TOLERANCE, TOPOLOGY_KEYS, apply_holes, attach_topology
 
     try:
         data = fastjson.loads(Path(data_path).read_bytes())
-        apply_holes(data, float(raw.get("hole_tolerance", DEFAULT_HOLE_TOLERANCE)), float(raw.get("sew_tolerance", 0.0) or 0.0))
+        keys = TOPOLOGY_KEYS
+        if raw.get("complete"):
+            attach_topology(data, raw)
+            data.pop("topologyDeferred", None)
+            write_viewer_json(data, raw["complete"])
+            keys = (*TOPOLOGY_KEYS, "localAxes", "topologyError")
+        else:
+            apply_holes(data, float(raw.get("hole_tolerance", DEFAULT_HOLE_TOLERANCE)), float(raw.get("sew_tolerance", 0.0) or 0.0))
         stats = data.get("stats") or {}
-        out = {k: data[k] for k in TOPOLOGY_KEYS if k in data}
+        out = {k: data[k] for k in keys if k in data}
         out["stats"] = {k: stats[k] for k in ("holes", "outers") if k in stats}
         Path(out_path).write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
     except (OSError, ValueError) as e:
@@ -246,6 +265,10 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--out", required=True)
     parser.add_argument("--options", default="{}")
     args = parser.parse_args(argv)
+    # 1 回変換して終わるプロセスで、面・エッジの情報（数百万の小さな dict・list）は最後まで使う。循環参照を探す GC は
+    # それを何度も調べ直すだけなので止める。
+    gc.disable()
+    timing.start()
     if args.export:
         _export(args.export, args.out)
         return
@@ -285,6 +308,8 @@ def main(argv: list[str] | None = None) -> None:
 
         from src.cad.export_mesh import CadLoadError, load_cad_file, shapes_to_viewer_data
         from src.cad.mesh_data import TooManyTrianglesError
+
+        timing.mark("import")
     except ImportError as e:
         _fail(f"Error: cadquery is not installed ({e}), so {fmt} files cannot be read (STL works without it). Install it with pip install -r requirements.txt.")
         return

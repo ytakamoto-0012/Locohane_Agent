@@ -36,6 +36,7 @@ from ..cad.formats import format_of, supported_extensions_text
 from ..cad.features import summarize_features
 from ..cad.profile_holes import profile_size_fields
 from ..cad.step_summary import summarize_step
+from ..cad.timing import TIMING_MARKER
 from ..cad.topology import TOPOLOGY_KEYS, to_local_point, to_local_vector
 from ..cad.mesh_data import FORMAT as VIEWER_FORMAT
 from ..cad import fastjson
@@ -795,7 +796,13 @@ async def _show_cad_viewer(
     # 選ぶ種類のボタンは、モデルが持つ種類をすべて出す（AI が select で絞っても、利用者は切り替えられる）。
     # select は開いたときのモードと、AI が欲しい種類の目安に使う。
     # 比較モデル（②③④）でも選べるので、それらが持つ種類も含める。
+    if data.get("topologyDeferred") and {"hole", "outer"} & set(select or []):
+        # AI が穴・外周を選ばせたいときは、選べる状態で開く。
+        await _complete_topology(data, data_path)
     have = set(_available_kinds(data, None))
+    if data.get("topologyDeferred"):
+        # 開いた後に求める。見つからなければビューアがボタンを消す。
+        have |= {"hole", "outer"}
     for entry in _comparison_entries(data):
         if not entry.get("error"):
             have |= set(_available_kinds(entry, None))
@@ -825,10 +832,18 @@ async def _show_cad_viewer(
     align_state = _new_align_state(data, thread_id)
     if align_state is not None:
         _ALIGN_STATES[save_id] = align_state
+    topology_task = None
+    if data.get("topologyDeferred"):
+        topology_task = _SAVE_TARGETS[save_id].topology_task = asyncio.create_task(_complete_topology(data, data_path))
+    answer = None
     try:
         answer = await _ask_selection(question, data, kinds, save_id, data_id, align_state is not None, initial_kind, delegate, reopen)
     finally:
         target = _SAVE_TARGETS.pop(save_id, None)
+        # 確定したときは穴の数なども LLM へ返すので待つ。閉じた・開き直すときは使わない。
+        settled = answer[0] if isinstance(answer, tuple) else {}
+        reopening = settled.get("open_model") is not None or settled.get("swap_models") is not None
+        await _settle_topology(topology_task, wait=bool(settled) and bool(settled.get("submitted", True)) and not reopening)
         _ALIGN_STATES.pop(save_id, None)
         if target is not None and target.ai_guard is not None:
             _clear_viewer_ai_guard(target.ai_guard[1])
@@ -1264,6 +1279,8 @@ class _SaveTarget:
     screenshot_paths: dict[str, Path] = field(default_factory=dict)
     # ビューアの AI の接続先が画像付きの呼び出しを受け付けなかった（以後はこのビューアで画像を添えない）。
     ai_images_rejected: bool = False
+    # 開くときに後回しにした穴・外周・ローカル座標系を求めているタスク（_complete_topology）。
+    topology_task: asyncio.Task | None = None
     # ビューアの AI のやり取りの要約（context_compaction）。(要約したやり取りの件数, 要約)。ブラウザは要約した先頭の
     # 件数（log_base）を覚え、次からはその後ろだけを送ってくるので、ここで要約を先頭に付けて LLM へ渡す。
     ai_summary: tuple[int, str] | None = None
@@ -1407,6 +1424,88 @@ def _auto_save_view(data: dict, res: dict[str, Any], colors: list[dict[str, Any]
 _SEW_MAX_RATIO = 0.1
 
 
+# 開くときに後回しにして、後から足すビューア用データのキー（src/cad/run_cad.py の _topology の complete）。
+_DEFERRED_TOPOLOGY_KEYS = (*TOPOLOGY_KEYS, "localAxes", "topologyError")
+# CAD の面がこの数以上なら、穴・外周・面のまとまり・ローカル座標系を、ビューアを開いた後に求める（少なければ 1 秒もかからない）。
+_DEFER_TOPOLOGY_FACES = 2000
+
+
+async def _complete_topology(data: dict, data_path: Path) -> None:
+    """開くときに後回しにした（data["topologyDeferred"]）穴・外周・面のまとまり・ローカル座標系を求めて data に足す。
+
+    変換したばかりのデータなら、そろったビューア用データで data_path とキャッシュも置き換える（次に開くときは求め直さない）。
+    求まらなくても形は使えるので例外は出さず、data["topologyError"] に残す。
+    """
+    flag = data.get("topologyDeferred")
+    if not flag:
+        return
+    cache_key = flag.get("cache_key") if isinstance(flag, dict) else None
+    workdir = _resolve_exec_workdir()
+    out = _new_data_path(workdir, prefix="cad_topology")
+    complete = _new_data_path(workdir, prefix="cad_complete")
+    options = {k: v for k, v in _options().items() if k.startswith(("hole_", "sew_", "local_axis_"))}
+    topo: dict[str, Any] = {}
+    started = time.monotonic()
+    try:
+        cmd = [_state._SCRIPT_PYTHON, str(_RUN_CAD), "--topology", str(data_path), "--out", str(out)]
+        failed = await _run([*cmd, "--options", json.dumps({**options, "complete": str(complete)})], workdir)
+        if failed:
+            logger.warning("show_cad_viewer: could not find the holes after opening: %s", failed)
+            topo = {"topologyError": failed.split("[stderr]\n", 1)[-1].split("\n[stdout]", 1)[0].strip().removeprefix("Error: ")}
+        else:
+            topo = await asyncio.to_thread(lambda: json.loads(out.read_text(encoding="utf-8")))
+            if isinstance(flag, dict):
+                await asyncio.to_thread(os.replace, complete, data_path)
+                if cache_key:
+                    cache_dir, cache_bytes = _cache_settings()
+                    await asyncio.to_thread(viewer_cache.store, cache_dir, cache_key, data_path, cache_bytes)
+    except (OSError, ValueError) as e:
+        logger.warning("show_cad_viewer: could not find the holes after opening", exc_info=True)
+        topo = topo or {"topologyError": str(e)}
+    finally:
+        out.unlink(missing_ok=True)
+        complete.unlink(missing_ok=True)
+    # 求めている間にゼブラ・曲率のデータ（穴・外周も入っている）で置き換わっていれば、そちらを使う。
+    if data.pop("topologyDeferred", None):
+        data.update({k: topo[k] for k in _DEFERRED_TOPOLOGY_KEYS if k in topo})
+        data.setdefault("stats", {}).update(topo.get("stats") or {})
+    logger.info("show_cad_viewer: found the holes and outer boundaries after opening in %.1f s", time.monotonic() - started)
+
+
+async def deferred_topology_viewer_data(payload: dict[str, Any]) -> dict[str, Any]:
+    """ビューアが開いた直後に呼ぶ（app.py の action_callback "cad_viewer_topology"）。後回しにした穴・外周・面のまとまり・
+    ローカル座標系が求まるのを待って返す。待っている間もビューアの操作・保存はできる（target.lock は取らない）。
+
+    Returns:
+        {"ok": True, "holeList", "holes", "outerList", "outers", "faceComponents", "faceAdjacency", "localAxes", "topologyError", "stats"}
+        （無い項目は入れない）か {"ok": False, "error"}。
+    """
+    target = _SAVE_TARGETS.get(str(payload.get("save_id") or ""))
+    if target is None:
+        return {"ok": False, "error": "This viewer is no longer waiting for an answer."}
+    if (cl.user_session.get("thread_id") or "_no_session") != target.thread_id:
+        return {"ok": False, "error": "This viewer belongs to another conversation."}
+    if target.topology_task is not None:
+        # 閉じて取り消されたときも、この呼び出しは例外にしない。
+        await asyncio.wait([target.topology_task])
+    data = target.data
+    if data.get("topologyDeferred"):
+        return {"ok": False, "error": "The viewer was closed before the holes were found."}
+    stats = {k: v for k, v in (data.get("stats") or {}).items() if k in ("holes", "outers")}
+    return {"ok": True, **{k: data[k] for k in _DEFERRED_TOPOLOGY_KEYS if k in data}, "stats": stats}
+
+
+async def _settle_topology(task: asyncio.Task | None, wait: bool) -> None:
+    """ビューアが閉じた後: 結果を使うなら（wait）終わるのを待ち、使わなければサブプロセスごと止める。"""
+    if task is None:
+        return
+    if not wait and not task.done():
+        task.cancel()
+    await asyncio.wait([task])
+    if not task.cancelled() and task.exception() is not None:
+        logger.warning("show_cad_viewer: finding the holes after opening failed", exc_info=task.exception())
+
+
 async def sew_viewer_data(payload: dict[str, Any]) -> dict[str, Any]:
     """ビューアの「縫合」（app.py の action_callback "cad_viewer_sew"）。
 
@@ -1434,6 +1533,8 @@ async def sew_viewer_data(payload: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "error": "Holes are not searched ([cad_viewer] hole_topology_tolerance is 0 or less)."}
     if target.data_path is None or not Path(target.data_path).is_file():
         return {"ok": False, "error": "The viewer data is no longer available."}
+    if target.data.get("topologyDeferred"):
+        return {"ok": False, "error": "The holes and outer boundaries are still being found. Try again when it finishes."}
     if target.lock.locked():
         return {"ok": False, "error": "The model is being saved or sewn. Wait until it finishes."}
     async with target.lock:
@@ -3219,6 +3320,9 @@ async def _viewer_data_from_file(
         data = await asyncio.to_thread(_read_viewer_json, path)
         if isinstance(data, str):
             return data
+        if data.get("topologyDeferred"):
+            # 開いた直後の（穴・外周を求める前の）データを保存したもの。元のファイル・キャッシュは書き換えない。
+            data["topologyDeferred"] = True
         bad = await asyncio.to_thread(_source_path_error, data)
         if bad:
             # 「保存」は元の形のファイルを読み直して書き出すので、読めないファイルを指すデータは開かない。
@@ -3230,6 +3334,8 @@ async def _viewer_data_from_file(
             return f"Error: compare_with needs the model itself: pass the model file{hint} or the code, not viewer data, as the new version."
         # 前に比べたときの結果は出し直さない（今回は比べていない）。
         data.pop("diff", None)
+        if not defer_analysis:
+            await _complete_topology(data, path)
         return data, path, []
     if compare_with and fmt not in _COMPARABLE_FORMATS:
         # STL・DXF は B-rep が無く比べられない（黙って diff の無い結果を返すと、比べたと思われる）。
@@ -3241,6 +3347,9 @@ async def _viewer_data_from_file(
     deferred = defer_analysis and _defer_analysis(fmt, options)
     if deferred:
         options["surface_analysis"] = False
+    if defer_analysis and not compare_with and fmt in _DEFERRED_ANALYSIS_FORMATS:
+        # 穴・外周等も、面の多い CAD では開いた後に求める（_complete_topology）。
+        options["defer_topology_faces"] = _DEFER_TOPOLOGY_FACES
     made = await _convert_file(path, out, options, workdir)
     if deferred and not isinstance(made, str):
         made[0]["analysisDeferred"] = True
@@ -3260,19 +3369,32 @@ async def _convert_file(path: Path, out: Path, options: dict[str, Any], workdir:
             await asyncio.to_thread(shutil.copyfile, cached, out)
             made = await asyncio.to_thread(_load_data, out)
             if not isinstance(made, str):
+                _mark_deferred_topology(made[0], key)
                 logger.info("show_cad_viewer: used the cached viewer data for %s", path.name)
                 return made
         except OSError:
             logger.warning("show_cad_viewer: could not use the cached viewer data %s", cached, exc_info=True)
         out.unlink(missing_ok=True)
     cmd = [_state._SCRIPT_PYTHON, str(_RUN_CAD), "--file", str(path), "--out", str(out), "--options", json.dumps(options)]
-    failed = await _run(cmd, workdir)
+    started = time.monotonic()
+    stdout: list[str] = []
+    failed = await _run(cmd, workdir, stdout)
     if failed:
         return failed
+    times = next((line.partition(" ")[2] for line in "".join(stdout).splitlines() if line.startswith(TIMING_MARKER)), "")
+    logger.info("show_cad_viewer: converted a %.1f MB file in %.1f s (seconds per step: %s)", path.stat().st_size / 1e6, time.monotonic() - started, times)
     made = await asyncio.to_thread(_load_data, out)
     if key and not isinstance(made, str):
         await asyncio.to_thread(viewer_cache.store, cache_dir, key, out, cache_bytes)
+    if not isinstance(made, str):
+        _mark_deferred_topology(made[0], key)
     return made
+
+
+def _mark_deferred_topology(data: dict, key: str | None) -> None:
+    """穴・外周を後から求める（_complete_topology）データに、求めた後で置き換えるキャッシュのキーを覚えさせる。"""
+    if data.get("topologyDeferred"):
+        data["topologyDeferred"] = {"cache_key": key}
 
 
 def _cache_settings() -> tuple[Path, int]:
