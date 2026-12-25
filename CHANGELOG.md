@@ -12,6 +12,8 @@
 
 ## [Unreleased]
 
+## [0.17.3] - 2026-12-25
+
 ### 追加
 
 - Python 3.12 に対応しました（3.11 も引き続き使えます）。
@@ -2666,7 +2668,8 @@ v0.1.1 の `config.ini`・データをそのまま使う場合は、以下を確
 
 - 最初の公開版です。
 
-[Unreleased]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.17.2...HEAD
+[Unreleased]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.17.3...HEAD
+[0.17.3]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.17.2...v0.17.3
 [0.17.2]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.17.1...v0.17.2
 [0.17.1]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.17.0...v0.17.1
 [0.17.0]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.16.3...v0.17.0
