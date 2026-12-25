@@ -1,0 +1,203 @@
+"""寸法の JSON から CAD モデル（STEP）を作る。寸法の出どころは問わない（image-measure・図面・ユーザーの指定など）。"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import traceback
+from pathlib import Path
+
+FACES = ("top", "bottom", "front", "rear", "left", "right")
+_KEYS = {
+    "box": ({"width", "depth"}, {"height", "height_rear", "height_front"}),
+    "cylinder": ({"diameter", "height"}, set()),
+}
+
+
+def _register(path: Path) -> dict[str, str]:
+    src = os.environ.get("AGENT_SRC_DIR")
+    if not src:
+        return {}
+    if src not in sys.path:
+        sys.path.insert(0, src)
+    try:
+        import path_memory
+    except ImportError:
+        return {}
+    thread_id, pm_dir, max_entries = path_memory.env_params()
+    idx = path_memory.register(thread_id, str(path), pm_dir, max_entries, description="cad-create")
+    return {} if idx is None else {f"@{idx}": str(path)}
+
+
+def _size(d: dict, key: str, where: str, default: float | None = None) -> float:
+    v = d.get(key, default)
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 < v < 1e6:
+        raise ValueError(f"{where}: {key} must be a number greater than 0, got {v!r}")
+    return float(v)
+
+
+def _pos(d: dict, key: str, where: str) -> float:
+    v = d.get(key, 0)
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        raise ValueError(f"{where}: {key} must be a number, got {v!r}")
+    return float(v)
+
+
+def from_measurement(m: dict) -> dict:
+    """image-measure の measure_box.py の結果を、このスキルの仕様にする。くぼみの深さは目安。"""
+    dims = dict(m["dimensions"])
+    w, low = dims["width"], min(dims["height_rear"], dims["height_front"])
+    rounding = m.get("rounding") or {"side_edges": 0, "top_edges": 0}
+    features = [
+        {"type": "pocket", "name": p["name"], "face": "top", "x": p["x"], "y": p["y"], "width": p["width"], "height": p["depth"], "depth": round(min(0.03 * w, 0.3 * low), 2)}
+        for p in m.get("insets", [])
+    ]  # fmt: skip
+    return {
+        "body": {"type": "box", **dims},
+        # 縦の角と同じ半径の丸みは CAD の丸み付けが失敗しやすいので、上の縁を少し小さくする。
+        "side_edge_radius": rounding["side_edges"],
+        "top_edge_radius": round(min(rounding["top_edges"], 0.9 * rounding["side_edges"]), 2),
+        "features": features,
+    }
+
+
+def build(spec: dict):
+    """仕様から CadQuery の形を作る。x=左右（中心 0）、y=後ろ 0 → 前、z=底 0 → 上。"""
+    import cadquery as cq
+
+    body = spec.get("body")
+    if not isinstance(body, dict) or body.get("type") not in _KEYS:
+        raise ValueError(f"body.type must be one of {', '.join(_KEYS)}")
+    kind = body["type"]
+    need, extra = _KEYS[kind]
+    if unknown := set(body) - need - extra - {"type"}:
+        raise ValueError(f"body: unknown keys {sorted(unknown)}")
+    if kind == "box":
+        w, d = _size(body, "width", "body"), _size(body, "depth", "body")
+        hr = _size(body, "height_rear", "body", body.get("height"))
+        hf = _size(body, "height_front", "body", body.get("height"))
+        shape = cq.Workplane("YZ").polyline([(0, 0), (d, 0), (d, hf), (0, hr)]).close().extrude(w / 2, both=True)
+        slope = cq.Vector(0, hr - hf, d)
+        planes = {
+            "top": lambda x, y: ((x, y, hr + (hf - hr) * y / d), (1, 0, 0), slope.toTuple()),
+            "bottom": lambda x, y: ((x, y, 0), (1, 0, 0), (0, 0, -1)),
+            "front": lambda x, z: ((x, d, z), (1, 0, 0), (0, 1, 0)),
+            "rear": lambda x, z: ((x, 0, z), (1, 0, 0), (0, -1, 0)),
+            "left": lambda y, z: ((-w / 2, y, z), (0, 1, 0), (-1, 0, 0)),
+            "right": lambda y, z: ((w / 2, y, z), (0, 1, 0), (1, 0, 0)),
+        }
+    else:
+        dia, h = _size(body, "diameter", "body"), _size(body, "height", "body")
+        w = d = dia
+        shape = cq.Workplane("XY").center(0, dia / 2).circle(dia / 2).extrude(h)
+        planes = {
+            "top": lambda x, y: ((x, y, h), (1, 0, 0), (0, 0, 1)),
+            "bottom": lambda x, y: ((x, y, 0), (1, 0, 0), (0, 0, -1)),
+        }
+        slope = cq.Vector(0, 0, 1)
+
+    warnings = []
+
+    def fillet(target, edges, key):
+        r = spec.get(key)
+        if not r:
+            return target
+        r = _size(spec, key, "spec")
+        for k in (1.0, 0.5, 0.25):  # 大きすぎる丸みは形を壊すので、入る大きさまで下げる
+            try:
+                new = edges(target).fillet(r * k)
+                if new.val().isValid():
+                    if k < 1:
+                        warnings.append(f"{key} was too large and was reduced to {r * k:.2f}")
+                    return new
+            except Exception:  # noqa: BLE001,S112 - OCC の丸み付けの失敗は小さくして試し直す
+                continue
+        warnings.append(f"{key} could not be applied")
+        return target
+
+    if kind == "box":
+        shape = fillet(shape, lambda s: s.edges("|Z"), "side_edge_radius")
+    shape = fillet(shape, lambda s: s.faces(cq.selectors.DirectionMinMaxSelector(slope, True)).edges(), "top_edge_radius")
+
+    for n, f in enumerate(spec.get("features") or [], 1):
+        where = f"features[{n}]"
+        if not isinstance(f, dict) or f.get("type") not in ("pocket", "hole", "boss"):
+            raise ValueError(f"{where}: type must be pocket, hole or boss")
+        if f.get("face", "top") not in planes:
+            raise ValueError(f"{where}: face must be one of {', '.join(planes)}")
+        origin, xdir, normal = planes[f.get("face", "top")](_pos(f, "x", where), _pos(f, "y", where))
+        # 紙面の縦軸はどの面でも「y（または z）が増える向き」にする。
+        plane = cq.Workplane(cq.Plane(origin=origin, xDir=xdir, normal=normal))
+        through = f["type"] == "hole" and "depth" not in f
+        depth = 2 * (w + d + shape.val().BoundingBox().zlen) if through else _size(f, "depth", where)
+        outline = plane.circle(_size(f, "diameter", where) / 2) if "diameter" in f else plane.rect(_size(f, "width", where), _size(f, "height", where))
+        before = shape.val().Volume()
+        if f["type"] == "boss":
+            shape = shape.union(outline.extrude(depth))
+        else:
+            shape = shape.cut(outline.extrude(-depth))
+        if abs(shape.val().Volume() - before) < 1e-6 * before:
+            raise ValueError(f"{where}: it does not touch the body. Check face, x and y")
+    if len(shape.solids().vals()) != 1 or not shape.solids().val().isValid():
+        raise ValueError("the result is not one valid solid. Check the sizes and positions of the features")
+    return shape, warnings
+
+
+def run(args: argparse.Namespace) -> dict:
+    import cadquery as cq
+
+    out = Path(args.output).resolve()
+    if out.suffix.lower() not in (".step", ".stp", ".stl"):
+        raise ValueError("--output must end with .step or .stl")
+    path = Path(args.dimensions)
+    if not path.is_file():
+        raise ValueError(f"file not found: {path}")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except ValueError as e:
+        raise ValueError(f"the dimensions file is not JSON: {e}") from e
+    if not isinstance(data, dict):
+        raise ValueError("the dimensions file must be a JSON object")
+    measured = data.get("shape") == "box" and "dimensions" in data
+    spec = from_measurement(data) if measured else data
+    shape, warnings = build(spec)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    cq.exporters.export(shape, str(out))
+    files = [out]
+    if measured:  # 丸みや深さを直して作り直せるよう、仕様を残す
+        spec_path = out.with_name(out.stem + "_spec.json")
+        spec_path.write_text(json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8")
+        files.append(spec_path)
+        if data.get("scale") != "real":
+            warnings.append(f"the size is not exact. scale: {data.get('scale')}")
+    b = shape.val().BoundingBox()
+    result = {"output_path": str(out), "size_mm": [round(v, 2) for v in (b.xlen, b.ylen, b.zlen)], "valid_solid": True}
+    if measured:
+        result |= {"spec_path": str(files[1]), "estimated_only": ["depth of each pocket"] if spec["features"] else []}
+    if warnings:
+        result["warnings"] = warnings
+    memory: dict[str, str] = {}
+    for p in files:
+        memory.update(_register(p))
+    return {**result, "path_memory": memory} if memory else result
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("dimensions")
+    ap.add_argument("--output", required=True)
+    args = ap.parse_args()
+    try:
+        print(json.dumps(run(args), ensure_ascii=False))
+        return 0
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+    except Exception as e:  # noqa: BLE001 - 原因が分かるように traceback ごと返す
+        print(f"Error: {e}\n{traceback.format_exc()}", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

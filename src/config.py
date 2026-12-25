@@ -4446,7 +4446,8 @@ def load_config(
                     '["verifier","pptx-inspect"],'
                     '["verifier",["pdf-tools","render_pdf_pages.py"]],'
                     '["verifier",["pdf-tools","read_pdf.py"]],'
-                    '["verifier",["archive-tools","list_archive.py"]]]',
+                    '["verifier",["archive-tools","list_archive.py"]],'
+                    '["verifier",["image-model-check","check_model.py"]]]',
                 ),
             )
         ),

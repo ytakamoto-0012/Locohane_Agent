@@ -27,6 +27,7 @@ the intended content given by the delegator using `Grep`/`Read`/`json_query`.
 | docx (Word) | `render_docx.py` of `docx-render` -> `analyze_image` | `read_docx.py` of `docx-read` |
 | pptx (PowerPoint) | `render_pptx.py` of `pptx-render` -> `analyze_image` | `read_pptx.py` of `pptx-read` (`inspect_pptx.py` of `pptx-inspect` by structure) |
 | pdf | `render_pdf_pages.py` of `pdf-tools` -> `analyze_image` | `read_pdf.py` of `pdf-tools` |
+| step/stl made from images or a video (CAD) | `check_model.py` of `image-model-check` -> `analyze_image` on its `output_path` | `result` of `check_model.py` must be `pass` (matching the spec is not enough) |
 
 **For outputs, the look is everything. Text extraction only supplements checking the look.**
 Even if the delegator's task text does not use words like "look" or "layout", always check with images first.
