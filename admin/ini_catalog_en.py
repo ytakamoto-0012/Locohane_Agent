@@ -1665,9 +1665,9 @@ DESCRIPTIONS: dict[str, str] = {
         'false: only one way, Edit Automatically -> Plan Mode, is allowed (only clicks in the locking direction work). Releasing Plan Mode -> Edit Automatically cannot be done by clicking the badge and always has to go through approve_plan (the user approval flow via the LLM). Change it to false as a safety valve if switching both ways causes problems.'
     ),
     'plan.auto_approve': (
-        'Whether to approve approve_plan automatically without asking the user.\n'
-        'true : when approve_plan is called, no approve/reject buttons are shown and no response is awaited; it is treated as approved on the spot. From then on, the hard block on run_script/run_script_background/execute_python_code/execute_python_code_background is released without human confirmation.\n'
-        'false (default): as before, show the approve/reject buttons and require an explicit response from the user.'
+        'Whether to approve approve_plan automatically without asking the user. With either value, write tools are blocked while the plan is not approved.\n'
+        'true (default): when approve_plan is called, no approve/reject buttons are shown and no response is awaited; it is treated as approved on the spot. From then on, the hard block on run_script/run_script_background/execute_python_code/execute_python_code_background is released without human confirmation.\n'
+        'false: show the approve/reject buttons and do not run write tools until the user approves manually. Change it to this if you want to check each plan before it runs.'
     ),
     'plan.reset_approval_on_recreate': (
         'Behavior when create_plan is called while already in the Edit Automatically (plan approved) state.\n'
@@ -1676,8 +1676,8 @@ DESCRIPTIONS: dict[str, str] = {
     ),
     'plan.reset_approval_on_new_message': (
         'Whether to reset plan_approved unconditionally to Plan Mode (unapproved) every time a new user message is received.\n'
-        'true : always reset (default, the old behavior). A safety measure that treats plan approval as scoped to "executing the plan made in response to that user message", so that abandoned old plans are not carried over to the next message.\n'
-        'false: keep the approved state across messages. Even when thinking_loop_guard reaches its retry limit and is cut off, and the user sends a new message such as "continue" to keep working on the same task, the approved plan does not have to be redone from create_plan/approve_plan. Note that the previous approval also remains when an unrelated new request is sent.'
+        'true : always reset. A safety measure that treats plan approval as scoped to "executing the plan made in response to that user message", so that abandoned old plans are not carried over to the next message.\n'
+        'false (default): keep the approved state across messages. Even when thinking_loop_guard reaches its retry limit and is cut off, and the user sends a new message such as "continue" to keep working on the same task, the approved plan does not have to be redone from create_plan/approve_plan. Note that the previous approval also remains when an unrelated new request is sent.'
     ),
     'plan.plan_approval_exempt_scripts': (
         'A whitelist of read-only scripts exempted from plan approval (Plan Mode) for run_script/run_script_background. Specify it as a Python/JSON-style list [["skill name","script file name"], ...] (trailing comma allowed). If empty, the 7 default entries below are used.\n'

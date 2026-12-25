@@ -75,8 +75,9 @@
   モデルに任意コマンド実行を許すと暴走・誤操作のリスクが高いため、汎用シェル・
   bash・npm に相当するツールは一切公開しない。コマンド実行はスキル配下に
   事前定義された `run_script`（ホワイトリスト方式）のみに限定し、書き込み系
-  ツールはすべて `create_plan`→`approve_plan` によるユーザー承認を得るまで
-  実行をブロックする。任意コード実行が可能な `execute_python_code` でも
+  ツールはすべて `create_plan`→`approve_plan` で計画が承認されるまで
+  実行をブロックする（承認は既定では自動。`[plan] auto_approve = false` でユーザーによる
+  手動承認にできる。どちらでも、計画が未承認の間は書き込めない）。任意コード実行が可能な `execute_python_code` でも
   git/npm/pip の起動とプロジェクト外への書き込みをガードで遮断し、最低限の
   破壊的操作を防いでいる。
 - **文書生成スキルの「ops JSON DSL」設計**（`skills/pptx-create`・`skills/docx-create` の
@@ -118,8 +119,8 @@
                  │   - @cl.on_message でユーザー入力を受ける      │
                  │   - astream_events でトークンをストリーム表示  │
                  │   - ツールコールを cl.Step で可視化            │
-                 │   - approve_plan の承認を                      │
-                 │     cl.AskActionMessage で確認（承認/拒否）    │
+                 │   - approve_plan は既定で自動承認。手動承認の  │
+                 │     設定なら cl.AskActionMessage で確認        │
                  └───────────────┬──────────────────────────────┘
                                  │ 実行
                  ┌───────────────▼──────────────────────────────┐
@@ -262,7 +263,7 @@ LLM は `read_skill`/`read_skill_file`/`run_script` という**ビルトイン�
 |--------|------|
 | `read_skill` | スキルの SKILL.md 本文全体を読み込む（progressive disclosure 第2段階） |
 | `read_skill_file` | skills ディレクトリ配下のファイルを読み込む（references/assets 等。progressive disclosure 第3段階） |
-| `run_script` | スキルの scripts/ 配下のスクリプトを実行する（要承認。`config.ini` で承認不要に切替可）。完了までブロックするため、タイムアウトに近い長時間実行が見込まれる場合は `run_script_background` を使う |
+| `run_script` | スキルの scripts/ 配下のスクリプトを実行する（計画の承認が必要。承認は既定では自動で、`config.ini` で手動に切替可）。完了までブロックするため、タイムアウトに近い長時間実行が見込まれる場合は `run_script_background` を使う |
 | `run_script_background` | `run_script` と同じスクリプトを起動する（要承認は同様）。完了までの間、進捗（経過秒数・途中出力）をチャットへ直接通知しながら待つため、LLM自身がポーリングする必要は無い。設定した安全上限（`[scripts].background_inline_wait_max_seconds`）を超えてもなお完了しない場合のみ `job_id` を返してターンを終える |
 | `check_script_job` / `stop_script_job` | 上記の安全上限超過フォールバック時のみ使う、ジョブの状況確認・強制終了。実行中ジョブへの連続 `check_script_job` 呼び出しは `[scripts].background_min_poll_interval_seconds` 未満の間隔だとサーバー側で拒否される |
 | `execute_python_code` | LLMが生成したPythonコードをその場で実行（要承認。`config.ini` で無効化可）。完了までブロックするため、タイムアウトに近い長時間実行が見込まれる場合は `execute_python_code_background` を使う。code内で `@N`（パスメモリ）を参照する場合は `AGENT_SRC_DIR` 環境変数経由で `path_memory.resolve()` を呼んで実パスへ展開する必要がある。実行前ガードにより `src/`・`app.py`・`config.ini`・`skills/` 等プロジェクトフォルダ配下への書き込み・削除・改名はブロックされる。書き込み先は、ユーザーが作業フォルダ（後述「作業ディレクトリの切り替え」参照）を指定していればそのフォルダ、未指定なら `default_workdir` 配下でも自セッション専用の一時領域 `_tmp_<name>` に限られる（`default_workdir` 直下への書き込みは、別セッションの誤動作を防ぐため許可しない） |
@@ -292,10 +293,13 @@ LLM は `read_skill`/`read_skill_file`/`run_script` という**ビルトイン�
 | `help` | ユーザー向けヘルプ本文（`system_prompt/help.md`）をそのまま返す |
 
 `run_script`（`run_script_background` 含む）と `execute_python_code`（`execute_python_code_background`
-含む）は書き込み系ツールのため、`create_plan`/`approve_plan` で計画がユーザー承認済み
+含む）は書き込み系ツールのため、`create_plan`/`approve_plan` で計画が承認済み
 （`cl.user_session["plan_approved"]` が True）でない限り実行できず、
-未承認の場合はエラーを返す（Plan Mode）。承認自体は `cl.AskActionMessage` による
-✅承認/🚫拒否ボタンで行い、タイムアウト時は安全側（拒否）に倒す。`execute_python_code`
+未承認の場合はエラーを返す（Plan Mode）。承認自体は、既定（`config.ini` の
+`[plan] auto_approve = true`）では `approve_plan` が呼ばれた時点で自動的に行われ、そのまま実行に進む。
+`false` に変えると、`cl.AskActionMessage` による✅承認/🚫拒否ボタンでユーザーが手動で承認する形になり、
+タイムアウト時は安全側（未承認）に倒す。自動承認でも「計画を立ててから書き込む」手順へ
+ツール側のブロックで導くため、低パラメータモデルが計画なしにいきなり書き込みを始めるのを防げる。`execute_python_code`
 （`execute_python_code_background` 含む）は `config.ini` の `[scripts] code_execution_enabled`
 でツール自体を無効化できる。
 
@@ -1998,7 +2002,7 @@ python -m src.vector_db.ingest --instance default --collection manuals --rebuild
 LLM へ返すツール `show_cad_viewer`（`src/tools/cad_viewer.py`）がある。「この面に穴を開けて」「この辺を丸めて」のように
 形の一部を指して指示したいときや、CAD ファイルの中身を見たいときに使う。
 
-**計画の承認**: ビューアは計画の承認（`create_plan`/`approve_plan`）の後だけ開く（ファイルを見せるだけでも）。右のパネルの AI が
+**計画の承認**: ビューアは計画の承認（`create_plan`/`approve_plan`。既定では自動承認）の後だけ開く（ファイルを見せるだけでも）。右のパネルの AI が
 `Write`・`Edit`・スキル（`run_script` 等）を使うので、開いてから「Plan Mode なので書けない」で止まらないようにするため。承認が無いと
 `Error: the 3D viewer opens only after the plan has been approved ...` を返し、メインの AI は「3D ビューアを開いて〜する」計画を出して承認を得る。
 
@@ -3029,7 +3033,7 @@ Claude Code から `/tune-prompt system_prompt` のように実行する。
 | `[subagent]` | `background_progress_push_interval_seconds` | 待機中、人間向けに経過秒数・反復回数・進捗メモをチャットへ直接送る間隔（秒）。最初の表示以後は、今している動作（【思考中】等）が変わったら間隔を待たずに書き換える（最短1秒空ける） | `SUBAGENT_BACKGROUND_PROGRESS_PUSH_INTERVAL_SECONDS` |
 | `[subagent]` | `background_llm_timeout_max_retries` | 実行中のLLM呼び出しがタイムアウトした場合、モデルを再構築して同じ反復を再試行する最大回数 | `SUBAGENT_BACKGROUND_LLM_TIMEOUT_MAX_RETRIES` |
 | `[subagent]` | `agent_type_run_script_allowlist` | `dispatch_agent`の`agent_type`ごとに`run_script`で呼べるスキル/スクリプトを絞り込むホワイトリスト（`[[agent_type, 対象], ...]`形式、対象は`"スキル名"`または`["スキル名","スクリプトファイル名"]`、空欄なら既定19件。登録がある`agent_type`は`{{skills}}`の一覧も登録スキルのみに絞られる（絞り込みたくない場合は`{{skills}}`の代わりに`{{all_skills}}`を使う）） | `SUBAGENT_AGENT_TYPE_RUN_SCRIPT_ALLOWLIST` |
-| `[user_response_timeouts]` | `approval_seconds` | `approve_plan`／`run_script`・`execute_python_code`の個別実行確認でユーザー応答を待つ秒数。`0`で無期限待ち | `APPROVAL_TIMEOUT_SECONDS` |
+| `[user_response_timeouts]` | `approval_seconds` | `approve_plan`／`run_script`・`execute_python_code`の個別実行確認でユーザー応答を待つ秒数。`0`で無期限待ち。`approve_plan`については`[plan] auto_approve = false`（手動承認）のときだけ使う | `APPROVAL_TIMEOUT_SECONDS` |
 | `[user_response_timeouts]` | `ask_user_question_seconds` | `AskUserQuestion`（自由記述質問。`labels`省略時は単一入力、指定時は複数項目フォーム）でユーザー応答を待つ秒数。`0`で無期限待ち | `ASK_USER_QUESTION_TIMEOUT_SECONDS` |
 | `[user_response_timeouts]` | `ask_user_choice_seconds` | `ask_user_choice`（選択肢質問）でユーザー応答を待つ秒数。`0`で無期限待ち | `ASK_USER_CHOICE_TIMEOUT_SECONDS` |
 | `[user_response_timeouts]` | `show_cad_viewer_seconds` | 以前の 3D ビューアの待ち時間。`[cad_viewer] timeout_seconds` が無いときだけ使う（config.ini からは外した）。環境変数 `SHOW_CAD_VIEWER_TIMEOUT_SECONDS` は、`CAD_VIEWER_TIMEOUT_SECONDS` が無ければ config.ini の `timeout_seconds` より優先する | `SHOW_CAD_VIEWER_TIMEOUT_SECONDS` |
@@ -3070,7 +3074,7 @@ Claude Code から `/tune-prompt system_prompt` のように実行する。
 | `[plan]` | `allow_badge_unlock` | Plan Mode バッジの双方向切り替えを許可するか | `PLAN_ALLOW_BADGE_UNLOCK` |
 | `[plan]` | `reset_approval_on_recreate` | 承認済み（Edit Automatically）状態で`create_plan`を再度呼んだ際、`plan_approved`を無条件でリセットしてPlan Modeへ戻すか。`false`なら承認状態を維持したままstepsだけ差し替える | `PLAN_RESET_APPROVAL_ON_RECREATE` |
 | `[plan]` | `reset_approval_on_new_message` | 新しいユーザーメッセージを受け取るたびに`plan_approved`を無条件でリセットしてPlan Modeへ戻すか。`false`なら承認状態をメッセージをまたいで維持する（`thinking_loop_guard`のリトライ上限到達後、ユーザーが続行メッセージを送っても再承認が不要になる） | `PLAN_RESET_APPROVAL_ON_NEW_MESSAGE` |
-| `[plan]` | `auto_approve` | `approve_plan`呼び出し時にユーザーへの承認/却下確認を一切行わず自動承認するか（`false`が既定。書き込み系ツールが人の確認なしに実行されるため、無人自動化用途以外での使用は推奨しない） | `PLAN_AUTO_APPROVE` |
+| `[plan]` | `auto_approve` | `approve_plan`呼び出し時に計画を自動承認するか。`true`（同梱の`config.ini`の既定）なら確認を挟まずそのまま実行に進む。`false`にすると承認/拒否ボタンを表示し、ユーザーが手動で承認するまで書き込み系ツールを実行しない。どちらでも、計画が未承認の間は書き込み系ツールがブロックされる（キー自体が無いときは`false`として扱う） | `PLAN_AUTO_APPROVE` |
 | `[plan]` | `plan_approval_exempt_scripts` | `run_script`/`run_script_background`の計画承認（Plan Mode）を免除する読み取り専用スクリプトのホワイトリスト（`[["スキル名","スクリプトファイル名"], ...]`形式、空欄なら既定7件）。免除は承認のみで、`[main_agent_tool_guard]`によるメインエージェントからの直接呼び出し制限は別枠 | `PLAN_APPROVAL_EXEMPT_SCRIPTS` |
 | `[default_workdir]` | `dir` | エージェントの既定の作業ディレクトリのベース。実際の書き込み・`run_script`のcwdはこの配下の自セッション専用サブディレクトリ`_tmp_<name>`に限定される（`dir`直下への書き込みは許可されない） | `DEFAULT_WORKDIR` |
 | `[default_workdir]` | `allow_sandbox_dir` | セッション分離の外側で常時書き込みを許可する追加ディレクトリのリスト（`[{"dir": "パス", "allow_entries": [["スキル名","スクリプトファイル名"], "execute_python_code", ...]}, ...]`形式）。対象は書き込みサンドボックスガードを持つ `run_script`/`run_script_background`・`execute_python_code`/`execute_python_code_background`・`Write`/`Edit`（以前は `run_script` 系だけで、`execute_python_code` 等は登録しても止められていた）。`allow_entries` にはツール名（同期版の名前はバックグラウンド版にも効く）か `[スキル名, スクリプトファイル名]`（そのスクリプトだけ）を書く。各要素の`allow_entries`を空リストにすると、対象を問わずそのディレクトリへ無制限に書き込み可能になる。登録したディレクトリはスレッドを問わず常時書き込み可能になる点に注意（既定は空リストで無効） | `ALLOW_SANDBOX_DIR` |

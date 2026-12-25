@@ -52,8 +52,9 @@ Name origin: **Lo**cal (local environment) + 小羽 (**cohane**, a Japanese name
 It is designed for **specialized work where mistakes are not acceptable**, such as engineering design.
 So rather than raw AI capability, it puts "**getting the same result every time (reproducibility)**" first.
 
-- Work that can change files, such as writing or running scripts, **shows a plan first and proceeds only after you approve it**
-  (automatic approval can also be configured).
+- Work that can change files, such as writing or running scripts, **starts by making a plan and showing it to you**.
+  By default the plan is approved automatically and the work goes straight on. By changing a setting, you can instead
+  review each plan and approve it manually before it runs.
 - The AI is not given a way to run arbitrary commands (such as a general-purpose shell). It can only run the scripts of
   prepared skills and Python code with safety guards.
 - The AI never rewrites its own skills during a conversation with a user. Skills that users create are "draft skills"
@@ -213,10 +214,14 @@ Attach files to the chat or specify them with the working folder below.
 
 If you get stuck, ask "**How do I use this?**" and it shows an explanation.
 
-### Review and approve the plan
+### Check the plan
 
 For work that creates or changes files, a checklist-style **plan** is shown before starting.
-Review it and press "Approve" to start. Press "Reject" and nothing is changed.
+By default the plan is approved automatically and the work starts right away.
+
+If you want to check each plan before it runs, an administrator can change the setting (`[plan] auto_approve = false` in
+`config.ini`) so that "Approve" and "Reject" buttons are shown for each plan. Press "Approve" to start; press "Reject" and
+nothing is changed.
 
 ### Choose the working folder
 
