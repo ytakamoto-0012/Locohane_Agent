@@ -10,6 +10,8 @@ src/context_compaction.py（会話履歴の自動要約・圧縮）と src/main_
 
 from __future__ import annotations
 
+from collections import Counter
+
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 
 from .memory_recall import is_recall_message
@@ -65,9 +67,11 @@ def _safe_cut_points(messages: list[BaseMessage]) -> list[int]:
     """`messages[:境界]` が自己完結する（未処理の tool_call を含まない）
     スライス境界を、昇順で列挙する。
 
-    先頭から走査し、各インデックス i で「発行済み tool_call id の集合」と
-    「返却済み ToolMessage id の集合」が一致している（＝未処理のツール
-    呼び出しが無い）状態になった時点の**スライス境界 i+1**を候補にする。
+    先頭から走査し、結果の返っていない tool_call が無くなった時点の
+    **スライス境界 i+1**を候補にする。未処理の呼び出しは id ごとの件数で数える
+    （推論サーバーによっては "call_0" や空文字の id を毎回使い回すため、
+    これまでに見た id の集合どうしを比べると、2回目以降の呼び出しを
+    処理済みと誤認する。対応する AIMessage の無い ToolMessage は無視する）。
     境界を message[i] の直後、つまり i+1 にするのが重要で、安全になった
     直後の message[i] 自身（多くの場合は直前の ToolMessage）を境界に
     そのまま使うと、その ToolMessage だけが `messages[:境界]` から漏れて
@@ -84,20 +88,22 @@ def _safe_cut_points(messages: list[BaseMessage]) -> list[int]:
         昇順のスライス境界。先頭（境界0、何も含まない）は自明に安全なため
         常に含む。
     """
-    issued_ids: set[str] = set()
-    done_ids: set[str] = set()
+    pending: Counter[str] = Counter()
     points: list[int] = [0]
 
     for i, m in enumerate(messages):
         # ToolMessage が返ってきた → 対応する tool_call が完了
         if isinstance(m, ToolMessage):
-            done_ids.add(m.tool_call_id)
+            if pending[m.tool_call_id] > 1:
+                pending[m.tool_call_id] -= 1
+            else:
+                del pending[m.tool_call_id]
         # AIMessage が tool_calls を発行 → 未完了としてマーク
         if isinstance(m, AIMessage) and getattr(m, "tool_calls", None):
             for tc in m.tool_calls:
-                issued_ids.add(tc.get("id", ""))
+                pending[tc.get("id") or ""] += 1
         # 現在の位置で未処理の tool_call が無い → message[i] を含めた境界 i+1 が安全
-        if issued_ids == done_ids:
+        if not pending:
             points.append(i + 1)
     return points
 

@@ -243,6 +243,9 @@ def iter_text_lines(path: Path, encoding: str, max_line_chars: int = STREAM_MAX_
             if not rest:
                 yield line
                 return
+            if rest == "\n":  # ちょうど max_line_chars 文字の行（切っていない）
+                yield line
+                continue
             while rest and not rest.endswith("\n"):
                 rest = f.readline(max_line_chars)
             yield line + "…"
