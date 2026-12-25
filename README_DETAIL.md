@@ -726,16 +726,32 @@ llama-server --model C:\path\to\model.gguf --alias local-model --host 127.0.0.1 
   `[llm]` 側で値を指定した場合はリクエストごとにその値が優先される（未指定＝空欄の項目のみ
   llama-server 起動時の既定値が使われる）。
 
-#### Qwen3.6-35B-A3B のお勧め設定（llama.cpp）
+#### 推奨スペックとモデルのお勧め設定
 
-Locohane で使うモデルとして、Qwen3.6-35B-A3B（unsloth の GGUF・`UD-IQ2_XXS` 量子化）を llama-server で動かすときの
-お勧め設定。想定する PC のスペックは次のとおり。
+Locohane を動かす PC のスペックと、それに合うモデルの目安（開発時に使用している GPU は RTX 5060 Ti 16GB）。
+35B-A3B のモデルは unsloth の GGUF を使う。
 
-| 構成 | RAM | VRAM（GPU の専用メモリ） |
-|------|-----|-------------------------|
-| 最低構成 | 32GB | 16GB |
-| 推奨構成 | 48GB | 16GB |
-| 推奨構成 | 64GB | 8GB |
+| 構成 | RAM | VRAM（GPU の専用メモリ） | 推論サーバー | モデル |
+|------|-----|-------------------------|--------------|--------|
+| 最低 | 32GB | 16GB | llama.cpp | Qwen3.6-35B-A3B-UD-IQ2_XXS |
+| 推奨 | 48GB | 16GB | llama.cpp | Qwen4-35B-A3B-UD-IQ3_XXS |
+| 推奨 | 64GB | 8GB | llama.cpp | Qwen4-35B-A3B-UD-IQ3_XXS |
+| 推奨（ナレッジも使う） | 64GB | 16GB | Strata | Qwen4-35B-A3B-UD-IQ3_XXS |
+| 推奨（Qwen3.8-Flash-Next を使う） | 96GB | 16GB | Strata | Qwen3.8-Flash-Next |
+
+Strata を使う 2 つの構成では、チャット用のモデルに加えて、埋め込みモデル Nemotron-3.5-Embed-1B-Q8_0（mmproj 付き）を
+llama-server ですべて CPU で動かせる。文書のページを画像としても検索できる（Vision 対応の）高精度なナレッジを使える。
+RAM 96GB の構成なら、3D ビューアで CAD モデルも余裕をもって扱える。
+
+```cmd
+llama-server.exe --port 12440 --model D:\models\Nemotron-3.5-Embed-1B-Q8_0.gguf --mmproj D:\models\mmproj-Nemotron-3.5-Embed-1B-BF16.gguf --alias nemotron-3.5-embed-1b --embedding --pooling mean --device none --n-gpu-layers 0 --parallel 4 --kv-unified --ctx-size 8192 --batch-size 8192 --ubatch-size 8192
+```
+
+- `--device none --n-gpu-layers 0` で GPU を使わず、VRAM をチャット用のモデルに残す。
+- `config.ini` の設定は「ベクターDB」の「埋め込みサーバーの準備と設定」「ページを画像として取り込む（image_input）」を参照。
+
+llama.cpp で Qwen3.6-35B-A3B-UD-IQ2_XXS（最低構成）を動かすときのお勧め設定は次のとおり。Qwen4-35B-A3B-UD-IQ3_XXS では、
+`--model` と `--mmproj` を Qwen4 のファイルに替える（分割された GGUF は `-00001-of-` のファイルを指定する）。
 
 ```
   --port 8080
@@ -930,18 +946,18 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 365 ^
 | ツール | 内容 |
 |--------|------|
 | ClaudeCode | Claude Pro Plan |
-| QwenCode | llama-server（ローカル）+ Qwen3.6-35B-A3B |
+| QwenCode | Strata（ローカル）+ Qwen4-35B-A3B-UD-IQ3_XXS |
 
 ### OS / ハードウェア
 
 - OS: Windows 11
 - CPU: Intel(R) Core(TM) Ultra 5 225（10コア / 10論理プロセッサ、ベース3.30GHz）
-- メモリ: 32GB
+- メモリ: 96GB
 - GPU: NVIDIA GeForce RTX 5060 Ti（専用GPUメモリ 16.0GB）
 
 ### llama-server 起動コマンド例
 
-上記ハードウェアに合わせて以下の引数で `llama-server` を起動している。
+以前、上記の GPU で Qwen3.6-35B-A3B を `llama-server` で動かしていたときの引数。
 
 ```
   --model .\models\unsloth\Qwen3.6-35B-A3B-GGUF\Qwen3.6-35B-A3B-UD-Q4_K_M.gguf

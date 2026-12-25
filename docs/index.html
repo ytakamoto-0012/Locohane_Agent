@@ -309,19 +309,22 @@
       <p class="section-lead">
         必要なもの：Windows（Windows 11 で動作確認）、Python 3.11 の仮想環境、OpenAI 互換エンドポイントを提供する推論サーバー
         （<a href="https://github.com/ggml-org/llama.cpp">llama.cpp</a> の <code>llama-server</code>・vLLM・Strata などで確認済み）とモデルファイル。GPU 推奨
-        （開発者は RTX 5060 Ti 16GB + Qwen3.6-35B-A3B で確認）。
+        （開発時に使用している GPU は RTX 5060 Ti 16GB）。
       </p>
-      <h3>PC のスペックの目安（Qwen3.6-35B-A3B を llama.cpp で動かす場合）</h3>
-      <div class="table-wrap" style="margin-bottom:36px">
+      <h3>PC のスペックの目安</h3>
+      <div class="table-wrap" style="margin-bottom:16px">
         <table>
-          <thead><tr><th>構成</th><th>RAM</th><th>VRAM（GPU の専用メモリ）</th></tr></thead>
+          <thead><tr><th>構成</th><th>RAM</th><th>VRAM（GPU の専用メモリ）</th><th>推論サーバー</th><th>モデル</th></tr></thead>
           <tbody>
-            <tr><td>最低構成</td><td>32GB</td><td>16GB</td></tr>
-            <tr><td>推奨構成</td><td>48GB</td><td>16GB</td></tr>
-            <tr><td>推奨構成</td><td>64GB</td><td>8GB</td></tr>
+            <tr><td>最低</td><td>32GB</td><td>16GB</td><td>llama.cpp</td><td>Qwen3.6-35B-A3B-UD-IQ2_XXS</td></tr>
+            <tr><td>推奨</td><td>48GB</td><td>16GB</td><td>llama.cpp</td><td>Qwen4-35B-A3B-UD-IQ3_XXS</td></tr>
+            <tr><td>推奨</td><td>64GB</td><td>8GB</td><td>llama.cpp</td><td>Qwen4-35B-A3B-UD-IQ3_XXS</td></tr>
+            <tr><td>推奨（ナレッジも使う）</td><td>64GB</td><td>16GB</td><td>Strata</td><td>Qwen4-35B-A3B-UD-IQ3_XXS</td></tr>
+            <tr><td>推奨（Qwen3.8-Flash-Next を使う）</td><td>96GB</td><td>16GB</td><td>Strata</td><td>Qwen3.8-Flash-Next</td></tr>
           </tbody>
         </table>
       </div>
+      <p style="margin-bottom:36px">Strata を使う 2 つの構成では、埋め込みモデル Nemotron-3.5-Embed-1B-Q8_0（mmproj 付き）も llama-server ですべて CPU で動かせ、Vision 対応の高精度なナレッジを使えます。RAM 96GB の構成なら、CAD モデルも余裕をもって扱えます。</p>
       <div class="steps">
         <div class="step">
           <h3>Python 環境を指定して依存パッケージを入れる</h3>
@@ -333,7 +336,7 @@ python -m pip install -r requirements.txt</code></pre>
           <h3>推論サーバーを起動する</h3>
           <p>例：llama-server（<code>http://localhost:8080/v1</code> で待ち受け）</p>
 <pre><code>llama-server --model C:\path\to\model.gguf --alias local-model --host 127.0.0.1 --port 8080 -c 8192</code></pre>
-          <p>Qwen3.6-35B-A3B を使う場合は<a href="https://github.com/ytakamoto-0012/Locohane_Agent/blob/main/README_DETAIL.md#qwen36-35b-a3b-のお勧め設定llamacpp">お勧め設定</a>を参照してください。</p>
+          <p>モデルごとの起動設定は<a href="https://github.com/ytakamoto-0012/Locohane_Agent/blob/main/README_DETAIL.md#推奨スペックとモデルのお勧め設定">お勧め設定</a>を参照してください。</p>
         </div>
         <div class="step">
           <h3>管理ツールのログイン情報を用意する</h3>

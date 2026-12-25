@@ -12,6 +12,12 @@
 
 ## [Unreleased]
 
+### 変更
+
+- README・README_DETAIL.md・紹介ページの PC のスペックの目安を、現在使っているモデルに合わせて見直しました。最低構成は
+  Qwen3.6-35B-A3B-UD-IQ2_XXS のまま、推奨構成は Qwen4-35B-A3B-UD-IQ3_XXS とし、Strata を使う構成（Qwen3.8-Flash-Next を含む）と、
+  埋め込みモデル Nemotron-3.5-Embed-1B を CPU で動かす起動例を加えました。
+
 ## [0.17.3] - 2026-12-25
 
 ### 追加
