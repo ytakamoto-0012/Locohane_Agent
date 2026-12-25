@@ -993,7 +993,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 365 ^
 | `docx-edit` | `skills/` | スクリプト実行を伴う | 既存docxの編集（検索置換、画像挿入・サイズ変更、Track Changes/変更履歴の付与・確定・却下を含む。画像トリミングは非対応）。 |
 | `docx-render` | `skills/` | スクリプト実行を伴う | Word文書ページの画像化（レイアウト・表・画像配置・強調表現の視覚把握）。 |
 | `excel-read` | `skills/` | スクリプト実行を伴う | xlsx/xls/xlsmの読込専用（シート一覧・セルデータ・画像有無）。 |
-| `excel-edit` | `skills/` | コード実行を伴う | xlsx/xlsmの新規作成・編集。`execute_python_code` で openpyxl を直接書き、補助モジュール `xlkit`（見出し・罫線・縞模様・列幅・折り返し・グループ列の結合、保存時のフォント名と折返し行の高さ、バックアップと点検）を import する。グラフ・画像追加・条件付き書式・データ検証も openpyxl で書く（画像トリミングは非対応）。 |
+| `excel-edit` | `skills/` | コード実行を伴う | xlsx/xlsmの新規作成・編集。`execute_python_code` で openpyxl を直接書き、補助モジュール `xlkit`（見出し・罫線・縞模様・値の種類に合わせた配置・合計行・列幅・折り返し・グループ列の結合、グラフの作成と体裁、保存時のフォント名と行の高さ、バックアップと点検）を import する。画像追加・条件付き書式・データ検証も openpyxl で書く（画像トリミングは非対応）。 |
 | `excel-recalc` | `skills/` | スクリプト実行を伴う | xlsx/xlsm/xlsの数式再計算・エラーセル検出。 |
 | `excel-vba-read` | `skills/` | スクリプト実行を伴う | xlsm/xlsのVBAマクロコードの読み込み専用。 |
 | `excel-vba-edit` | `skills/` | スクリプト実行を伴う | xlsmのVBAマクロコードの追加/上書き/削除・実行。 |

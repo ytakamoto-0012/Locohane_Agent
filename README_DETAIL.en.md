@@ -979,7 +979,7 @@ The SKILL.md files, references and script messages of the bundled skills are wri
 | `docx-edit` | `skills/` | Runs scripts | Editing existing docx (find/replace, inserting and resizing images, adding/accepting/rejecting Track Changes. Cropping images is not supported). |
 | `docx-render` | `skills/` | Runs scripts | Rendering Word document pages as images (visually grasping layout, tables, image placement and emphasis). |
 | `excel-read` | `skills/` | Runs scripts | xlsx/xls/xlsm read-only (sheet list, cell data, whether there are images). |
-| `excel-edit` | `skills/` | Runs code | Creating/editing xlsx/xlsm by writing openpyxl code with `execute_python_code` and importing the helper `xlkit` (header, borders, banding, column widths, wrapping, merging group columns; the font name and wrapped row heights set on save, backup and checks). Charts, added images, conditional formatting and data validation are plain openpyxl too (cropping images is not supported). |
+| `excel-edit` | `skills/` | Runs code | Creating/editing xlsx/xlsm by writing openpyxl code with `execute_python_code` and importing the helper `xlkit` (header, borders, banding, alignment by value type, total row, column widths, wrapping, merging group columns; charts and their style; the font name and row heights set on save, backup and checks). Added images, conditional formatting and data validation are plain openpyxl too (cropping images is not supported). |
 | `excel-recalc` | `skills/` | Runs scripts | Recalculating formulas of xlsx/xlsm/xls, detecting error cells. |
 | `excel-vba-read` | `skills/` | Runs scripts | Reading VBA macro code of xlsm/xls only. |
 | `excel-vba-edit` | `skills/` | Runs scripts | Adding/overwriting/deleting and running VBA macro code of xlsm. |
