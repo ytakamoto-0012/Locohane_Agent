@@ -72,9 +72,10 @@ def _to_resizable(img: Image.Image) -> Image.Image:
 
 
 def image_open_error(path: str | Path) -> str | None:
-    """画像として開けない（壊れている・空・中身が別の形式）理由。開ければ None。"""
+    """画像として開けない（壊れている・途中で切れている・空・中身が別の形式）理由。開ければ None。"""
     try:
-        with Image.open(path):
+        with Image.open(path) as img:
+            img.load()  # open() はヘッダーしか読まない。コピーの途中で切れた画像は、中身まで読まないと分からない
             return None
     except Exception as e:  # noqa: BLE001 - 壊れた画像は形式ごとにさまざまな例外になる
         return f"{type(e).__name__}: {e}"

@@ -23,13 +23,13 @@ from . import _state
 from ._dispatch_agent_job import _SUBAGENT_MESSAGE_AUTHOR, _DispatchAgentJob, _finalize_dispatch_agent_job_result
 from ._dispatch_agent_job import _format_activity, _purge_stale_dispatch_agent_jobs, _run_dispatch_agent_job
 from ._dispatch_agent_job import _wait_next_progress_push
-from ._file_tools_common import glob_regex, is_link_dir, normalize_glob
+from ._file_tools_common import glob_regex, glob_variants, is_link_dir, normalize_glob
 from ._file_tools_limits import Deadline, current_limits
 from ._path_memory_helpers import _resolve_path_memory_tokens_in_text
 from ._safe_path import _resolve_file_tools_path
 from ._workdir import _search_excluded_tmp_dir_names, _resolve_workdir
 from .dispatch_agent import _task_with_orchestrator_skill_hint, _task_with_plan_hint, _task_with_work_dir_hint
-from .glob_tool import GLOB_PATTERN_ERRORS, _expand_braces, glob_pattern_error_message
+from .glob_tool import GLOB_PATTERN_ERRORS, glob_pattern_error_message
 from .thread_notes import write_thread_note
 from .write_scratch_note import sanitize_run_id
 from ..subagent import is_llm_unreachable_result, is_truncated_result
@@ -178,7 +178,7 @@ def _list_target_files(base: Path, pattern: str) -> list[Path]:
     seen: set[Path] = set()
     files: list[Path] = []
     deadline = Deadline(current_limits().search_time_limit_seconds)
-    for expanded in _expand_braces(pattern.replace("\\", "/")):
+    for expanded in glob_variants(pattern.replace("\\", "/")):
         subfolders = _is_subfolder_pattern(expanded)
         if Path(expanded).is_absolute() or Path(expanded).drive:
             # pathlib の glob と同じエラー（呼び出し側が「パターンにはファイル名だけを書く」ヒントを付ける）

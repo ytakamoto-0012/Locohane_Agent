@@ -96,7 +96,9 @@ def _read_keeping_format(path: Path) -> tuple[str, str, str]:
 
 def _any_newline_pattern(old: str) -> re.Pattern:
     """old（改行は \\n）に、どの改行（\\r\\n・\\r・\\n）で書かれていても一致する正規表現。"""
-    return re.compile("(?:\r\n|\r|\n)".join(re.escape(part) for part in old.split("\n")))
+    # "\r" は後ろに "\n" が無いときだけ1つの改行とみなす。無条件に許すと、1つの "\r\n" が「\r と \n の2つの改行」にも
+    # 一致し、old の中の空行（"\n\n"）が別の場所の普通の改行に当たって、違う行を書き換える。
+    return re.compile("(?:\r\n|\r(?!\n)|\n)".join(re.escape(part) for part in old.split("\n")))
 
 
 def _normalize_newlines(text: str) -> str:

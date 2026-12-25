@@ -11,7 +11,7 @@ import os
 import re
 
 from ._duplicate_guard import _check_file_tools_duplicate, mtime_ns
-from ._file_tools_common import expand_braces as _expand_braces, format_size, looks_binary, read_text_with_fallback, split_text_lines, suggest_similar_dir
+from ._file_tools_common import format_size, glob_variants, looks_binary, read_text_with_fallback, split_text_lines, suggest_similar_dir
 from ._file_tools_limits import Deadline, FileToolsLimits, current_limits
 from ._path_memory_helpers import _dedupe_paths_with_path_memory, _register_path_memory, suggest_from_path_memory
 from ._safe_path import _resolve_file_tools_path
@@ -191,7 +191,7 @@ def glob_search(
     name_patterns: list[str] = []
     dirs_only = True
     stripped_recursive = False
-    for expanded_pattern in _expand_braces(pattern):
+    for expanded_pattern in glob_variants(pattern):
         name_pattern, only_dirs, stripped = _direct_child_pattern(expanded_pattern)
         if name_pattern not in name_patterns:
             name_patterns.append(name_pattern)

@@ -99,10 +99,12 @@ def glob_regex(pattern: str) -> re.Pattern[str]:
             out.append("[^/]")
         elif c == "[" and pattern.find("]", i + 2) != -1:
             j = pattern.find("]", i + 2)
-            inner = pattern[i + 1 : j]
+            inner = pattern[i + 1 : j].replace("\\", "\\\\")
             if inner.startswith("!"):
                 inner = "^" + inner[1:]
-            out.append("[" + inner.replace("\\", "\\\\") + "]")
+            elif inner.startswith("["):  # glob_variants が作る `[[]`（ただの `[`）
+                inner = "\\" + inner
+            out.append("[" + inner + "]")
             i = j + 1
             continue
         else:
@@ -130,6 +132,16 @@ def expand_braces(pattern: str) -> list[str]:
     prefix, options, rest = pattern[: match.start()], match.group(1).split(","), pattern[match.end() :]
     # 組み合わせた全体をもう一度展開する（_BRACE_GROUP_RE は一番内側の括弧に一致するので、入れ子の外側が残る）。
     return list(dict.fromkeys(x for opt in options for x in expand_braces(f"{prefix}{opt}{rest}")))
+
+
+def glob_variants(pattern: str) -> list[str]:
+    """pattern をブレース展開し、`[` を含むものには `[` をただの文字とみなしたパターンも足す。
+
+    `report[1].pdf`（ブラウザーが重複したダウンロードに付ける名前）のような実在のファイル名をそのまま渡すと、
+    `[1]` が「1 という1文字」と解釈されて一致せず、「ファイルが無い」と誤って結論させていた。
+    """
+    expanded = expand_braces(pattern)
+    return list(dict.fromkeys([*expanded, *(p.replace("[", "[[]") for p in expanded)]))
 
 
 def split_text_lines(text: str) -> list[str]:

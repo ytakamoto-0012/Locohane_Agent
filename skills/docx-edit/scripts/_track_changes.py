@@ -264,7 +264,7 @@ def _remove_move_ranges(doc) -> None:
 _FORMAT_CHANGE_TAGS = ("w:rPrChange", "w:pPrChange", "w:tblPrChange", "w:trPrChange", "w:tcPrChange", "w:sectPrChange",
                        "w:tblGridChange", "w:tblPrExChange")
 # 変更前の書式に含まれず、却下しても今のものを残す子要素
-_KEPT_ON_FORMAT_REJECT = ("w:rPr", "w:sectPr", "w:ins", "w:del", "w:headerReference", "w:footerReference")
+_KEPT_ON_FORMAT_REJECT = ("w:rPr", "w:sectPr", "w:ins", "w:del", "w:moveFrom", "w:moveTo", "w:headerReference", "w:footerReference")
 
 
 def _resolve_format_changes(doc, *, accept: bool) -> int:

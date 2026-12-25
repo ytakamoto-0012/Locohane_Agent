@@ -181,6 +181,7 @@ export function CadStepPanel({ data, selection, attributeEdits, onAttributeEdits
                     />
                     {typeof row.value === 'number' ? (
                       <NumberAttrInput
+                        key={productName ?? ''} // 打ちかけの文字を、別の製品を選んだときに持ち越さない
                         row={row}
                         placeholder={t('cad.side.attrValue')}
                         onCommit={(next) => setRows(rows.map((r, k) => (k === i ? next : r)))}

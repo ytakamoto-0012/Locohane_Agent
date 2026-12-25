@@ -14,9 +14,9 @@ import regex
 
 from ._duplicate_guard import _check_file_tools_duplicate
 from ._file_tools_common import (
-    expand_braces,
     format_size,
     glob_regex,
+    glob_variants,
     is_link_dir,
     looks_binary,
     normalize_glob,
@@ -108,7 +108,7 @@ class _Walk:
         # どの階層の tests の中にも一致する）。以前は `**/*.py` をファイル名と比べて何にも一致せず、
         # 「一致なし」と誤って結論させていた。
         # `*.{ts,tsx}` は Glob と同じくシェル風の選択として展開する（展開しないと1件も一致しない）
-        globs = [g for g in map(normalize_glob, expand_braces(glob)) if g]
+        globs = [g for g in map(normalize_glob, glob_variants(glob)) if g]
         self.glob_matchers = [(g, glob_regex(g) if "/" in g else None) for g in globs]
         self.exclude_names = exclude_names
         self.exclude_paths = exclude_paths

@@ -107,7 +107,10 @@ def suggest_work_dirs(text: str, limit: int = MAX_SUGGESTIONS) -> list[str]:
     cut = max(text.rfind(c) for c in seps)
     if cut >= 0:
         parent_text, keyword = text[: cut + 1], text[cut + 1 :]
-        parent = Path(parent_text).expanduser()
+        try:
+            parent = Path(parent_text).expanduser()
+        except RuntimeError:  # `~名前/` のホームフォルダが分からない
+            return []
         if not parent.is_absolute() or not parent.is_dir():
             return []
         subdirs = _list_subdirs(parent)

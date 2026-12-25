@@ -351,6 +351,11 @@ def _build_callout(node: _Node, styles: dict[str, ParagraphStyle], accent: color
     if not inner:
         return None
     table = Table([[f] for f in inner], colWidths=[avail_width], splitInRow=1)
+    # 表のセルは中身の前後の空き（spaceBefore/After）を捨てるので、ブロックどうしの空きは行の下の余白で付ける
+    gaps = [
+        ("BOTTOMPADDING", (0, i), (-1, i), above.getSpaceAfter() + below.getSpaceBefore())
+        for i, (above, below) in enumerate(zip(inner, inner[1:]))
+    ]
     table.setStyle(
         TableStyle(
             [
@@ -360,6 +365,7 @@ def _build_callout(node: _Node, styles: dict[str, ParagraphStyle], accent: color
                 ("RIGHTPADDING", (0, 0), (-1, -1), 10),
                 ("TOPPADDING", (0, 0), (-1, -1), 0),
                 ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+                *gaps,
                 ("TOPPADDING", (0, 0), (-1, 0), 8),
                 ("BOTTOMPADDING", (0, -1), (-1, -1), 8),
                 ("VALIGN", (0, 0), (-1, -1), "TOP"),
