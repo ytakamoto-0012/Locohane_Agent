@@ -278,4 +278,7 @@ class Supervisor:
         """管理ツール終了時に、子プロセスとして起動した全インスタンスを止める（[admin].stop_apps_on_exit用）。"""
         with self._lock:
             for name in list(self._processes.keys()):
-                self.stop(name)
+                try:
+                    self.stop(name)
+                except Exception:  # noqa: BLE001 - 1つを止められなくても、残りのインスタンスは止める
+                    logger.exception("Failed to stop instance %r.", name)

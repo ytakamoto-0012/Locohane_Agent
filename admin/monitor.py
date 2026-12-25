@@ -645,6 +645,8 @@ def _parse_log_entries(path: Path, *, admin: bool = False) -> list[dict]:
 
 def _parse_log_entries_uncached(path: Path, *, admin: bool = False) -> list[dict]:
     entries: list[dict] = []
+    # 複数行の本文は最後にまとめて連結する（1行ずつ足すと、行数の多いエントリで行数の二乗の時間がかかる）。
+    bodies: list[list[str]] = []
     line_re = _ADMIN_LOG_LINE_RE if admin else _LOG_LINE_RE
     for line in _read_lines(path):
         line = line.rstrip("\n")
@@ -655,14 +657,17 @@ def _parse_log_entries_uncached(path: Path, *, admin: bool = False) -> list[dict
                 "thread_id": None if admin or m.group(2) == "-" else m.group(2),
                 "level": m.group(3),
                 "logger": m.group(4),
-                "message": m.group(5),
+                "message": "",
                 "file": path.name,
             }
             if admin:
                 entry["thread_name"] = m.group(2)
             entries.append(entry)
+            bodies.append([m.group(5)])
         elif entries:
-            entries[-1]["message"] += "\n" + line
+            bodies[-1].append(line)
+    for entry, body in zip(entries, bodies):
+        entry["message"] = "\n".join(body)
     return entries
 
 
