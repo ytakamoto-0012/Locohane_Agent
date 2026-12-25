@@ -36,7 +36,7 @@ def _load(path: Path, monkeypatch, *paths: Path):
     module = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, spec.name, module)
     spec.loader.exec_module(module)
-    monkeypatch.delitem(sys.modules, "_common", raising=False)
+    sys.modules.pop("_common", None)  # monkeypatch で消すと、テストの後に戻されて他のテストへ残る
     return module
 
 

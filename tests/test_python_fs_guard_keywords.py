@@ -48,6 +48,9 @@ def dirs(tmp_path):
         "open(A / 'h.txt', 'w').close(); shutil.copy(A / 'h.txt', dst=A / 'i.txt')",
         "f = tempfile.NamedTemporaryFile(); f.write(b'x'); f.close()",
         "subprocess.run([sys.executable, '-c', 'pass'], check=True)",
+        # scipy の ConvexHull は、作業フォルダを bytes で渡して一時ファイルを作る。
+        "h, p = tempfile.mkstemp(dir=os.fsencode(A)); os.close(h); os.remove(p)",
+        "open(os.fsencode(A / 'j.txt'), 'w').close(); os.listdir(os.fsencode(A))",
     ],
 )
 def test_allowed_operations(dirs, statement):
@@ -61,6 +64,8 @@ def test_allowed_operations(dirs, statement):
     [
         "open(OUT, mode='w')",
         "open(file=OUT, mode='a')",
+        "open(os.fsencode(OUT), 'w')",
+        "os.open(os.fsencode(OUT), os.O_WRONLY | os.O_CREAT)",
         "os.open(OUT, os.O_WRONLY | os.O_CREAT)",
         "open(A / 'x.txt', 'w').close(); os.rename(A / 'x.txt', dst=OUT)",
         "open(A / 'y.txt', 'w').close(); shutil.copy(A / 'y.txt', dst=OUT)",
