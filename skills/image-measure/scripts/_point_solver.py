@@ -70,9 +70,10 @@ def _start(a: int, b: int, uv: dict, focal: float):
         yield xyz, cams
 
 
-def solve(points: dict[int, dict[str, np.ndarray]], sizes: dict[int, tuple[int, int]], focal: float | None = None) -> dict:
+def solve(points: dict[int, dict[str, np.ndarray]], sizes: dict[int, tuple[int, int]], focal: float | None = None, zoom: dict[int, float] | None = None) -> dict:
     """戻り値: xyz（名前 → 位置）/ error（画像ごとの RMS %）/ not_used（使わなかった点 [(画像, 名前)]）。"""
-    uv = {i: {n: (p - np.array(sizes[i]) / 2) / max(sizes[i]) for n, p in q.items()} for i, q in points.items() if len(q) >= MIN_SHARED}
+    zoom = zoom or {}  # 焦点距離の違う画像は、同じ焦点距離で撮った場合の座標に直してから使う
+    uv = {i: {n: (p - np.array(sizes[i]) / 2) / max(sizes[i]) / np.exp(zoom.get(i, 0.0)) for n, p in q.items()} for i, q in points.items() if len(q) >= MIN_SHARED}
     scales = {i: float(np.ptp(np.array(list(q.values())), 0).max()) for i, q in uv.items()}
     prior = (float(np.log(focal)), 0.04) if focal else (float(np.log(FOCAL)), 0.15)
 
@@ -100,7 +101,7 @@ def solve(points: dict[int, dict[str, np.ndarray]], sizes: dict[int, tuple[int, 
 
     best = fit(uv)
     not_used = []
-    for _ in range(4):  # ずれの大きい点を 1 つずつ外して解き直す
+    while True:  # ずれの大きい点を 1 つずつ外して解き直す
         if best is None:
             raise ValueError(f"the images do not share enough points (at least {MIN_SHARED} of the same points in 2 or more images are needed)")
         _, names, p, cams, f = best
@@ -109,7 +110,7 @@ def solve(points: dict[int, dict[str, np.ndarray]], sizes: dict[int, tuple[int, 
             for i, c in cams.items() for k, n in enumerate(names) if n in uv[i]
         }  # fmt: skip
         worst = max(err, key=err.get)
-        if err[worst] <= POINT_LIMIT or len(uv[worst[0]]) <= MIN_SHARED:
+        if err[worst] <= POINT_LIMIT or len(uv[worst[0]]) <= MIN_SHARED or len(not_used) >= 8:
             break
         not_used.append(worst)
         uv = {i: {n: q for n, q in u.items() if (i, n) != worst} for i, u in uv.items()}

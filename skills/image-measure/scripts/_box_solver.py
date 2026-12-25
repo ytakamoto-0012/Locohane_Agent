@@ -147,7 +147,7 @@ def _hidden_bottoms(g: np.ndarray, cam: np.ndarray) -> set[str]:
     return {"b" + c for c in CORNERS if not face[c[0]] and not side[c[1]]}
 
 
-def _start_cams(pts: dict, g: np.ndarray, size: tuple[int, int], scale: float) -> np.ndarray:
+def _start_cams(pts: dict, g: np.ndarray, size: tuple[int, int], scale: float, focal: float = FOCAL) -> np.ndarray:
     names = list(pts)
     p = np.array([pts[n] for n in names])
     flat = [i for i, n in enumerate(names) if n[0] == "t"]
@@ -157,7 +157,7 @@ def _start_cams(pts: dict, g: np.ndarray, size: tuple[int, int], scale: float) -
     tilt = cv2.Rodrigues(np.array([-a, 0, 0]))[0]
     local = obj @ tilt.T
     z0 = local[:, 2].mean()
-    f = FOCAL * max(size)
+    f = focal * max(size)
     k = np.array([[f, 0, size[0] / 2], [0, f, size[1] / 2], [0, 0, 1.0]])
     plane = local - [0, 0, z0]
     plane[:, 2] = 0
@@ -168,7 +168,7 @@ def _start_cams(pts: dict, g: np.ndarray, size: tuple[int, int], scale: float) -
         tr = t.ravel() - rot @ np.array([0, 0, z0])
         c0 = np.r_[cv2.Rodrigues(rot @ tilt)[0].ravel(), tr[:2], np.log(max(tr[2], 0.3))]
         s = least_squares(
-            lambda c: ((project(_xyz(names, g), c, FOCAL, size) - p) / scale * 50).ravel(), c0, loss="soft_l1", max_nfev=30
+            lambda c: ((project(_xyz(names, g), c, focal, size) - p) / scale * 50).ravel(), c0, loss="soft_l1", max_nfev=30
         )
         if best is None or s.cost < best.cost:
             best = s
@@ -180,7 +180,7 @@ def focal_prior(focal: float | None) -> tuple[float, float]:
     return (float(np.log(focal)), 0.04) if focal else (float(np.log(FOCAL)), 0.15)
 
 
-def _joint(use: dict, sizes: dict, scales: dict, g0: np.ndarray, cams: dict, f0: float, prior: tuple[float, float]):
+def _joint(use: dict, sizes: dict, scales: dict, g0: np.ndarray, cams: dict, f0: float, prior: tuple[float, float], zoom: dict[int, float]):
     ids = list(use)
     ng = len(g0)
     names = {i: list(use[i]) for i in ids}
@@ -192,10 +192,10 @@ def _joint(use: dict, sizes: dict, scales: dict, g0: np.ndarray, cams: dict, f0:
         for k, i in enumerate(ids):
             c = v[ng + 1 + 7 * k :][:7]
             p = project(_xyz(names[i], v[:ng]), c, np.exp(v[ng] + c[6]), sizes[i])
-            out += [((p - obs[i]) / scales[i] * 100 * weight[i]).ravel(), [c[6] / 0.03]]
+            out += [((p - obs[i]) / scales[i] * 100 * weight[i]).ravel(), [(c[6] - zoom.get(i, 0.0)) / 0.03]]
         return np.concatenate(out)
 
-    x0 = np.r_[g0, f0, np.concatenate([np.r_[cams[i], 0.0] if len(cams[i]) == 6 else cams[i] for i in ids])]
+    x0 = np.r_[g0, f0, np.concatenate([np.r_[cams[i], zoom.get(i, 0.0)] if len(cams[i]) == 6 else cams[i] for i in ids])]
     lo = np.full(len(x0), -np.inf)
     lo[:3] = 0.02
     s = least_squares(res, x0, bounds=(lo, np.inf), loss="cauchy", f_scale=1.5, x_scale="jac", max_nfev=120)
@@ -208,14 +208,16 @@ def _errors(pts: dict, g, cam, f, size, scale) -> dict[str, float]:
     return dict(zip(names, (d / scale * 100).tolist()))
 
 
-def solve(points: dict[int, dict], sizes: dict[int, tuple[int, int]], n_insets: int = 0, focal: float | None = None) -> dict:
+def solve(points: dict[int, dict], sizes: dict[int, tuple[int, int]], n_insets: int = 0, focal: float | None = None, zoom: dict[int, float] | None = None) -> dict:
     """全画像に同時に合う形を求める。
+
+    zoom は画像ごとの焦点距離の比の対数（_common.split_focal）。
 
     Returns:
         shape / cams / focal / error（画像ごとの RMS %）/ points（画像ごとの採用した点）/ dropped（使わなかった画像と理由）。
     """
     scales = {i: float(np.ptp(np.array(list(p.values())), 0).max()) for i, p in points.items()}
-    prior = focal_prior(focal)
+    prior, zoom = focal_prior(focal), zoom or {}
     active = dict(points)
     dropped: dict[int, str] = {}
     while True:
@@ -225,8 +227,8 @@ def solve(points: dict[int, dict], sizes: dict[int, tuple[int, int]], n_insets: 
         for hr, hf in ((0.6, 0.3), (0.3, 0.3), (0.3, 0.6)):
             for d in (1.0, 1.6):
                 g0 = np.r_[d, hr, hf, 0, 0.25 * d, np.tile([0, 0.6 * d, 0.3, 0.3], n_insets)]
-                cams = {i: _start_cams(p, g0, sizes[i], scales[i]) for i, p in active.items()}
-                s, c = _joint(active, sizes, scales, g0, cams, prior[0], prior)
+                cams = {i: _start_cams(p, g0, sizes[i], scales[i], np.exp(prior[0] + zoom.get(i, 0.0))) for i, p in active.items()}
+                s, c = _joint(active, sizes, scales, g0, cams, prior[0], prior, zoom)
                 if best is None or s.cost < best[0].cost:
                     best = (s, c)
         s, cams = best
@@ -243,7 +245,7 @@ def solve(points: dict[int, dict], sizes: dict[int, tuple[int, int]], n_insets: 
                 used = {i: q if len(q) >= 5 else used[i] for i, q in new.items()}
                 break
             used = new
-            s, cams = _joint(used, sizes, scales, g, cams, f, prior)
+            s, cams = _joint(used, sizes, scales, g, cams, f, prior, zoom)
         g, f = s.x[:ng], s.x[ng]
         rms = {i: float(np.sqrt(np.mean(np.square(list(_errors(q, g, cams[i], f, sizes[i], scales[i]).values()))))) for i, q in used.items()}
         bad = {i: r for i, r in rms.items() if r > IMAGE_LIMIT or len(used[i]) < 0.6 * len(active[i])}
@@ -303,7 +305,7 @@ def _views(result: dict, images: dict[int, Image.Image], ids: list[int]) -> dict
     return view
 
 
-def snap(result: dict, images: dict[int, Image.Image], focal: float | None = None, without: int | None = None) -> np.ndarray:
+def snap(result: dict, images: dict[int, Image.Image], focal: float | None = None, without: int | None = None, zoom: dict[int, float] | None = None) -> np.ndarray:
     """LLM の点で求めた形を、画像の稜線に合うように動かす。形を返し、without が None なら result も更新する。
 
     LLM の点は数 % ばらつくが、稜線の位置は画像から正確に読める。LLM の点は弱い重みで残し、別の線に合うのを防ぐ。
@@ -311,7 +313,7 @@ def snap(result: dict, images: dict[int, Image.Image], focal: float | None = Non
     g, f = result["shape"].copy(), float(np.log(result["focal"]))
     ng, ids = len(g), [i for i in result["cams"] if i != without]
     cams = {i: result["cams"][i].copy() for i in ids}
-    prior = focal_prior(focal)
+    prior, zoom = focal_prior(focal), zoom or {}
     view = _views(result, images, ids)
     for half in _ROUNDS:
         lines = {}
@@ -324,7 +326,7 @@ def snap(result: dict, images: dict[int, Image.Image], focal: float | None = Non
             out = [[(v[ng] - prior[0]) / prior[1]]]
             for n, i in enumerate(ids):
                 c, size, scale = v[ng + 1 + 7 * n :][:7], images[i].size, view[i][2]
-                out.append([c[6] / 0.03])
+                out.append([(c[6] - zoom.get(i, 0.0)) / 0.03])
                 fc = np.exp(v[ng] + c[6])
                 if i in lines:
                     a, b, t, normal, seen = lines[i]
@@ -459,20 +461,20 @@ def fit_rounding(result: dict, images: dict[int, Image.Image]) -> tuple[float, f
     return float(x[3]), float(min(x[3], x[4]))
 
 
-def add_by_shape(result: dict, answers: dict[int, list[dict]], sizes: dict[int, tuple[int, int]]) -> None:
+def add_by_shape(result: dict, answers: dict[int, list[dict]], sizes: dict[int, tuple[int, int]], zoom: dict[int, float] | None = None) -> None:
     """印が見えない・合わなかった画像を、求まった形に当てはめて向きを決め、合えば result に加える（形は変えない）。
 
     形の確かめ（重ね合わせ画像）に使える画像を増やすためのもの。向きが 1 つに決まらない画像は加えない。
     """
     g, f = result["shape"], np.log(result["focal"])
     for i, asked in answers.items():
-        fits = []
+        fits, own = [], (zoom or {}).get(i, 0.0)
         for turn, ans in ((t, a) for t in range(4) for a in asked):
             pts, why = label_points(ans, turn)
             if why:
                 continue
             scale = float(np.ptp(np.array(list(pts.values())), 0).max())
-            cam = np.r_[_start_cams(pts, g, sizes[i], scale), 0.0]
+            cam = np.r_[_start_cams(pts, g, sizes[i], scale, np.exp(f + own)), own]
             hidden = _hidden_bottoms(g, cam)
             pts = {n: p for n, p in pts.items() if n not in hidden}
             names = list(pts)
@@ -480,12 +482,12 @@ def add_by_shape(result: dict, answers: dict[int, list[dict]], sizes: dict[int, 
                 continue
             obs = np.array([pts[n] for n in names])
             s = least_squares(
-                lambda c: ((project(_xyz(names, g), c, np.exp(f), sizes[i]) - obs) / scale * 100).ravel(),
+                lambda c: ((project(_xyz(names, g), c, np.exp(f + own), sizes[i]) - obs) / scale * 100).ravel(),
                 cam[:6],
                 loss="soft_l1",
                 max_nfev=60,
             )
-            cam = np.r_[s.x, 0.0]
+            cam = np.r_[s.x, own]
             e = np.array(list(_errors(pts, g, cam, f, sizes[i], scale).values()))
             fits.append((float(np.sqrt(np.mean(e**2))), cam, pts))
         fits.sort(key=lambda t: t[0])

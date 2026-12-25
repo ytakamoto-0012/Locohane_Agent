@@ -17,7 +17,16 @@ import cv2
 import numpy as np
 from PIL import Image, ImageOps
 
-MEAN_LIMIT = 1.0  # 輪郭のずれの平均の上限（写っている物の大きさに対する %）
+try:  # スマートフォンの写真（HEIC）も開けるようにする
+    import pillow_heif
+
+    pillow_heif.register_heif_opener()
+except ImportError:
+    pass
+
+# 輪郭のずれの上限（写っている物の大きさに対する %）。寸法が 1 か所だけ 10 % 違うモデルを通さない値。
+MEAN_LIMIT = 0.7  # 全画像の平均
+IMAGE_LIMIT = 1.0  # いちばんずれた画像
 _SIDE = 640
 
 
@@ -83,6 +92,27 @@ def gap(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return np.concatenate(out)
 
 
+def feature_edges(vertices: np.ndarray, triangles: np.ndarray, view: dict) -> np.ndarray:
+    """カメラに向いた面の折れ目（稜線・くぼみや穴の縁）の両端の画素座標。くぼみなどの位置を重ね合わせ画像で確かめるために使う。"""
+    grid = max(float(np.ptp(vertices, 0).max()), 1e-9) * 1e-5
+    _, first, same = np.unique(np.round(vertices / grid).astype(np.int64), axis=0, return_index=True, return_inverse=True)  # 面ごとに重複する頂点をまとめる
+    xyz, tri = vertices[first], same.reshape(-1)[triangles]
+    normal = np.cross(xyz[tri[:, 1]] - xyz[tri[:, 0]], xyz[tri[:, 2]] - xyz[tri[:, 0]])
+    area = np.linalg.norm(normal, axis=1)
+    tri, normal = tri[area > 0], normal[area > 0] / area[area > 0, None]
+    r = cv2.Rodrigues(np.array(view["rotation"], float))[0]
+    eye = -(r.T @ np.array(view["translation"], float)) * [1, 1, -1]
+    facing = ((eye - xyz[tri[:, 0]]) * normal).sum(1) > 0
+    edges = np.sort(np.vstack([tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]]), axis=1)
+    owner = np.tile(np.arange(len(tri)), 3)
+    order = np.lexsort((edges[:, 1], edges[:, 0]))
+    edges, owner = edges[order], owner[order]
+    pair = np.flatnonzero((edges[:-1] == edges[1:]).all(1))
+    a, b = owner[pair], owner[pair + 1]
+    sharp = ((normal[a] * normal[b]).sum(1) < np.cos(np.radians(30))) & (facing[a] | facing[b])
+    return project(xyz[edges[pair[sharp]].ravel()], view).reshape(-1, 2, 2)
+
+
 def compare(vertices: np.ndarray, triangles: np.ndarray, measured: dict) -> list[dict]:
     corners = body_points(measured)
     rows = []
@@ -98,7 +128,7 @@ def compare(vertices: np.ndarray, triangles: np.ndarray, measured: dict) -> list
         for t in tri:
             cv2.fillConvexPoly(b, t, 255)
         d = gap(a, b) / k
-        rows.append({"view": view, "px": float(d.mean()), "percent": float(d.mean() / size * 100), "origin": origin, "k": k, "want": a, "have": b})
+        rows.append({"view": view, "px": float(d.mean()), "percent": float(d.mean() / size * 100), "origin": origin, "k": k, "want": a, "have": b, "edges": (feature_edges(vertices, triangles, view) - origin) * k})
     return rows
 
 
@@ -131,7 +161,8 @@ def run(args: argparse.Namespace) -> dict:
     measured = json.loads(path.read_text(encoding="utf-8-sig"))
     if not isinstance(measured, dict) or not measured.get("views") or measured.get("shape") != "box":
         raise ValueError("the dimensions file must be the JSON made by measure_box.py of image-measure")
-    rows = compare(*load_mesh(model, max(measured["dimensions"].values()) / 300), measured)
+    vertices, triangles = load_mesh(model, max(measured["dimensions"].values()) / 300)
+    rows = compare(vertices, triangles, measured)
 
     tiles = []
     for r in rows:
@@ -142,6 +173,8 @@ def run(args: argparse.Namespace) -> dict:
             a = np.array(ImageOps.exif_transpose(Image.open(image)).convert("RGB").crop(box).resize((_SIDE, _SIDE), Image.LANCZOS))
         else:
             a = np.zeros((_SIDE, _SIDE, 3), np.uint8)
+        for u, v in r["edges"].round().astype(int).tolist():
+            cv2.line(a, u, v, (255, 170, 0), 1, cv2.LINE_AA)
         for mask, color in ((r["want"], (0, 255, 90)), (r["have"], (255, 60, 60))):
             cv2.polylines(a, [_outline(mask).astype(np.int32)], True, color, 2, cv2.LINE_AA)
         text = f"image {view['number']}  gap {r['percent']:.1f}%"
@@ -155,12 +188,18 @@ def run(args: argparse.Namespace) -> dict:
     overlay.parent.mkdir(parents=True, exist_ok=True)
     Image.fromarray(np.vstack([np.hstack(tiles[n : n + cols]) for n in range(0, len(tiles), cols)])).save(overlay)
 
-    mean = float(np.mean([r["percent"] for r in rows]))
+    mean, worst = (float(f([r["percent"] for r in rows])) for f in (np.mean, np.max))
+    keys = ("width", "depth", "height")
     result = {
-        "result": "pass" if mean <= MEAN_LIMIT and measured.get("match") == "good" else "fail",
-        "gap_percent": round(mean, 1),
+        "result": "pass" if mean <= MEAN_LIMIT and worst <= IMAGE_LIMIT and measured.get("match") == "good" else "fail",
+        "gap_percent": round(mean, 2),
         "limit_percent": MEAN_LIMIT,
-        "images": {f"image {r['view']['number']}": {"gap_px": round(r["px"], 1), "gap_percent": round(r["percent"], 1)} for r in rows},
+        "limit_percent_each_image": IMAGE_LIMIT,
+        "size_mm": {
+            "model": dict(zip(keys, np.ptp(vertices, 0).round(1).tolist())),
+            "measured": dict(zip(keys, np.ptp(body_points(measured), 0).round(1).tolist())),  # 丸みで減る分も含めて比べる
+        },
+        "images": {f"image {r['view']['number']}": {"gap_px": round(r["px"], 1), "gap_percent": round(r["percent"], 2)} for r in rows},
         "output_path": str(overlay),
     }
     if measured.get("match") != "good":

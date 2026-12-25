@@ -16,7 +16,7 @@ import numpy as np
 from PIL import Image
 
 import _box_solver
-from _common import MAYBE_POINT, POINT, QUAD, agree, ask_images, finish, load_images, main, named, quad_to_pixels, tmp_dir, to_pixels
+from _common import MAYBE_POINT, QUAD, agree, ask_images, finish, load_images, main, named, quad_to_pixels, split_focal, tmp_dir, to_pixels
 
 
 EDGE_LIMIT = 1.5  # 画像の稜線とのずれの上限（物の大きさに対する %）。形が違うと 2 % を超える
@@ -142,8 +142,7 @@ def run(args: argparse.Namespace) -> dict:
     insets = [named(t, "--inset") for t in args.inset]
     images, focals, files = load_images(args.images, 3, out)
     sizes = {i: im.size for i, im in images.items()}
-    known = [f for f in focals.values() if f]
-    focal = float(np.median(known)) if len(known) == len(images) else None
+    focal, zoom = split_focal(focals)
 
     def read(a: dict, box: list[float]) -> dict | None:
         top = quad_to_pixels(a.get("top"), box)
@@ -171,13 +170,13 @@ def run(args: argparse.Namespace) -> dict:
     for n, (name, _) in enumerate(insets):
         if sum(sum(q.startswith(f"i{n}") for q in p) >= 3 for p in points.values()) < 2:
             raise ValueError(f"--inset {name!r} was found in fewer than 2 images. Describe it in other words, or leave it out")
-    r = _box_solver.solve(points, sizes, len(insets), focal)
+    r = _box_solver.solve(points, sizes, len(insets), focal, zoom)
     r["dropped"] = {**dropped, **r["dropped"]}
     solid = list(r["cams"])
-    _box_solver.add_by_shape(r, {i: a for i, a in answers.items() if i in r["dropped"]}, sizes)
-    g = _box_solver.snap(r, images, focal)
+    _box_solver.add_by_shape(r, {i: a for i, a in answers.items() if i in r["dropped"]}, sizes, zoom)
+    g = _box_solver.snap(r, images, focal, zoom=zoom)
     # 画像を 1 枚ずつ外しても同じ寸法になるかで、信頼できる幅を見積もる。
-    others = [_box_solver.snap(r, images, focal, without=i) for i in solid] if len(r["cams"]) >= 3 else []
+    others = [_box_solver.snap(r, images, focal, without=i, zoom=zoom) for i in solid] if len(r["cams"]) >= 3 else []
     spread = np.abs(np.array(others) - g).max(0) if others else None
 
     side, top = _box_solver.fit_rounding(r, images)

@@ -30,6 +30,17 @@ def flatten(quad: np.ndarray, w: float, h: float, size: tuple[int, int], focal: 
     return best[0][1], abs(w - h) < 0.02 * w or best[1][0] > 1.5 * best[0][0]
 
 
+def same_start(samples: list[dict]) -> list[dict]:
+    """基準の四角の始まりの角を、1 つ目の答えにそろえる（斜めに写ると、答えごとに始まりの角が変わるため）。"""
+    first = np.array([samples[0][f"ref{n}"] for n in range(4)])
+    out = []
+    for s in samples:
+        q = np.array([s[f"ref{n}"] for n in range(4)])
+        q = min((np.roll(q, -k, 0) for k in range(4)), key=lambda c: np.linalg.norm(c - first))
+        out.append(s | {f"ref{n}": p for n, p in enumerate(q)})
+    return out
+
+
 def run(args: argparse.Namespace) -> dict:
     out = Path(args.output).resolve()
     if out.suffix.lower() != ".json":
@@ -72,7 +83,7 @@ def run(args: argparse.Namespace) -> dict:
     if 1 not in answers:
         raise ValueError(f"the points could not be found: {failed[1]}")
     size = float(np.median([np.ptp(np.array(list(p.values())), 0).max() for p in answers[1]]))
-    got = agree(answers[1], size)
+    got = agree(same_start(answers[1]), size)
     if any(f"ref{n}" not in got for n in range(4)):
         raise ValueError("the corners of --reference differed each time the LLM was asked. Describe it in other words, or take the image again")
     quad = np.array([got[f"ref{n}"] for n in range(4)])

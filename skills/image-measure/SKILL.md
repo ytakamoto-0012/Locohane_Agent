@@ -82,6 +82,7 @@ python measure_details.py "C:\work\adapter.json" --face top --part "logo: white 
   `not_found` with the reason, `overlay_path` (the face seen from the front with a mm grid and the measured boxes).
   `x` is from the center line, `y` from the rear edge, `z` from the desk.
 - Depths of recesses and heights of raised parts are not in the output. Ask the user for them, or say they are estimates.
+- To put the parts into a CAD model, give this JSON to `create_cad.py` of `cad-create` with `--details`.
 
 ### measure_points.py
 

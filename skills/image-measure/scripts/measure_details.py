@@ -14,9 +14,9 @@ from itertools import combinations
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageOps
+from PIL import Image, ImageDraw
 
-from _common import AGREE_LIMIT, MAYBE_POINT, POINT, agree, ask_images, finish, named, tmp_dir, to_pixels
+from _common import AGREE_LIMIT, MAYBE_POINT, POINT, agree, ask_images, finish, named, open_image, tmp_dir, to_pixels, upright
 from _common import main as run_script
 from _views import load_measurement, meet, ray, view_of
 from grid_image import axes_of, draw_grid, face_name, flatten, region_of
@@ -31,7 +31,7 @@ def _load(m: dict) -> dict[int, Image.Image]:
         path = Path(v["image"])
         if not path.is_file():
             raise ValueError(f"image not found: {path}")
-        images[v["number"]] = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
+        images[v["number"]] = upright(open_image(path))
     return images
 
 

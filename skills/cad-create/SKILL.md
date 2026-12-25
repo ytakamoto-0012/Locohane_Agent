@@ -24,6 +24,16 @@ On success: one line of JSON on stdout, exit code 0. On failure: the reason on s
 4. Show the STEP file to the user with the 3D viewer, and tell them what is in `estimated_only`
    (pocket depths are not measured from the images).
 
+To add details measured with `measure_details.py` (logo, button, window, recess), give its JSON and, for each part,
+its name, `pocket` / `hole` / `boss`, and the depth (or the height of a boss) in mm. The position and size are taken from the JSON:
+
+```bash
+python create_cad.py "C:\work\adapter.json" --details "C:\work\adapter_details.json" --feature window pocket 1.5 --feature button boss 1 --output "C:\work\adapter.step"
+```
+
+The depth cannot be measured from images. Ask the user for it, or tell them it is your estimate.
+Do not add a part that was already given as `--inset` to `measure_box.py`: it is already a pocket.
+
 To change the rounding or a pocket depth, or to add features, edit the file at `spec_path` and run
 `create_cad.py` on it. Then check it with `image-model-check` again.
 
@@ -51,6 +61,8 @@ Write a JSON file like this and pass it to `create_cad.py`:
 | `top`, `bottom` | from the center | from the rear edge |
 | `front`, `rear` | from the center | height from the bottom |
 | `left`, `right` | from the rear edge | height from the bottom |
+
+If `warnings` is in the output, read it and fix the dimensions, or tell the user.
 
 A cylinder has only `top` and `bottom` (`x` = 0, `y` = half the diameter is its center).
 For shapes these cannot make, write CadQuery code instead.

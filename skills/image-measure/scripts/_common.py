@@ -6,8 +6,10 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import traceback
 from collections.abc import Callable
 from pathlib import Path
@@ -16,6 +18,13 @@ import numpy as np
 from PIL import Image, ImageOps
 
 import _video
+
+try:  # スマートフォンの写真（HEIC）も開けるようにする
+    import pillow_heif
+
+    pillow_heif.register_heif_opener()
+except ImportError:
+    pass
 
 # 同じ画像を切り抜き方を変えて何回か聞き、2 回以上一致した点だけを使う。1 回の答えは数 % ずれるため。
 MARGINS = (0.12, 0.25, 0.18, 0.30, 0.15, 0.21)
@@ -48,15 +57,53 @@ def register(path: Path) -> dict[str, str]:
     return {} if idx is None else {f"@{idx}": str(path)}
 
 
+def open_image(path: Path) -> Image.Image:
+    try:
+        im = Image.open(path)
+        im.load()
+    except (OSError, SyntaxError, Image.DecompressionBombError) as e:
+        raise ValueError(f"the image cannot be opened: {path} ({e})") from e
+    return im
+
+
+def upright(im: Image.Image) -> Image.Image:
+    return ImageOps.exif_transpose(im).convert("RGB")
+
+
+def focal_of(im: Image.Image) -> float | None:
+    """EXIF から分かる焦点距離（長辺に対する比）。撮った後に切り抜かれた画像では使えないので、縦横比が撮影時と違えば None。"""
+    try:
+        exif = im.getexif().get_ifd(0x8769)
+        f35 = float(exif.get(0xA405) or 0)  # FocalLengthIn35mmFilm
+        shot = sorted(float(exif.get(tag) or 0) for tag in (0xA002, 0xA003))  # 撮影時の幅と高さ
+    except Exception:  # noqa: BLE001 - 壊れた EXIF は無いものとして扱う
+        return None
+    if not f35 > 0 or (shot[0] > 0 and abs(shot[1] / shot[0] / (max(im.size) / min(im.size)) - 1) > 0.02):
+        return None
+    return f35 / 43.27 * float(np.hypot(*im.size)) / max(im.size)
+
+
+def split_focal(focals: dict[int, float | None]) -> tuple[float | None, dict[int, float]]:
+    """(全画像の焦点距離の中央値, 画像ごとの中央値との比の対数)。広角と標準などが混ざった写真を同時に扱うため。
+
+    1 枚でも分からない画像があれば (None, {})。
+    """
+    if not focals or not all(focals.values()):
+        return None, {}
+    mid = float(np.median(list(focals.values())))
+    return mid, {i: float(np.log(f / mid)) for i, f in focals.items()}
+
+
 def load_images(given: list[str], at_least: int, out: Path) -> tuple[dict[int, Image.Image], dict[int, float | None], dict[int, Path]]:
     """画像（1 から番号を付ける）、EXIF から分かる焦点距離（長辺に対する比。無ければ None）、画像ファイル。
 
     動画は、出力ファイル out の隣のフォルダにコマを画像として取り出して使う。
     """
-    paths = []
+    paths, videos = [], 0
     for p in given:
         if _video.is_video(p):
-            paths += _video.extract(p, out.with_name(out.stem + "_frames"), _video.COUNT if at_least > 1 else 1)[0]
+            videos += 1  # 同じ名前の動画が 2 本あっても、コマを上書きしないように分ける
+            paths += _video.extract(p, out.with_name(out.stem + "_frames" + (f"{videos}" if videos > 1 else "")), _video.COUNT if at_least > 1 else 1)[0]
         else:
             paths.append(Path(p))
     if missing := [str(p) for p in paths if not p.is_file()]:
@@ -65,16 +112,14 @@ def load_images(given: list[str], at_least: int, out: Path) -> tuple[dict[int, I
         raise ValueError(f"give at least {at_least} images taken from different directions, or a video that moves around the object")
     images, focal = {}, {}
     for i, p in enumerate(paths, 1):
-        im = Image.open(p)
-        f35 = im.getexif().get_ifd(0x8769).get(0xA405)  # FocalLengthIn35mmFilm
-        ratio = max(im.size) / float(np.hypot(*im.size))
-        focal[i] = float(f35) / 43.27 / ratio if f35 else None
-        images[i] = ImageOps.exif_transpose(im).convert("RGB")
+        im = open_image(p)
+        focal[i] = focal_of(im)
+        images[i] = upright(im)
     return images, focal, dict(enumerate(paths, 1))
 
 
 def ask(jobs: list[dict], tmp: Path) -> list[dict | None]:
-    """まとめて聞き、JSON にできた答えを順に返す（できなかったものは None）。"""
+    """まとめて聞き、JSON にできた答えを順に返す（できなかったものは None）。1 件も返事が無ければ、接続の問題として止める。"""
     if not jobs:
         return []
     job_file = tmp / "jobs.json"
@@ -85,19 +130,19 @@ def ask(jobs: list[dict], tmp: Path) -> list[dict | None]:
         [python, "-X", "utf8", str(helper), str(job_file)], capture_output=True, text=True, encoding="utf-8", errors="replace"
     )
     out: list[dict | None] = [None] * len(jobs)
-    errors = []
+    errors, replied = [], False
     for line in proc.stdout.splitlines():
         try:
             r = json.loads(line)
             if "error" in r:
                 errors.append(r["error"])
                 continue
-            text = r["text"]
+            text, replied = r["text"], True
             out[r["i"]] = json.loads(text[text.index("{") : text.rindex("}") + 1])
         except (ValueError, KeyError, TypeError):
             continue
-    if all(o is None for o in out):
-        raise RuntimeError("the LLM gave no usable answer: " + (errors[0] if errors else proc.stderr[-800:] or "not JSON"))
+    if not replied:
+        raise RuntimeError("the LLM gave no usable answer: " + (errors[0] if errors else proc.stderr[-800:] or "no output"))
     return out
 
 
@@ -178,33 +223,50 @@ def ask_images(images: dict[int, Image.Image], obj: str, prompt: str, schema: di
         return tmp / f"answer_{kind}_{key}.json"
 
     def load(path: Path):
-        return json.loads(path.read_text(encoding="utf-8")) if path.is_file() and not again else None
+        try:
+            return json.loads(path.read_text(encoding="utf-8")) if path.is_file() and not again else None
+        except ValueError:  # 壊れていたら聞き直す
+            return None
 
+    def save(path: Path, value) -> None:
+        part = work / path.name  # 途中で止められても壊れたファイルを残さないよう、書き終えてから置き換える
+        part.write_text(json.dumps(value), encoding="utf-8")
+        os.replace(part, path)
+
+    # 同じスレッドで同時に実行されても混ざらないよう、LLM に渡すファイルは実行ごとに別のフォルダに置く。
+    work = Path(tempfile.mkdtemp(prefix="run_", dir=tmp))
+    try:
+        return _ask_images(images, obj, prompt, schema, read, work, whole, cached, load, save)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _ask_images(images, obj, prompt, schema, read, work: Path, whole: bool, cached: Callable, load: Callable, save: Callable) -> tuple[dict, dict]:
     if whole:
         boxes = {i: [0, 0, *im.size] for i, im in images.items()}
     else:
         boxes = {i: b for i in images if (b := load(cached("box", i, ""))) is not None}
-        for i, b in find_boxes({i: im for i, im in images.items() if i not in boxes}, obj, tmp).items():
+        for i, b in find_boxes({i: im for i, im in images.items() if i not in boxes}, obj, work).items():
             boxes[i] = b
-            cached("box", i, "").write_text(json.dumps(b), encoding="utf-8")
+            save(cached("box", i, ""), b)
     failed = {i: "the object was not found" for i in images if i not in boxes}
     got: dict[int, list] = {}
     # 1 回の実行が長くなりすぎても、終わった分から保存されて次に続きから始められるよう、回ごとに分けて聞く。
     for m, margin in enumerate(MARGINS):
         todo = []
         for i in sorted(boxes):
-            name = tmp / f"crop_{i}_{m}.jpg"
+            name = work / f"crop_{i}_{m}.jpg"
             box = crop(images[i], boxes[i], -margin / 10 if whole else margin, name)
             answer = load(cached(f"q{m}", i, prompt))
             if answer is None:
                 todo.append((i, name, box))
             elif (p := read(answer, box)) is not None:
                 got.setdefault(i, []).append(p)
-        answers = ask([{"image": str(n), "prompt": prompt, "schema": schema} for _, n, _ in todo], tmp)
+        answers = ask([{"image": str(n), "prompt": prompt, "schema": schema} for _, n, _ in todo], work)
         for (i, _, box), a in zip(todo, answers):
             if a is None:
                 continue
-            cached(f"q{m}", i, prompt).write_text(json.dumps(a), encoding="utf-8")
+            save(cached(f"q{m}", i, prompt), a)
             if (p := read(a, box)) is not None:
                 got.setdefault(i, []).append(p)
     failed.update({i: "the LLM could not give the points" for i in boxes if i not in got})

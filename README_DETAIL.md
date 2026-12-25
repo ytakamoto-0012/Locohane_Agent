@@ -4369,12 +4369,12 @@ Claude Code からは `/release` スキル（`.claude/skills/release/`）でこ�
 
 ### 依存パッケージ（商用利用可）
 
-`requirements.txt`（pip）の直接依存から到達する実行時の推移的依存、全 142 パッケージの
+`requirements.txt`（pip）の直接依存から到達する実行時の推移的依存、全 143 パッケージの
 ライセンス内訳:
 
 | ライセンス種別 | 数 | 商用利用 |
 |---|---:|---|
-| Apache 2.0 | 37 | ✅ |
+| Apache 2.0 | 38 | ✅ |
 | MIT | 64 | ✅ |
 | BSD | 34 | ✅ |
 | PSF | 4 | ✅ |
@@ -4391,6 +4391,7 @@ Claude Code からは `/release` スキル（`.claude/skills/release/`）でこ�
 |---|---|---|
 | `casadi` | LGPL-3.0+ | 3D ビューア（`show_cad_viewer`）の `cadquery` の依存 |
 | `cadquery-ocp` に同梱の OpenCASCADE Technology（OCCT）本体の DLL | LGPL-2.1 + Open CASCADE Exception | 同上（パッケージのメタデータは Apache 2.0 のため、上の表では Apache 2.0 に数えている） |
+| `opencv-python-headless` に同梱の FFmpeg の DLL | LGPL-2.1 | `image-measure` スキルの動画の読み込み（OpenCV 本体は Apache 2.0） |
 | `bidict` | MPL 2.0 | python-socketio の依存 |
 | `certifi` | MPL 2.0 | httpx・httpcore・requests の依存 |
 | `orjson` | MPL-2.0 AND (Apache-2.0 OR MIT) | langsmith の依存 |

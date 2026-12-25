@@ -4182,12 +4182,12 @@ This software is under the **MIT License**. For details, see [LICENSE](LICENSE).
 
 ### Dependencies (commercial use OK)
 
-License breakdown of all 142 packages, the runtime transitive dependencies reachable from the direct dependencies in
+License breakdown of all 143 packages, the runtime transitive dependencies reachable from the direct dependencies in
 `requirements.txt` (pip):
 
 | License type | Count | Commercial use |
 |---|---:|---|
-| Apache 2.0 | 37 | ✅ |
+| Apache 2.0 | 38 | ✅ |
 | MIT | 64 | ✅ |
 | BSD | 34 | ✅ |
 | PSF | 4 | ✅ |
@@ -4204,6 +4204,7 @@ built in and distributed commercially.
 |---|---|---|
 | `casadi` | LGPL-3.0+ | dependency of `cadquery` for the 3D viewer (`show_cad_viewer`) |
 | OpenCASCADE Technology (OCCT) DLLs bundled in `cadquery-ocp` | LGPL-2.1 + Open CASCADE Exception | same as above (the package metadata says Apache 2.0, so the table above counts it as Apache 2.0) |
+| FFmpeg DLL bundled in `opencv-python-headless` | LGPL-2.1 | reading videos in the `image-measure` skill (OpenCV itself is Apache 2.0) |
 | `bidict` | MPL 2.0 | dependency of python-socketio |
 | `certifi` | MPL 2.0 | dependency of httpx, httpcore and requests |
 | `orjson` | MPL-2.0 AND (Apache-2.0 OR MIT) | dependency of langsmith |

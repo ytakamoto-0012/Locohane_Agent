@@ -11,9 +11,9 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageFont
 
-from _common import finish
+from _common import finish, open_image, upright
 from _common import main as run_script
 from _views import FACES, load_measurement, plane, project, view_of
 
@@ -28,7 +28,9 @@ def _step(span: float) -> float:
 
 
 def _brighten(im: Image.Image) -> Image.Image:
-    if np.asarray(im.convert("L")).mean() < 130:  # 黒い物は暗部を持ち上げないと境目が見えない
+    g = np.asarray(im.convert("L"))
+    g = g[g > 0]  # 画像の外（真っ黒）は明るさの判断に入れない
+    if g.size and g.mean() < 130:  # 黒い物は暗部を持ち上げないと境目が見えない
         im = im.point([round(255 * (v / 255) ** 0.5) for v in range(256)] * 3)
     return im
 
@@ -108,7 +110,7 @@ def flatten(m: dict, im: Image.Image, view: dict, face: str) -> tuple[Image.Imag
 def region_of(m: dict, view: dict) -> tuple[int, int, int, int]:
     """本体と、その周り（ケーブルなど）が入る画像の範囲。"""
     d = m["dimensions"]
-    q = project(np.array([(x, y, z) for x in (-d["width"] / 2, d["width"] / 2) for y in (0, d["depth"]) for z in (0, d["height_rear"])]), view)
+    q = project(np.array([(x, y, z) for x in (-d["width"] / 2, d["width"] / 2) for y in (0, d["depth"]) for z in (0, max(d["height_rear"], d["height_front"]))]), view)
     k = 0.3 * float(np.ptp(q, 0).max())
     (x0, y0), (x1, y1), (w, h) = q.min(0) - k, q.max(0) + k, view["size"]
     return max(0, int(x0)), max(0, int(y0)), min(w, int(x1)), min(h, int(y1))
@@ -130,7 +132,7 @@ def run(args: argparse.Namespace) -> dict:
         m, view, path = None, None, Path(args.image)
     if not path.is_file():
         raise ValueError(f"image not found: {path}")
-    im = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
+    im = upright(open_image(path))
     out.parent.mkdir(parents=True, exist_ok=True)
 
     if args.face:

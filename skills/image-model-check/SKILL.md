@@ -29,13 +29,15 @@ stderr, non-zero exit code.
 
 - `result`: `pass` or `fail`. `gap_percent`: average distance between the outline of the model and the outline
   measured in the images (100% = the size of the object in the image). `limit_percent`: the limit for `pass`.
-- `images`: `gap_px` and `gap_percent` of each image.
-- `output_path`: the overlay. Look at it with `analyze_image`: green = the outline measured in the image, red = the model.
+- `images`: `gap_px` and `gap_percent` of each image. No image may be over `limit_percent_each_image`.
+- `size_mm`: outer size of the model and of the measurement. If they differ, fix that dimension first.
+- `output_path`: the overlay. Look at it with `analyze_image`: green = the outline measured in the image, red = the outline of the model,
+  thin orange = the edges, recesses and holes of the model. Check that the orange lines lie on the same details in the image.
 
 If it is `fail`:
 1. Find in the overlay where red leaves green (too tall, too thin, reversed front and rear, wrong size).
 2. Fix that dimension in the model and check again.
 3. If red follows the real object in the image and only green is off, the measurement is wrong: measure again.
 
-Only the outer outline of the main body is judged. Dents and patterns inside the outline, and the side that is not in any
-image, are not checked. Parts that stick out of the body (cables, knobs) increase the gap: check them by eye in the overlay.
+Only the outer outline of the main body is judged. Not judged: dents and patterns inside the outline (check them with
+the orange lines), and sides that are not in any image. Parts that stick out of the body (cables, knobs) increase the gap: check them by eye in the overlay.

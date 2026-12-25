@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sys
 import traceback
@@ -31,6 +32,12 @@ def _register(path: Path) -> dict[str, str]:
     return {} if idx is None else {f"@{idx}": str(path)}
 
 
+def _known(d: dict, keys: set[str], where: str) -> None:
+    """書き間違えたキーを黙って無視すると、違う形が正しい結果として返ってしまうので止める。"""
+    if unknown := set(d) - keys:
+        raise ValueError(f"{where}: unknown keys {sorted(unknown)}. Allowed: {sorted(keys)}")
+
+
 def _size(d: dict, key: str, where: str, default: float | None = None) -> float:
     v = d.get(key, default)
     if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 < v < 1e6:
@@ -40,7 +47,7 @@ def _size(d: dict, key: str, where: str, default: float | None = None) -> float:
 
 def _pos(d: dict, key: str, where: str) -> float:
     v = d.get(key, 0)
-    if isinstance(v, bool) or not isinstance(v, (int, float)):
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
         raise ValueError(f"{where}: {key} must be a number, got {v!r}")
     return float(v)
 
@@ -63,17 +70,44 @@ def from_measurement(m: dict) -> dict:
     }
 
 
+def from_details(details: dict, chosen: list[list[str]]) -> list[dict]:
+    """measure_details.py が測った部品を features にする。種類と深さは画像から測れないので chosen=[[名前, 種類, 深さ]…] で受け取る。"""
+    parts = details.get("parts") if isinstance(details, dict) else None
+    if not parts:
+        raise ValueError("--details must be the JSON made by measure_details.py with --part")
+    out = []
+    for name, kind, depth in chosen:
+        if name not in parts:
+            raise ValueError(f"--feature {name!r} is not in --details. It has: {', '.join(parts)}")
+        p = parts[name]
+        if p["face"] not in FACES:
+            raise ValueError(f"--feature {name!r} was measured on {p['face']!r}, which is not a face of the body")
+        try:
+            mm = float(depth)
+        except ValueError:
+            raise ValueError(f"--feature {name!r}: the depth must be a number in mm, got {depth!r}") from None
+        across, up = ("y", "z") if p["face"] in ("left", "right") else ("x", "y" if p["face"] == "top" else "z")
+        size = {"x": "width", "y": "depth", "z": "height"}
+        out.append({"type": kind, "name": name, "face": p["face"], "x": p[across], "y": p[up], "width": p[size[across]], "height": p[size[up]], "depth": mm})
+    return out
+
+
 def build(spec: dict):
     """仕様から CadQuery の形を作る。x=左右（中心 0）、y=後ろ 0 → 前、z=底 0 → 上。"""
     import cadquery as cq
 
+    _known(spec, {"body", "side_edge_radius", "top_edge_radius", "features"}, "the dimensions file")
     body = spec.get("body")
     if not isinstance(body, dict) or body.get("type") not in _KEYS:
         raise ValueError(f"body.type must be one of {', '.join(_KEYS)}")
     kind = body["type"]
     need, extra = _KEYS[kind]
-    if unknown := set(body) - need - extra - {"type"}:
-        raise ValueError(f"body: unknown keys {sorted(unknown)}")
+    _known(body, need | extra | {"type"}, "body")
+    if kind == "cylinder" and spec.get("side_edge_radius"):
+        raise ValueError("side_edge_radius is only for a box. Use top_edge_radius for a cylinder")
+    features = spec.get("features") or []
+    if not isinstance(features, list):
+        raise ValueError("features must be a list")
     if kind == "box":
         w, d = _size(body, "width", "body"), _size(body, "depth", "body")
         hr = _size(body, "height_rear", "body", body.get("height"))
@@ -121,10 +155,11 @@ def build(spec: dict):
         shape = fillet(shape, lambda s: s.edges("|Z"), "side_edge_radius")
     shape = fillet(shape, lambda s: s.faces(cq.selectors.DirectionMinMaxSelector(slope, True)).edges(), "top_edge_radius")
 
-    for n, f in enumerate(spec.get("features") or [], 1):
+    for n, f in enumerate(features, 1):
         where = f"features[{n}]"
         if not isinstance(f, dict) or f.get("type") not in ("pocket", "hole", "boss"):
             raise ValueError(f"{where}: type must be pocket, hole or boss")
+        _known(f, {"type", "name", "face", "x", "y", "width", "height", "diameter", "depth"}, where)
         if f.get("face", "top") not in planes:
             raise ValueError(f"{where}: face must be one of {', '.join(planes)}")
         origin, xdir, normal = planes[f.get("face", "top")](_pos(f, "x", where), _pos(f, "y", where))
@@ -133,13 +168,16 @@ def build(spec: dict):
         through = f["type"] == "hole" and "depth" not in f
         depth = 2 * (w + d + shape.val().BoundingBox().zlen) if through else _size(f, "depth", where)
         outline = plane.circle(_size(f, "diameter", where) / 2) if "diameter" in f else plane.rect(_size(f, "width", where), _size(f, "height", where))
+        tool = outline.extrude(depth if f["type"] == "boss" else -depth)
         before = shape.val().Volume()
         if f["type"] == "boss":
-            shape = shape.union(outline.extrude(depth))
+            shape = shape.union(tool)
         else:
-            shape = shape.cut(outline.extrude(-depth))
+            shape = shape.cut(tool)
         if abs(shape.val().Volume() - before) < 1e-6 * before:
             raise ValueError(f"{where}: it does not touch the body. Check face, x and y")
+        if f["type"] != "boss" and not through and (inside := (before - shape.val().Volume()) / tool.val().Volume()) < 0.95:
+            warnings.append(f"{where}: only {inside * 100:.0f}% of it is inside the body (it crosses an edge, another feature, or is deeper than the body). Check its position, size and depth")
     if len(shape.solids().vals()) != 1 or not shape.solids().val().isValid():
         raise ValueError("the result is not one valid solid. Check the sizes and positions of the features")
     return shape, warnings
@@ -162,20 +200,28 @@ def run(args: argparse.Namespace) -> dict:
         raise ValueError("the dimensions file must be a JSON object")
     measured = data.get("shape") == "box" and "dimensions" in data
     spec = from_measurement(data) if measured else data
+    if bool(args.details) != bool(args.feature):
+        raise ValueError("give --details and --feature together")
+    if args.details:
+        if not Path(args.details).is_file():
+            raise ValueError(f"file not found: {args.details}")
+        spec = {**spec, "features": [*(spec.get("features") or []), *from_details(json.loads(Path(args.details).read_text(encoding="utf-8-sig")), args.feature)]}
     shape, warnings = build(spec)
     out.parent.mkdir(parents=True, exist_ok=True)
     cq.exporters.export(shape, str(out))
     files = [out]
-    if measured:  # 丸みや深さを直して作り直せるよう、仕様を残す
+    if measured or args.details:  # 丸みや深さを直して作り直せるよう、仕様を残す
         spec_path = out.with_name(out.stem + "_spec.json")
         spec_path.write_text(json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8")
         files.append(spec_path)
-        if data.get("scale") != "real":
+        if measured and data.get("scale") != "real":
             warnings.append(f"the size is not exact. scale: {data.get('scale')}")
     b = shape.val().BoundingBox()
     result = {"output_path": str(out), "size_mm": [round(v, 2) for v in (b.xlen, b.ylen, b.zlen)], "valid_solid": True}
+    if len(files) > 1:
+        result["spec_path"] = str(files[1])
     if measured:
-        result |= {"spec_path": str(files[1]), "estimated_only": ["depth of each pocket"] if spec["features"] else []}
+        result["estimated_only"] = [f"depth of {p['name']}" for p in data.get("insets", [])]
     if warnings:
         result["warnings"] = warnings
     memory: dict[str, str] = {}
@@ -187,6 +233,8 @@ def run(args: argparse.Namespace) -> dict:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("dimensions")
+    ap.add_argument("--details")
+    ap.add_argument("--feature", nargs=3, action="append", default=[], metavar=("NAME", "TYPE", "DEPTH_MM"))
     ap.add_argument("--output", required=True)
     args = ap.parse_args()
     try:

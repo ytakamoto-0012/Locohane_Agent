@@ -429,3 +429,155 @@ def test_measuring_scripts_accept_a_video(tmp_path):
     with pytest.raises(ValueError, match="cannot be opened"):
         (tmp_path / "bad.mp4").write_bytes(b"x")
         _common.load_images([str(tmp_path / "bad.mp4")], 3, tmp_path / "m.json")
+
+
+def _ask(monkeypatch, replies: list, tmp_path, again=False) -> tuple[dict, dict]:
+    """1 枚の画像に p を聞く。replies は聞くたびの LLM の答え（None = JSON にならない答え）。"""
+    left = iter(replies)
+    monkeypatch.setattr(_common, "ask", lambda jobs, tmp: [next(left) for _ in jobs])
+    im = {1: Image.new("RGB", (400, 300), (200, 200, 200))}
+    return _common.ask_images(im, "o", "q", {}, lambda a, box: _common.to_pixels(a.get("p"), box), tmp_path, again, whole=True)
+
+
+def test_broken_or_missing_saved_answers_are_asked_again(monkeypatch, tmp_path):
+    got, failed = _ask(monkeypatch, [{"p": [500, 500]}, None] + [{"p": [500, 500]}] * 4, tmp_path)
+    assert len(got[1]) == 5 and not failed
+    saved = sorted(tmp_path.glob("answer_*.json"))
+    assert len(saved) == 5
+    assert not list(tmp_path.glob("run_*"))  # LLM に渡した画像は残さない
+    saved[0].write_text('{"p": [5', encoding="utf-8")  # 途中で止められて壊れたファイル
+    got, _ = _ask(monkeypatch, [{"p": [500, 500]}] * 2, tmp_path)
+    assert len(got[1]) == 6
+
+
+@pytest.mark.parametrize(("line", "stops"), [('{"i": 0, "text": "sorry"}', False), ('{"i": 0, "error": "connection refused"}', True), ("", True)])
+def test_only_a_dead_connection_stops_the_run(monkeypatch, tmp_path, line, stops):
+    monkeypatch.setattr(_common.subprocess, "run", lambda *_, **__: type("P", (), {"stdout": line, "stderr": ""}))
+    if stops:
+        with pytest.raises(RuntimeError):
+            _common.ask([{}], tmp_path)
+    else:
+        assert _common.ask([{}], tmp_path) == [None]
+
+
+def _photo(path: Path, size: tuple[int, int], f35: int, shot: tuple[int, int]) -> Path:
+    im = Image.new("RGB", size)
+    exif = im.getexif()
+    exif.get_ifd(0x8769).update({0xA405: f35, 0xA002: shot[0], 0xA003: shot[1]})
+    im.save(path, exif=exif)
+    return path
+
+
+def test_focal_length_from_exif_is_ignored_for_cropped_images(tmp_path):
+    whole = _photo(tmp_path / "a.jpg", (400, 300), 26, (4000, 3000))
+    upright = _photo(tmp_path / "b.jpg", (300, 400), 26, (4000, 3000))
+    cropped = _photo(tmp_path / "c.jpg", (400, 390), 26, (4000, 3000))
+    _, focal, _ = _common.load_images([str(p) for p in (whole, upright, cropped)], 3, tmp_path / "o.json")
+    assert focal[1] == focal[2] == pytest.approx(26 / 43.27 * 1.25)
+    assert focal[3] is None
+
+
+def test_heic_opens_and_a_broken_image_is_named(tmp_path):
+    Image.new("RGB", (64, 48)).save(tmp_path / "a.heic")
+    assert _common.load_images([str(tmp_path / "a.heic")], 1, tmp_path / "o.json")[0][1].size == (64, 48)
+    (tmp_path / "b.jpg").write_bytes(b"x")
+    with pytest.raises(ValueError, match="b.jpg"):
+        _common.load_images([str(tmp_path / "b.jpg")], 1, tmp_path / "o.json")
+
+
+def test_images_with_different_lenses_fit_one_shape(monkeypatch):
+    """広角・標準・望遠が混ざっていても、EXIF の焦点距離の比を使って同じ形になる。"""
+    lens, rng = {1: 0.75, 2: 0.45, 3: 1.5, 4: 0.75}, np.random.default_rng(0)
+    points = {}
+    for i, cam in _views().items():
+        monkeypatch.setattr(sys.modules[__name__], "_FOCAL", lens[i])
+        c = np.r_[cam[:5], cam[5] + np.log(lens[i] / 0.75)]
+        points[i], _ = _box_solver.agreed_points([_answer(c, 2.0, rng) for _ in range(4)])
+    r = _box_solver.solve(points, dict.fromkeys(points, _SIZE), 1, *_common.split_focal(lens))
+    assert r["shape"][:3] == pytest.approx(_SHAPE[:3], abs=0.02)
+    assert max(r["error"].values()) < 0.6
+    assert _common.split_focal({1: 0.75, 2: None}) == (None, {})
+
+
+def test_all_wrong_points_are_removed_before_the_result(monkeypatch):
+    rng = np.random.default_rng(2)
+    names = ["tRL", "tRR", "tFR", "tFL", "bFR", "bFL", "bRR", "bRL", "m", "i0RL"]
+    points = {i: {n: _box_solver.project(_box_solver._xyz([n], _SHAPE), c, _FOCAL, _SIZE)[0] + rng.normal(0, 1.0, 2) for n in names} for i, c in _views().items()}
+    wrong = {(1, "m"), (2, "m"), (3, "i0RL"), (4, "tRR")}
+    for i, n in wrong:
+        points[i][n] = points[i][n] + 300
+    r = _point_solver.solve(points, dict.fromkeys(points, _SIZE), _FOCAL)
+    assert set(r["not_used"]) == wrong and max(r["error"].values()) < 1
+
+
+def test_reference_corners_are_matched_even_if_the_first_corner_changes():
+    q = np.array([[500.0, 100.0], [900.0, 500.0], [500.0, 900.0], [100.0, 500.0]])
+    samples = [{**{f"ref{n}": p for n, p in enumerate(np.roll(q, k, 0))}, "p1": q[0]} for k in range(4)]
+    got = _common.agree(measure_plane.same_start(samples), 800)
+    assert np.array([got[f"ref{n}"] for n in range(4)]) == pytest.approx(q)
+
+
+@pytest.mark.parametrize("change", [{"height_rear": 55.0, "height_front": 33.0}, {"depth": 132.0}, {"height_rear": 30.0, "height_front": 50.0}])
+def test_a_model_with_one_wrong_dimension_fails(tmp_path, monkeypatch, capsys, change):
+    good, wrong = tmp_path / "good.json", tmp_path / "wrong.json"
+    good.write_text(json.dumps(_measured()), encoding="utf-8")
+    wrong.write_text(json.dumps(_measured(**change)), encoding="utf-8")
+    assert _run_cad_script(create_cad, [str(wrong), "--output", str(tmp_path / "w.step")], monkeypatch, capsys)[0] == 0
+    code, r = _run_cad_script(check_model, [str(tmp_path / "w.step"), str(good)], monkeypatch, capsys)
+    assert code == 0 and r["result"] == "fail"
+
+
+def test_measured_details_become_features(tmp_path, monkeypatch, capsys):
+    m, d, out = tmp_path / "m.json", tmp_path / "d.json", tmp_path / "o.step"
+    m.write_text(json.dumps({**_measured(), "insets": []}), encoding="utf-8")
+    parts = {
+        "window": {"face": "top", "x": 5.0, "y": 60.0, "width": 20.0, "depth": 10.0},
+        "jack": {"face": "right", "y": 60.0, "z": 15.0, "depth": 12.0, "height": 6.0},
+        "plug": {"face": "z=5", "x": 0.0, "y": -9.0, "width": 5.0, "depth": 5.0},
+    }
+    d.write_text(json.dumps({"parts": parts}), encoding="utf-8")
+    argv = [str(m), "--details", str(d), "--output", str(out)]
+    code, r = _run_cad_script(create_cad, [*argv, "--feature", "window", "pocket", "1.5", "--feature", "jack", "hole", "4"], monkeypatch, capsys)
+    assert code == 0, r
+    spec = json.loads(Path(r["spec_path"]).read_text(encoding="utf-8"))
+    assert [[f[k] for k in ("type", "face", "x", "y", "width", "height", "depth")] for f in spec["features"]] == [
+        ["pocket", "top", 5, 60, 20, 10, 1.5],
+        ["hole", "right", 60, 15, 12, 6, 4],
+    ]
+    for name, message in (("plug", "not a face"), ("lamp", "is not in --details")):
+        code, err = _run_cad_script(create_cad, [*argv, "--feature", name, "boss", "1"], monkeypatch, capsys)
+        assert code == 1 and message in err
+
+
+def test_model_edges_show_a_pocket_inside_the_outline():
+    m = _measured()
+    view = m["views"][0]
+    body = {"type": "box", "width": 100, "depth": 120, "height": 40}
+    count = []
+    for features in ([], [{"type": "pocket", "x": 0, "y": 60, "width": 30, "height": 20, "depth": 5}]):
+        v, t = create_cad.build({"body": body, "features": features})[0].val().tessellate(0.3)
+        count.append(check_model.feature_edges(np.array([p.toTuple() for p in v]), np.array(t), view))
+    rim = views_module.project(np.array([[-15.0, 50, 40], [15, 50, 40], [15, 70, 40], [-15, 70, 40]]), view)
+    ends = count[1].reshape(-1, 2)
+    assert len(count[1]) > len(count[0])
+    assert all(np.linalg.norm(ends - p, axis=1).min() < 0.5 for p in rim)
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"side_edges_radius": 4}, "side_edges_radius"),
+        ({"features": [{"type": "hole", "y": 20, "diameter": 5, "dept": 3}]}, "dept"),
+        ({"features": [{"type": "hole", "x": float("nan"), "y": 20, "diameter": 5}]}, "x must be a number"),
+        ({"features": {"type": "hole"}}, "must be a list"),
+    ],
+)
+def test_misspelled_keys_are_not_ignored(change, message):
+    with pytest.raises(ValueError, match=message):
+        create_cad.build({"body": {"type": "box", "width": 60, "depth": 40, "height": 20}} | change)
+
+
+def test_a_pocket_deeper_than_the_body_is_reported():
+    pocket = {"type": "pocket", "x": 0, "y": 20, "width": 15, "height": 10, "depth": 25}
+    _, warnings = create_cad.build({"body": {"type": "box", "width": 60, "depth": 40, "height": 20}, "features": [pocket]})
+    assert "80%" in warnings[0]

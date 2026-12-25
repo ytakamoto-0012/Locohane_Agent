@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 
 import _point_solver
-from _common import MAYBE_POINT, agree, ask_images, finish, load_images, main, named, tmp_dir, to_pixels
+from _common import MAYBE_POINT, agree, ask_images, finish, load_images, main, named, split_focal, tmp_dir, to_pixels
 
 
 def run(args: argparse.Namespace) -> dict:
@@ -35,8 +35,7 @@ def run(args: argparse.Namespace) -> dict:
         if known[2] <= 0:
             raise ValueError("--known: the length must be greater than 0")
     images, focals, _ = load_images(args.images, 3, out)
-    values = [f for f in focals.values() if f]
-    focal = float(np.median(values)) if len(values) == len(images) else None
+    focal, zoom = split_focal(focals)
 
     names = list(points)
     keys = [f"p{n}" for n in range(1, len(names) + 1)]
@@ -60,7 +59,7 @@ def run(args: argparse.Namespace) -> dict:
         if len(seen[i]) < _point_solver.MIN_SHARED:
             dropped[i] = f"only {len(seen[i])} points were found reliably"
             del seen[i]
-    r = _point_solver.solve(seen, {i: im.size for i, im in images.items()}, focal)
+    r = _point_solver.solve(seen, {i: im.size for i, im in images.items()}, focal, zoom)
     dropped.update({i: "it does not fit the other images" for i in seen if i not in r["error"]})
     xyz = r["xyz"]
     if known:
