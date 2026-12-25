@@ -4,14 +4,13 @@ from __future__ import annotations
 
 from langchain_core.tools import tool
 from pathlib import Path
-import asyncio
 from .. import ui as cl
 import logging
 import subprocess
 import tempfile
 
 from . import _state
-from ._proc_tree import run_with_timeout
+from ._proc_tree import run_with_timeout_async
 from ._duplicate_guard import _track_failure_streak
 from ._python_fs_guard import _exec_guard_roots, _python_fs_guard_preamble, _register_exec_output_files, guarded_source
 from ._error_hints import error_hints
@@ -130,7 +129,7 @@ async def execute_python_code(code: str) -> str:
     logger.info("execute_python_code: cwd=%s", workdir)
     try:
         try:
-            proc = await asyncio.to_thread(run_with_timeout, [_state._SCRIPT_PYTHON, str(tmp_path)], cwd=str(workdir), env=_subprocess_env(), timeout=_state._SCRIPT_TIMEOUT)
+            proc = await run_with_timeout_async([_state._SCRIPT_PYTHON, str(tmp_path)], cwd=str(workdir), env=_subprocess_env(), timeout=_state._SCRIPT_TIMEOUT)
         except subprocess.TimeoutExpired:
             return f"Error: the code timed out after {_state._SCRIPT_TIMEOUT} seconds."
         except OSError as e:

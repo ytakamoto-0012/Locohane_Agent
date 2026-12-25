@@ -158,7 +158,7 @@ see below).
 - **With `track_changes: true`, `old_text` must fit within "one run"** (a match spanning runs is not detected).
 - Text inside existing unresolved Track Changes (`w:ins`/`w:del`) is not searched, and a match that crosses a tab,
   line break or field is not replaced.
-- Without `paragraph_index`, body paragraphs, table cells (nested too) and headers/footers are searched; `paragraph_index` targets one body paragraph.
+- Without `paragraph_index`, body paragraphs, table cells (nested too), text boxes, content controls and headers/footers are searched; `paragraph_index` targets one body paragraph.
 - When nothing matches, the error tells where the string does appear (the paragraph indices whose text contains it,
   or the table indices), so fix the op from that instead of retrying blindly.
 - Unless `occurrence: "first"` is specified, all matches in the target paragraphs are
@@ -174,11 +174,9 @@ see below).
   To accept/reject them all at once, use `accept_all_changes`/
   `reject_all_changes`.
 - `accept_all_changes`/`reject_all_changes` also cover tracked changes inside tables
-  (they scan everything under the document body recursively). Headers/footers are not covered.
-- Tracked changes per table row/column, paragraph property changes, formatting-only changes and moves
-  (`moveFrom`/`moveTo`) are not supported. These can only occur when opening documents containing tracked changes
-  added by Word itself; the tracked changes this skill itself generates
-  are always only per-run `w:ins`/`w:del`, so they are not affected.
+  and headers/footers, inserted/deleted table rows and paragraph marks, moves (`moveFrom`/`moveTo`) and
+  formatting-only changes (the result then also has `accepted_format`/`rejected_format`).
+- Inserted/deleted/merged table cells (`w:cellIns`/`w:cellDel`/`w:cellMerge`) are not supported and stay as they are.
 
 ## About deleting paragraph marks (merging paragraphs)
 

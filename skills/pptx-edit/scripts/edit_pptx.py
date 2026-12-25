@@ -724,6 +724,42 @@ def op_reorder_slides(ctx: EditContext, op: dict) -> None:
         xml_slides.append(elm)
 
 
+_P14 = "{http://schemas.microsoft.com/office/powerpoint/2010/main}"
+
+
+def _sync_sections(prs: Presentation) -> None:
+    """セクションの一覧（p14:sectionLst）を、今あるスライドと並び順に合わせる。
+
+    セクションはスライドの id を別に持つため、削除したスライドの id が残る・複製したスライドが載っていないと、
+    PowerPoint が修復を求めたり、スライドが意図しないセクションへ入ったりする。
+    """
+    section_list = next(prs.part._element.iter(f"{_P14}sectionLst"), None)
+    if section_list is None:
+        return
+    id_lists = [lst for section in section_list if (lst := section.find(f"{_P14}sldIdLst")) is not None]
+    if not id_lists:
+        return
+    owner = {item.get("id"): i for i, lst in enumerate(id_lists) for item in lst}
+    for lst in id_lists:
+        for item in list(lst):
+            lst.remove(item)
+    slide_ids = list(prs.slides._sldIdLst)
+    owners = [owner.get(s.get("id")) for s in slide_ids]
+    # 並び替えで順が入れ替わったときは、セクションの順に並ぶ最も長い列を残し、ほかは移動したスライドとみなす。
+    # 移動した・載っていない（複製した）スライドは、直前のスライドと同じセクションに入れる。
+    best: list[tuple[int, ...]] = []
+    for i, own in enumerate(owners):
+        before = [b for j, b in enumerate(best) if b and owners[j] is not None and own is not None and owners[j] <= own]
+        best.append((*max(before, key=len, default=()), i) if own is not None else ())
+    settled = max(best, key=len, default=())
+    current = owners[settled[0]] if settled else 0
+    for i, slide_id in enumerate(slide_ids):
+        if i in settled:
+            current = owners[i]
+        item = id_lists[current].makeelement(f"{_P14}sldId", {"id": slide_id.get("id")})
+        id_lists[current].append(item)
+
+
 OP_HANDLERS = {
     "set_title": op_set_title,
     "set_text": op_set_text,
@@ -873,6 +909,7 @@ def main() -> int:
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     backup_path = backup_before_overwrite(output_path)
+    _sync_sections(prs)
     try:
         prs.save(str(output_path))
     except OSError as e:

@@ -77,6 +77,11 @@ The following fields are also returned at the top level (for detecting structura
   tracked changes (`w:ins`/`w:del`). `find_replace` of `docx-edit` cannot detect
   text inside these tracked changes, so before editing it is good to confirm with the user
   whether to resolve them with `accept_all_changes`/`reject_all_changes`.
+  `text` of a paragraph includes pending insertions and leaves out pending deletions.
+- `text_boxes` (only in the `result_path` JSON; `text_boxes_count` is on stdout if there are any): the text inside text boxes,
+  `[{"paragraph_index": 3, "text": "..."}]` (`paragraph_index` is the body paragraph the box is anchored to, `null` if inside a table etc.).
+- Content controls (table of contents, cover page, form fields) placed between paragraphs are not in `paragraphs`/`tables`.
+  `body_order` has them in place as `{"type":"content_control","text":"..."}` (`content_control_count` on stdout if there are any).
 - `body_order_count` on stdout is the number of body paragraph + table elements (the count in the output example above). The body
   `body_order` (`[{"type":"paragraph"/"table","index":N}, ...]`) shows in which order paragraphs and tables
   alternate in the document. `paragraphs`/`tables` are returned as separate flat

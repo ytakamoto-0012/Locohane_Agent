@@ -374,7 +374,18 @@ def _guard_check_foreign_tmp(_path):
             return
 
 
+def _guard_is_null(_path):
+    # 何も残らない捨て先（NUL・/dev/null）。拒むと open(os.devnull, "w") や subprocess.DEVNULL が使えない。
+    try:
+        _name = _guard_os.path.normcase(_guard_os.fspath(_path))
+    except TypeError:
+        return False
+    return _name in (_guard_os.path.normcase(_guard_os.devnull), "\\\\.\\nul")
+
+
 def _guard_check(_path, _op):
+    if _guard_is_null(_path):
+        return
     _guard_check_foreign_tmp(_path)
     try:
         _target = _guard_os.path.realpath(_guard_os.fspath(_path))
@@ -516,6 +527,29 @@ def _guard_os_open(*_args, **_kwargs):
 
 
 _guard_os.open = _guard_os_open
+
+
+# tempfile は、Windows では PermissionError を「同じ名前のフォルダがある」とみなして別の名前で作り直す
+# （上限は約21億回）。書けないフォルダを指すと、ガードのエラーが伝わらず時間切れまで回り続けるため、
+# 作り始める前に置き場を確かめて、すぐエラーにする。
+def _guard_make_tempfile(_orig, _dir_index, _os_temp_ok):
+    def _fn(*_args, **_kwargs):
+        _dir = _args[_dir_index] if len(_args) > _dir_index else _kwargs.get("dir")
+        if _dir is None:
+            _dir = _guard_tempfile.gettempdir()
+        if isinstance(_dir, bytes):
+            _dir = _guard_os.fsdecode(_dir)
+        if not (_os_temp_ok and _guard_under(_guard_os.path.realpath(_dir), _GUARD_OS_TEMP)):
+            _guard_check(_dir, "write")
+        return _orig(*_args, **_kwargs)
+
+    return _fn
+
+
+_guard_tempfile.mkdtemp = _guard_make_tempfile(_guard_tempfile.mkdtemp, 2, False)
+# mkstemp・NamedTemporaryFile・TemporaryFile が共通で使う関数
+if hasattr(_guard_tempfile, "_mkstemp_inner"):
+    _guard_tempfile._mkstemp_inner = _guard_make_tempfile(_guard_tempfile._mkstemp_inner, 0, True)
 
 del _guard_name, _guard_orig, _guard_flag
 

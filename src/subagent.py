@@ -175,6 +175,8 @@ async def _run_one_tool_call(call: dict, tools_by_name: dict[str, BaseTool]) -> 
         tool_message = ToolMessage(
             content=f"Error: unknown tool: {call['name']}",
             tool_call_id=call["id"],
+            name=call["name"],
+            status="error",
         )
     elif leaked_key is not None:
         tool_message = ToolMessage(

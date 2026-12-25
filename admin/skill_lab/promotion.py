@@ -111,7 +111,10 @@ def _current_override_text(instances_root: Path, name: str, section: str, key: s
     登録先のキーは config.ini の既定値に足す分だけを上書きに持つ（src/config.py の ADDITIVE_OVERRIDE_KEYS）ため、
     既定値を上書きへ写さない（写すと、アップデートで既定値から外した項目が残り続ける）。
     """
-    existing = overrides.read(inst.overrides_path(instances_root, name))
+    try:
+        existing = overrides.read(inst.overrides_path(instances_root, name))
+    except overrides.ValidationError as exc:
+        raise PromotionError(str(exc)) from exc
     info = find_key(catalog, section, key)
     if info is None:
         raise PromotionError(_t("config.ini に [{0}].{1} がありません。", section, key))

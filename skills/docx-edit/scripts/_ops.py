@@ -24,6 +24,7 @@ from _blocks import (
 )
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml.ns import qn
+from docx.text.paragraph import Paragraph
 
 from _track_changes import (
     DEFAULT_AUTHOR,
@@ -157,8 +158,16 @@ def _not_found_hint(ctx: DocEditContext, old_text: str, track: bool) -> str:
     return ("; " + "; ".join(hints)) if hints else ""
 
 
+_FALLBACK_TAG = "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback"
+
+
+def _in_fallback(element) -> bool:
+    """古い Word 向けの写し（mc:Fallback）の中か。テキストボックスは同じ文字が本体と写しの2か所に入る。"""
+    return next(element.iterancestors(_FALLBACK_TAG), None) is not None
+
+
 def _all_paragraphs(doc) -> list:
-    """本文の段落、表のセル（入れ子の表も）、ヘッダー・フッターの段落を、重複なく文書順に返す。
+    """本文の段落、表のセル（入れ子の表も）、テキストボックス等、ヘッダー・フッターの段落を、重複なく返す。
 
     本文の段落だけを見ていたため、表の中・ヘッダーの社名などが置換されずに残っていた。
     結合セルは同じセルが何度も返るため、段落の要素で重複を除く。
@@ -179,8 +188,13 @@ def _all_paragraphs(doc) -> list:
                     add_paragraphs(cell.paragraphs)
                     add_tables(cell.tables)
 
+    def add_nested(parent, element) -> None:
+        # コンテンツコントロール（w:sdt）とテキストボックスの中の段落は、python-docx の paragraphs・tables に出てこない
+        add_paragraphs(Paragraph(p, parent) for p in element.iter(qn("w:p")) if not _in_fallback(p))
+
     add_paragraphs(doc.paragraphs)
     add_tables(doc.tables)
+    add_nested(doc._body, doc.element.body)
     for section in doc.sections:
         for part in (section.header, section.first_page_header, section.even_page_header,
                      section.footer, section.first_page_footer, section.even_page_footer):
@@ -188,6 +202,7 @@ def _all_paragraphs(doc) -> list:
                 continue
             add_paragraphs(part.paragraphs)
             add_tables(part.tables)
+            add_nested(part, part._element)
     return found
 
 
@@ -225,6 +240,12 @@ def op_find_replace(ctx: DocEditContext, op: dict) -> dict:
             crossed += c
         if occurrence == "first" and replaced:
             break
+    if replaced and not track and occurrence == "all" and op.get("paragraph_index") is None:
+        # テキストボックスの写し（古い Word 向け）も同じ文字にそろえる。件数には数えない
+        for root in {id(p.part): p.part.element for p in targets}.values():
+            for p in root.iter(qn("w:p")):
+                if _in_fallback(p):
+                    _replace_across_runs(Paragraph(p, doc._body), old_text, new_text, occurrence)
 
     if replaced == 0:
         raise ValueError(
@@ -395,7 +416,6 @@ def op_insert_image(ctx: DocEditContext, op: dict) -> dict:
         new_para = anchor_para.insert_paragraph_before()
     else:
         from docx.oxml import OxmlElement
-        from docx.text.paragraph import Paragraph
 
         anchor_para = ctx.get_paragraph(after_index)
         # 段落要素の直後に置く。以前は「次の段落の前」に入れていたため、直後に表がある段落だと

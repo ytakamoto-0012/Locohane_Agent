@@ -530,7 +530,10 @@ def _localize_schema(schema: Any) -> Any:
 def _config_key_view(name: str, kind: str) -> dict[str, Any]:
     catalog = parse_ini_file(CONFIG_INI_PATH)
     ov_path = inst.overrides_path(INSTANCES_ROOT, name)
-    ov = overrides.read(ov_path)
+    try:
+        ov = overrides.read(ov_path)
+    except overrides.ValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     # 起動時の実際の優先度（app.py 参照）と同じ順で合成する:
     # インスタンス .env（override=True）> OS環境変数 > プロジェクト直下 .env。
     # 管理ツール自身の os.environ だけを見ると、.env 由来の上書きにバッジが

@@ -32,6 +32,41 @@ def _length_cm(value) -> float | None:
     return round(value.cm, 2) if value is not None else None
 
 
+# 段落の中で文字を包む要素。python-docx の paragraph.text は w:r と w:hyperlink の文字しか返さないため、
+# 未確定の挿入（w:ins）・入力欄（w:sdt）等の文字が抜ける。削除（w:del・w:moveFrom）は含めない。
+_INLINE_WRAPPERS = {"ins", "moveTo", "sdt", "sdtContent", "smartTag", "customXml", "fldSimple", "hyperlink"}
+_FALLBACK_TAG = "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback"
+
+
+def _paragraph_text(p) -> str:
+    """段落（w:p の要素）の文字。未確定の挿入・コンテンツコントロールの中の文字も含める。"""
+    parts: list[str] = []
+    for child in p:
+        tag = child.tag.rsplit("}", 1)[-1] if isinstance(child.tag, str) else ""
+        if tag == "r":
+            parts.append(child.text)
+        elif tag in _INLINE_WRAPPERS:
+            parts.append(_paragraph_text(child))
+    return "".join(parts)
+
+
+def _block_text(element) -> str:
+    """段落・表が並ぶ要素（w:sdtContent・w:txbxContent）の文字を、段落と表の行ごとに改行で並べる。"""
+    lines: list[str] = []
+    for child in element:
+        tag = child.tag.rsplit("}", 1)[-1] if isinstance(child.tag, str) else ""
+        if tag == "p":
+            lines.append(_paragraph_text(child))
+        elif tag == "tbl":
+            for row in child:
+                if row.tag == child.tag[:-3] + "tr":
+                    cells = [c for c in row if c.tag == child.tag[:-3] + "tc"]
+                    lines.append(" | ".join(_block_text(c).replace("\n", " ") for c in cells))
+        elif tag in ("sdt", "sdtContent", "customXml"):
+            lines.append(_block_text(child))
+    return "\n".join(lines)
+
+
 def _cell_text(cell) -> str:
     """表のセルの文字を、セルの中の表（入れ子の表）も含めて文書順に返す。
 
@@ -39,16 +74,17 @@ def _cell_text(cell) -> str:
     入れ子の表は1行を「 | 」区切りの1行にして、段落と同じく改行で並べる。
     """
     from docx.table import Table
-    from docx.text.paragraph import Paragraph
 
     lines: list[str] = []
     for child in cell._tc.iterchildren():
         tag = child.tag.rsplit("}", 1)[-1]
         if tag == "p":
-            lines.append(Paragraph(child, cell).text)
+            lines.append(_paragraph_text(child))
         elif tag == "tbl":
             for row in Table(child, cell).rows:
                 lines.append(" | ".join(_cell_text(c).replace("\n", " ") for c in row.cells))
+        elif tag == "sdt":
+            lines.append(_block_text(child))
     return "\n".join(lines)
 
 
@@ -93,7 +129,7 @@ def main() -> int:
         print(f"Failed to read the file: {e}", file=sys.stderr)
         return 1
 
-    all_paragraphs = [{"index": i, "style": p.style.name if p.style is not None else None, "text": p.text} for i, p in enumerate(doc.paragraphs)]
+    all_paragraphs = [{"index": i, "style": p.style.name if p.style is not None else None, "text": _paragraph_text(p._p)} for i, p in enumerate(doc.paragraphs)]
     total_paragraphs = len(all_paragraphs)
     offset = max(args.offset, 0)
     selected = all_paragraphs[offset : offset + args.limit]
@@ -114,6 +150,21 @@ def main() -> int:
             body_order.append({"type": "paragraph", "index": p_index_by_elm[child]})
         elif child.tag == qn("w:tbl") and child in t_index_by_elm:
             body_order.append({"type": "table", "index": t_index_by_elm[child]})
+        elif child.tag == qn("w:sdt"):
+            # コンテンツコントロール（目次・表紙・入力欄）の中身は paragraphs・tables に出てこない
+            text = _block_text(child)
+            if text.strip():
+                body_order.append({"type": "content_control", "text": text})
+    content_control_count = sum(1 for item in body_order if item["type"] == "content_control")
+
+    # テキストボックスの文字も paragraphs に出てこない（古い Word 向けの写し mc:Fallback は同じ文字なので省く）
+    text_boxes = []
+    for box in doc.element.body.iter(qn("w:txbxContent")):
+        text = _block_text(box)
+        if not text.strip() or next(box.iterancestors(_FALLBACK_TAG), None) is not None:
+            continue
+        anchor = next((p_index_by_elm[a] for a in box.iterancestors(qn("w:p")) if a in p_index_by_elm), None)
+        text_boxes.append({"paragraph_index": anchor, "text": text})
 
     # docx-edit/scripts/_track_changes.py を import する（1-B 相互import方式）
     _DOCX_EDIT_SCRIPTS = Path(__file__).resolve().parent.parent.parent / "docx-edit" / "scripts"
@@ -216,9 +267,15 @@ def main() -> int:
         "table_column_widths": table_column_widths_list,
         "inline_images": inline_images,
     }
+    omitted = ["paragraphs", "tables", "body_order"]
+    if text_boxes:
+        result["text_boxes"] = text_boxes
+        omitted.append("text_boxes")
     if warnings:
         result["warnings"] = warnings
-    summary = summarize_result(result, ["paragraphs", "tables", "body_order"])
+    summary = summarize_result(result, omitted)
+    if content_control_count:
+        summary["content_control_count"] = content_control_count
     summary.update(write_json_result(result, "docx_read", path))
     print(json.dumps(summary, ensure_ascii=False))
     return 0

@@ -405,7 +405,7 @@ async def save_thread(
             "metadata_json = ?, tags_json = ? WHERE id = ?",
             (
                 owner or existing_owner,
-                name,
+                clean_surrogates(name) if name else name,
                 now,
                 _dumps(merged_metadata),
                 new_tags_json,

@@ -49,10 +49,13 @@ class ValidationError(OverridesError):
 
 
 def read(path: Path) -> dict[str, dict[str, str]]:
-    """config_overrides.json を読む。ファイルが無ければ空dict。"""
+    """config_overrides.json を読む。ファイルが無ければ空dict。壊れていれば ValidationError。"""
     if not path.is_file():
         return {}
-    data = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as exc:  # JSON の書き間違い・途中で切れたファイル・UTF-8 でないファイル
+        raise ValidationError(_t("{0} を読めません（バックアップから復元するか、ファイルを直してください）: {1}", path, exc)) from exc
     if not isinstance(data, dict):
         raise ValidationError(_t("{0}: トップレベルはオブジェクトである必要があります。", path))
     return data
@@ -505,11 +508,11 @@ def restore(
     """
     if not backup_file.is_file():
         raise ValidationError(_t("バックアップが見つかりません: {0}", backup_file))
-    new_data = json.loads(backup_file.read_text(encoding="utf-8"))
-    if not isinstance(new_data, dict):
-        raise ValidationError(_t("{0}: トップレベルはオブジェクトである必要があります。", backup_file))
-
-    existing = read(path)
+    new_data = read(backup_file)
+    try:
+        existing = read(path)
+    except ValidationError:
+        existing = {}  # 今のファイルが壊れているときこそ復元が要る（変更履歴の旧値は空になる）
     _replace_checked(
         path=path,
         new_data=new_data,

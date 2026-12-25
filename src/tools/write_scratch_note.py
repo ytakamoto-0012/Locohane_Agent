@@ -84,11 +84,11 @@ def write_scratch_note(content: str) -> str:
     path = _scratch_notes_path()
     try:
         with NOTE_FILE_LOCK:
-            with path.open("a", encoding="utf-8") as f:
+            with path.open("a", encoding="utf-8", errors="replace") as f:
                 f.write(content)
                 if not content.endswith("\n"):
                     f.write("\n")
-            total_chars = len(path.read_text(encoding="utf-8"))
+            total_chars = len(path.read_text(encoding="utf-8", errors="replace"))
     except OSError as e:
         return f"Error: failed to write to the scratch file: {e}"
     return f"Written: {path} ({total_chars} chars in total)"

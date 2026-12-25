@@ -51,6 +51,35 @@ def is_image_file(path: str | Path) -> bool:
     return Path(path).suffix.lower() in _MIME_BY_EXT
 
 
+def _to_resizable(img: Image.Image) -> Image.Image:
+    """縮小・JPEG 変換の前に、色を失わない 8 ビットの形式へそろえる。
+
+    パレット画像（スクリーンショットの PNG 等）と 2 値画像（スキャン文書）は、そのまま縮小すると Pillow が
+    間引き（NEAREST）を使い、細い線や文字が消える。16 ビットのグレースケールは、そのまま RGB へ変換すると
+    255 を超えた値が切り詰められて真っ白になるため、上位 8 ビットを使う。
+    """
+    if img.mode.startswith("I;16"):
+        return img.point(lambda v: v / 256, "L") if img.mode == "I;16" else img.convert("I").point(lambda v: v / 256).convert("L")
+    if img.mode == "I" and (img.getextrema()[1] or 0) > 255:  # Pillow の版により 16 ビットの PNG は "I" で開く
+        return img.point(lambda v: v / 256).convert("L")
+    if img.mode == "P":
+        return img.convert("RGBA" if "transparency" in img.info else "RGB")
+    if img.mode == "PA":
+        return img.convert("RGBA")
+    if img.mode == "1":
+        return img.convert("L")
+    return img
+
+
+def image_open_error(path: str | Path) -> str | None:
+    """画像として開けない（壊れている・空・中身が別の形式）理由。開ければ None。"""
+    try:
+        with Image.open(path):
+            return None
+    except Exception as e:  # noqa: BLE001 - 壊れた画像は形式ごとにさまざまな例外になる
+        return f"{type(e).__name__}: {e}"
+
+
 def _downscale_to_jpeg(
     data: bytes, max_long_side: int, jpeg_quality: int, *, force: bool = False, min_long_side: int = 0
 ) -> bytes | None:
@@ -87,6 +116,7 @@ def _downscale_to_jpeg(
             needs_enlarge = not needs_shrink and min_long_side > 0 and long_side < min_long_side
             if not needs_shrink and not needs_enlarge and not force:
                 return None
+            img = _to_resizable(img)
             if needs_shrink:
                 scale = max_long_side / long_side
                 new_size = (max(1, round(img.width * scale)), max(1, round(img.height * scale)))

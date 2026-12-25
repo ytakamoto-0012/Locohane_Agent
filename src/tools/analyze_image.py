@@ -10,7 +10,7 @@ import logging
 from ..images import image_followup_message
 from ..images import image_ref
 from ..images import is_image_file
-from ..images import to_data_url
+from ..images import image_open_error, to_data_url
 from .. import skill_drafts
 
 from . import _state
@@ -91,6 +91,10 @@ def _resolve_image(relative_path: str) -> tuple[Path | None, str]:
         return None, error
     if not is_image_file(path):
         return None, f"Error: unsupported image format (png/jpg/jpeg/gif/webp/bmp only): {relative_path}"
+    # 壊れた画像を送るとモデルのサーバーがリクエストごと断り、会話に残ったまま以後の送信もすべて失敗する。
+    broken = image_open_error(path)
+    if broken:
+        return None, f"Error: this file cannot be opened as an image (it may be broken): {relative_path} ({broken})"
     return path, ""
 
 

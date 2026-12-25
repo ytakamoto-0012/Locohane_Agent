@@ -9,6 +9,7 @@ import logging
 
 from .. import skill_drafts
 from . import _state
+from ._path_memory_helpers import _resolve_path_memory_token
 from ._workdir import _foreign_tmp_dir_error, _resolve_workdir
 
 logger = logging.getLogger(__name__)
@@ -39,7 +40,7 @@ def provide_download(file_paths: list[str]) -> str:
 
     Args:
         file_paths: A list of absolute paths of the files to offer for download
-            (relative paths are resolved against the session's working directory).
+            (relative paths are resolved against the session's working directory; `@N` allowed).
 
     Returns:
         On success: a JSON string of the form {"output_paths": ["...", ...]}
@@ -48,8 +49,13 @@ def provide_download(file_paths: list[str]) -> str:
             (no partial success).
     """
     resolved: list[Path] = []
+    if not file_paths:
+        return "Error: file_paths is empty. Pass the paths of the files to offer."
     for file_path in file_paths:
-        path = Path(file_path)
+        raw, token_error = _resolve_path_memory_token(file_path)
+        if token_error:
+            return f"Error: {token_error}"
+        path = Path(raw)
         if not path.is_absolute():
             path = _resolve_workdir() / path
         path = path.resolve()

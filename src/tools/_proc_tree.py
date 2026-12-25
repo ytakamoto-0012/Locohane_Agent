@@ -9,9 +9,12 @@ subprocess.run(timeout=...) はタイムアウト時に直接の子プロセス�
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 import subprocess
 import sys
+import threading
 from typing import Callable
 
 logger = logging.getLogger(__name__)
@@ -89,3 +92,29 @@ def run_with_timeout(
         proc.kill()
         raise
     return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+
+
+async def run_with_timeout_async(
+    cmd: list[str], *, cwd: str, env: dict[str, str] | None, timeout: float
+) -> subprocess.CompletedProcess:
+    """run_with_timeout を別スレッドで動かして待つ。取り消されたら（停止ボタン等）プロセスツリーも止める。
+
+    asyncio.to_thread は待つのをやめるだけでスレッドの中の処理は止めないため、何もしないと停止した後も
+    スクリプトがタイムアウトまで動き続け、ファイルを書き換える。例外は run_with_timeout と同じ。
+    """
+    started: list[subprocess.Popen] = []
+    cancelled = threading.Event()
+
+    def _on_start(proc: subprocess.Popen) -> None:
+        started.append(proc)
+        if cancelled.is_set():  # 起動している最中に取り消された
+            kill_process_tree(proc.pid)
+
+    try:
+        return await asyncio.to_thread(run_with_timeout, cmd, cwd=cwd, env=env, timeout=timeout, on_start=_on_start)
+    except asyncio.CancelledError:
+        cancelled.set()
+        for proc in started:
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.shield(asyncio.to_thread(kill_process_tree, proc.pid))
+        raise

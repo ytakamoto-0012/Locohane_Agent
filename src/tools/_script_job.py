@@ -16,7 +16,7 @@ from pathlib import Path
 from .. import ui as cl
 
 from . import _state
-from ._proc_tree import kill_process_tree, run_with_timeout
+from ._proc_tree import kill_process_tree, run_with_timeout_async
 from ._duplicate_guard import _track_failure_streak
 from ._path_memory_helpers import _resolve_path_memory_token
 from ._python_fs_guard import _register_exec_output_files
@@ -166,9 +166,8 @@ async def _run_script_impl(skill_name: str, script_filename: str, script_args: l
 
     logger.info("run_script: %s %s cwd=%s", skill_name, script_filename, workdir)
     try:
-        # 承認待ちの await 済みで別スレッドの必要はないが、subprocess.run 自体は
-        # ブロッキング呼び出しのため、to_thread でイベントループのブロックを避ける。
-        proc = await asyncio.to_thread(run_with_timeout, cmd, cwd=str(workdir), env=env, timeout=_state._SCRIPT_TIMEOUT)
+        # ブロッキング呼び出しなので別スレッドで動かす。停止ボタン等で取り消されたらプロセスも止める。
+        proc = await run_with_timeout_async(cmd, cwd=str(workdir), env=env, timeout=_state._SCRIPT_TIMEOUT)
     except subprocess.TimeoutExpired:
         return f"Error: the script timed out after {_state._SCRIPT_TIMEOUT} seconds."
     except OSError as e:

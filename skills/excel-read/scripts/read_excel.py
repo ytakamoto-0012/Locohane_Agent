@@ -494,13 +494,15 @@ def _read_xls(
         for idx in selected_indices:
             cell = sh.cell(r, idx - 1)
             if cell.ctype == xlrd.XL_CELL_DATE:
-                dt = xlrd.xldate.xldate_as_datetime(cell.value, book.datemode)
-                row_values.append(dt.isoformat())
+                try:
+                    row_values.append(xlrd.xldate.xldate_as_datetime(cell.value, book.datemode).isoformat())
+                except (ValueError, OverflowError):  # 日付の書式だが日付にできない数（20240101 等）は数のまま返す
+                    row_values.append(cell.value)
             elif cell.ctype == xlrd.XL_CELL_ERROR:
                 row_values.append(xlrd.error_text_from_code.get(cell.value, f"#ERR{cell.value}"))
             elif cell.ctype == xlrd.XL_CELL_BOOLEAN:
                 row_values.append(bool(cell.value))
-            elif cell.ctype == xlrd.XL_CELL_EMPTY:
+            elif cell.ctype in (xlrd.XL_CELL_EMPTY, xlrd.XL_CELL_BLANK):
                 # xlrdは空セルをNoneではなく空文字列で返すため、SKILL.md記載通りnullに揃える
                 row_values.append(None)
             else:

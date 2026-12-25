@@ -190,16 +190,62 @@ def apply_tracked_replace_to_run(doc, r_element, old_text: str, new_text: str, o
     return count
 
 
+def _tidy_table(table) -> None:
+    """行が無くなった表を取り除く（行の無い w:tbl は、Word が壊れた文書として扱う）。"""
+    from docx.oxml.ns import qn
+    from docx.oxml.shared import OxmlElement
+
+    if table.tag != qn("w:tbl") or table.find(".//" + qn("w:tr")) is not None:
+        return
+    parent = table.getparent()
+    if parent is None:
+        return
+    parent.remove(table)
+    if parent.tag == qn("w:tc") and parent.find(qn("w:p")) is None:
+        parent.append(OxmlElement("w:p"))  # セルには段落が1つ要る
+
+
+def _merge_with_next_paragraph(paragraph) -> None:
+    """段落記号を取り除く（次の段落とつなげる）。つなげる段落が無ければ何もしない。
+
+    Word と同じく、残るのは後ろの段落の記号（＝段落の書式）。中身がもう無い段落は、段落ごと消えることになる。
+    """
+    from docx.oxml.ns import qn
+
+    p_pr = paragraph.find(qn("w:pPr"))
+    if paragraph.getparent() is None or (p_pr is not None and p_pr.find(qn("w:sectPr")) is not None):
+        return
+    following = paragraph.getnext()
+    while following is not None and following.tag in (qn("w:bookmarkStart"), qn("w:bookmarkEnd")):
+        following = following.getnext()
+    content = [child for child in paragraph if child.tag != qn("w:pPr")]
+    if following is None or following.tag != qn("w:p"):
+        # 次が表なら、空になった段落だけを消す（セル・本文の最後の段落は残す）
+        if following is not None and following.tag == qn("w:tbl") and not content:
+            previous = paragraph.getprevious()
+            if previous is None or previous.tag != qn("w:tbl"):  # 消すと前後の表がくっつく段落は残す
+                paragraph.getparent().remove(paragraph)
+        return
+    position = 1 if following.find(qn("w:pPr")) is not None else 0
+    for offset, child in enumerate(content):
+        following.insert(position + offset, child)
+    paragraph.getparent().remove(paragraph)
+
+
 def _remove_row_or_element(revision) -> None:
-    """取り除く側の変更履歴を消す。表の行の挿入・削除の印（w:trPr の中）なら、行ごと消す。"""
+    """取り除く側の変更履歴を消す。表の行の挿入・削除の印（w:trPr の中）なら行ごと、段落記号の印なら段落をつなげる。"""
     from docx.oxml.ns import qn
 
     parent = revision.getparent()
-    if parent.tag == qn("w:trPr") and parent.getparent() is not None and parent.getparent().getparent() is not None:
-        row = parent.getparent()
-        row.getparent().remove(row)
-    else:
-        parent.remove(revision)
+    holder = parent.getparent()
+    if parent.tag == qn("w:trPr") and holder is not None and holder.getparent() is not None:
+        table = holder.getparent()
+        table.remove(holder)
+        _tidy_table(table)
+        return
+    parent.remove(revision)
+    if parent.tag == qn("w:rPr") and holder is not None and holder.tag == qn("w:pPr") and holder.getparent() is not None:
+        _merge_with_next_paragraph(holder.getparent())
 
 
 def _unwrap(revision) -> None:
@@ -214,7 +260,45 @@ def _remove_move_ranges(doc) -> None:
         marker.getparent().remove(marker)
 
 
+# 書式だけの変更履歴（w:rPrChange 等）。中に変更前の書式を持つ。
+_FORMAT_CHANGE_TAGS = ("w:rPrChange", "w:pPrChange", "w:tblPrChange", "w:trPrChange", "w:tcPrChange", "w:sectPrChange",
+                       "w:tblGridChange", "w:tblPrExChange")
+# 変更前の書式に含まれず、却下しても今のものを残す子要素
+_KEPT_ON_FORMAT_REJECT = ("w:rPr", "w:sectPr", "w:ins", "w:del", "w:headerReference", "w:footerReference")
+
+
+def _resolve_format_changes(doc, *, accept: bool) -> int:
+    """書式の変更履歴を受け入れる（印を外すだけ）か、却下する（変更前の書式へ戻す）。件数を返す。"""
+    from docx.oxml.ns import qn
+
+    changes = _iter_tags(doc, _FORMAT_CHANGE_TAGS)
+    kept = {qn(tag) for tag in _KEPT_ON_FORMAT_REJECT}
+    for change in changes:
+        current = change.getparent()
+        current.remove(change)
+        old = next(iter(change), None)
+        if accept or old is None:
+            continue
+        keep = [child for child in current if child.tag in kept]
+        for child in list(current):
+            current.remove(child)
+        restored = [child for child in old if child.tag not in kept]
+        # 参照（w:sectPr の先頭）は前、段落記号の書式・セクション・行の印（末尾）は後ろに置くのがスキーマの順
+        references = [c for c in keep if c.tag in (qn("w:headerReference"), qn("w:footerReference"))]
+        for child in [*references, *restored, *(c for c in keep if c not in references)]:
+            current.append(child)
+    return len(changes)
+
+
+def _result(verb: str, inserted: list, deleted: list, formatted: int) -> dict:
+    result = {f"{verb}_ins": len(inserted), f"{verb}_del": len(deleted)}
+    if formatted:
+        result[f"{verb}_format"] = formatted
+    return result
+
+
 def accept_all_changes(doc) -> dict:
+    formatted = _resolve_format_changes(doc, accept=True)
     inserted = _iter_tags(doc, _INSERTED_TAGS)
     for el in inserted:
         _unwrap(el)
@@ -222,12 +306,13 @@ def accept_all_changes(doc) -> dict:
     for el in deleted:
         _remove_row_or_element(el)
     _remove_move_ranges(doc)
-    return {"accepted_ins": len(inserted), "accepted_del": len(deleted)}
+    return _result("accepted", inserted, deleted, formatted)
 
 
 def reject_all_changes(doc) -> dict:
     from docx.oxml.ns import qn
 
+    formatted = _resolve_format_changes(doc, accept=False)
     inserted = _iter_tags(doc, _INSERTED_TAGS)
     for el in inserted:
         _remove_row_or_element(el)
@@ -237,4 +322,4 @@ def reject_all_changes(doc) -> dict:
             del_text.tag = qn("w:t")
         _unwrap(el)
     _remove_move_ranges(doc)
-    return {"rejected_ins": len(inserted), "rejected_del": len(deleted)}
+    return _result("rejected", inserted, deleted, formatted)
