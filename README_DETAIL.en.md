@@ -663,6 +663,31 @@ call python_env.bat
 python -m pip install -r requirements.txt
 ```
 
+Python 3.11 and 3.12 (both 64-bit) are supported. The last 3.12 release with an official Windows installer is 3.12.10.
+
+**Installing on a PC without internet access**
+
+Build the wheels of all dependencies on a PC with internet access, then move the folder. Both PCs must use
+**the same Python minor version (3.11 or 3.12) on 64-bit Windows**.
+
+1. On the PC with internet access, run this in the project root:
+
+   ```cmd
+   call python_env.bat
+   python -m pip wheel -r requirements.txt -w wheels
+   ```
+
+2. Copy the `wheels` folder to the project root on the offline PC and run:
+
+   ```cmd
+   call python_env.bat
+   python -m pip install --no-index --find-links wheels -r requirements.txt
+   ```
+
+Do not use `pip download`. `win_unicode_console`, which oletools needs, is published on PyPI only as source (a zip).
+With `--only-binary=:all:` the dependencies cannot be resolved; without it the zip is saved as is, and the offline PC
+fails because it cannot get the setuptools needed to build it. `pip wheel` converts it to a wheel as well.
+
 ### 2. Examples of starting the inference server (llama.cpp / vLLM)
 
 The LLM endpoint can be anything OpenAI-compatible, but matching `provider` (`llama_cpp`/`vllm`/unspecified =

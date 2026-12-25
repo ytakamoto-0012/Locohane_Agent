@@ -86,7 +86,7 @@ For the list of bundled skills, see [README_DETAIL.en.md "Bundled skills"](READM
 ## Requirements
 
 - **OS**: Windows (tested on Windows 11)
-- **Python**: a Python 3.11 virtual environment
+- **Python**: a Python 3.11 or 3.12 (64-bit) virtual environment
 - **AI model runtime**: an inference server that provides an OpenAI-compatible endpoint
   (tested with [llama.cpp](https://github.com/ggml-org/llama.cpp)'s `llama-server`, vLLM, Strata, etc.)
   and a model file to run on it
