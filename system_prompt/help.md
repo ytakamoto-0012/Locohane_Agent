@@ -19,14 +19,14 @@ It uses the prepared skills to do specialized work.
 | **Basic operations** | Find and replace, formatting, adding charts and images, etc. |
 | **Excel macros (VBA)** | Read, add, overwrite, delete and run code (with security guards) |
 
-### 3. Propose and approve a plan
+### 3. Make a plan before working
 For multi-step work, a **checklist-style plan is shown before starting**.
-1. Review the plan
-2. Work starts after you approve it
+- By default, the plan is **approved automatically** and work starts right away
+- If the administrator changes the setting to manual approval, work starts after you review the plan and approve it
 
 ### 4. Run scripts and code
 - It can run scripts included in skills and Python code generated on the spot
-- As a rule, a **confirmation message is shown before running** (after a plan is approved, the steps proceed together)
+- Work that can change files runs **after a plan is made and approved** (automatically by default), and the steps then proceed together
 - Long-running work runs **in the background**, so you can keep talking without waiting for it to finish
 
 ### 5. Read and present images and files
@@ -62,7 +62,7 @@ If configured, additional external tools are available through **MCP servers**.
 | **Set the working directory** | Use the 📁 **folder icon** in the message box (the default is used if not set) |
 | **Starter buttons** | Clicking a button shown at the start of a chat sends its text as is and starts the work |
 | **Clarifying questions** | If a request is ambiguous, the assistant may ask you a question first |
-| **Run confirmations** | Check the confirmation message shown before running scripts or code, then choose **Allow / Deny** |
+| **Plan approval** | Automatic by default. If manual approval is turned on in the settings, check the plan and choose **Approve / Reject** |
 | **Display language** | Switch between 日本語 and English from the display settings (palette icon) at the top right |
 
 ---

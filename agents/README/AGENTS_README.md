@@ -141,6 +141,7 @@ read_memory, search_memory, list_memories, save_glossary_term
 ## 7. 計画承認（`create_plan`/`approve_plan`）による書き込みブロック
 
 `worker.md` が使う `run_script`/`execute_python_code` は、計画未承認だとブロックされる。
+承認は既定（`config.ini` の `[plan] auto_approve = true`）では `approve_plan` の呼び出し時に自動で行われ、`false` にするとユーザーがボタンで手動承認する。どちらの設定でも、以下のブロックの仕組みは同じ。
 
 - `_prepare_script_execution()`（`src/tools/_script_job.py` 78行〜）内、同ファイル104-105行で `cl.user_session.get("plan_approved")` を判定する（`(skill_name, script_filename)` が `_PLAN_APPROVAL_EXEMPT_SCRIPTS` に含まれる場合のみ免除）。`execute_python_code`（`src/tools/execute_python_code.py` 107行）・`execute_python_code_background`（`src/tools/execute_python_code_background.py` 108行）にもそれぞれ同様の判定がある。
 - `cl.user_session` は画面のセッションスコープ。メインエージェントの `create_plan`（`src/tools/create_plan.py` 101行）/`approve_plan`（`src/tools/approve_plan.py` 41行・67行、いずれも `plan_approved` を `cl.user_session.set`）が更新した値を、サブエージェント内から呼ばれるツールもそのまま参照する。**サブエージェント専用の特別なロジックは無く、セッション状態の共有のみで実現されている。**
