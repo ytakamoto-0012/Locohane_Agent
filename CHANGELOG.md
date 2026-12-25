@@ -12,6 +12,8 @@
 
 ## [Unreleased]
 
+## [0.17.2] - 2026-12-25
+
 ### 修正
 
 チャット画面
@@ -2639,7 +2641,8 @@ v0.1.1 の `config.ini`・データをそのまま使う場合は、以下を確
 
 - 最初の公開版です。
 
-[Unreleased]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.17.1...HEAD
+[Unreleased]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.17.2...HEAD
+[0.17.2]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.17.1...v0.17.2
 [0.17.1]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.17.0...v0.17.1
 [0.17.0]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.16.3...v0.17.0
 [0.16.3]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.16.2...v0.16.3
