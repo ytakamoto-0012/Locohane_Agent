@@ -38,6 +38,7 @@ class _FakeConfig:
     """
 
     thinking_loop_guard_max_retries: int = 0
+    retry_slot_wait_max_seconds: float = 0
     # 同じツール呼び出しのループ検知（src/tool_loop_guard.py）。このテストの対象外のため無効。
     tool_loop_guard_enabled: bool = False
     tool_loop_guard_max_repeats: int = 3

@@ -40,6 +40,7 @@ class _FakeConfig:
     graph_connection_error_max_retries: int = 3
     subagent_background_llm_timeout_max_retries: int = 3
     thinking_loop_guard_max_retries: int = 2
+    retry_slot_wait_max_seconds: float = 0
 
 
 class _FakeUserSession:

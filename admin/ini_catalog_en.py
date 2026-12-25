@@ -194,6 +194,11 @@ DESCRIPTIONS: dict[str, str] = {
     'llm.round_robin_busy_poll_interval_seconds': (
         'Seconds to wait before checking again with GET /slots when none of the round_robin/priority_failover candidates (endpoints usable in the current time range) had free slots.'
     ),
+    'llm.retry_slot_wait_max_seconds': (
+        'Maximum seconds to wait for a free slot when retrying after a communication error or timeout with the LLM. 0 or less waits indefinitely.\n'
+        'Even after a timeout closes the connection, the inference server may keep processing the original request (reading images, for example) and not free its slot. After this many seconds the app stops retrying and ends with an error.\n'
+        'It does not apply to the normal wait for other users\' generation to finish (that wait has no limit).'
+    ),
     'graph.implementation': (
         'Switches the implementation of the ReAct loop.\n'
         '"handwritten" : a handwritten StateGraph (the agent/tools nodes are wired by hand; easy to follow the behavior)\n'

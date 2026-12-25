@@ -124,6 +124,7 @@ from src.version import __version__ as LOCOHANE_VERSION
 from src.workdir_suggest import server_hostname, suggest_work_dirs, work_dir_error_message
 from src.llm import (
     LLM_CONNECTION_ERRORS,
+    RetrySlotWaitTimeout,
     ThinkingLoopDetected,
     ToolCallLoopDetected,
     _register_cancel_scope_watcher,
@@ -133,6 +134,7 @@ from src.llm import (
     forget_session,
     get_current_session,
     init_llm_concurrency,
+    limit_slot_wait,
     mark_last_endpoint_failed,
     mark_user_turn,
     pick_loop_nudge_message,
@@ -2528,7 +2530,7 @@ async def _build_session_graph(thread_id: str, *, wait_when_busy: bool = True):
             これを渡さないと、他タブが生成中で接続先が唯一かつビジーな間、
             無関係なはずのスレッド切替・新規セッション開始・停止ボタンが
             その生成が終わるまでブロックされてしまう（2026-08-26 ユーザー
-            報告）。ThinkingLoopDetected/接続エラー時の再構築だけは、直後に
+            報告）。ThinkingLoopDetected/接続エラー後に再試行する再構築だけは、直後に
             同じ生成を即リトライするためTrueのままにする（空いている接続先を
             選びたい）。
 
@@ -5980,7 +5982,17 @@ async def _on_message_impl(message: cl.Message) -> None:
             # llama-server側で旧ストリームがactiveなまま残り、次のターンが
             # 応答ヘッダー待ちでハングして復旧不能になる。
             await aclose_active_llm_clients(thread_id)
-            graph = await _rebuild_graph(thread_id)
+            # 空きスロットを待つのは、この後すぐ再試行する場合だけ。切ったはずのリクエストが推論サーバーに
+            # 残ってスロットを使い続けていることがあるため、上限を付ける。
+            error_notice = "notice.connection_error"
+            try:
+                with limit_slot_wait(_config.retry_slot_wait_max_seconds):
+                    graph = await _rebuild_graph(thread_id, wait_when_busy=can_retry_connection_error)
+            except RetrySlotWaitTimeout as wait_exc:
+                logging.getLogger(__name__).warning("Giving up the automatic retry: %s", wait_exc)
+                can_retry_connection_error = False
+                error_notice = "notice.retry_slot_wait_timeout"
+                graph = await _rebuild_graph(thread_id, wait_when_busy=False)
             logging.getLogger(__name__).warning(
                 "Rebuilt the graph because of an error: %s [%s]",
                 turn_broken_exc,
@@ -6010,7 +6022,7 @@ async def _on_message_impl(message: cl.Message) -> None:
                 inputs = None
                 continue
             await cl.Message(
-                content=i18n.t("notice.connection_error"),
+                content=i18n.t(error_notice),
                 type="system_message",
             ).send()
             await _send_interrupted_marker("connection_error")
