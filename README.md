@@ -84,7 +84,7 @@ AI の性能の高さよりも「**何度やっても同じ結果になること
 ## 必要なもの
 
 - **OS**: Windows（Windows 11 で動作確認）
-- **Python**: 3.11 の仮想環境
+- **Python**: 3.11 または 3.12（64bit）の仮想環境
 - **AI モデルの実行環境**: OpenAI 互換エンドポイントを提供する推論サーバー
   （[llama.cpp](https://github.com/ggml-org/llama.cpp) の `llama-server`・vLLM・Strata などで動作確認済み）と、
   そこで動かすモデルファイル

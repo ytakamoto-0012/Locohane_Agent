@@ -675,6 +675,31 @@ call python_env.bat
 python -m pip install -r requirements.txt
 ```
 
+Python は 3.11 と 3.12（どちらも 64bit）に対応する。Windows 用の公式インストーラーがある最後の 3.12 は 3.12.10。
+
+**インターネットに接続できない PC へ入れる場合**
+
+接続できる PC で依存パッケージの wheel をまとめて作り、フォルダごと移す。両方の PC で
+**Python のマイナーバージョン（3.11 か 3.12）と 64bit Windows を揃える**。
+
+1. 接続できる PC で、プロジェクト直下から実行する:
+
+   ```cmd
+   call python_env.bat
+   python -m pip wheel -r requirements.txt -w wheels
+   ```
+
+2. `wheels` フォルダを、接続できない PC のプロジェクト直下へコピーして実行する:
+
+   ```cmd
+   call python_env.bat
+   python -m pip install --no-index --find-links wheels -r requirements.txt
+   ```
+
+`pip download` は使わない。oletools が使う `win_unicode_console` は PyPI にソース（zip）しか無いため、
+`--only-binary=:all:` を付けると依存を解決できずに止まり、付けないと zip のまま保存されて、接続できない PC で
+ビルドに必要な setuptools を取得できずに失敗する。`pip wheel` はこれも wheel に変換して保存する。
+
 ### 2. 推論サーバー（llama.cpp / vLLM）の起動例
 
 LLM接続先はOpenAI互換エンドポイントであれば何でもよいが、`config.ini`の

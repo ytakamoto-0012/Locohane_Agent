@@ -34,7 +34,7 @@ README_DETAIL.md「セットアップと起動」節（手順1〜4）を、現�
    が存在するか確認する。
 2. 存在しなければ、使う Python 仮想環境のディレクトリをユーザーに聞き、
    `PYTHON_DIR` の1行だけを書き換える。仮想環境自体が無ければ作成するか
-   ユーザーに確認する（Python 3.11 系で `python -m venv <dir>`）。
+   ユーザーに確認する（Python 3.11 または 3.12（64bit）で `python -m venv <dir>`）。
 3. 依存をインストールする:
    ```
    "<PYTHON_DIR>\Scripts\python.exe" -m pip install -r requirements.txt

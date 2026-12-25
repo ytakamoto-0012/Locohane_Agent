@@ -4,6 +4,13 @@
 #   call python_env.bat
 #   python -m pip install -r requirements.txt
 #
+# 対応する Python: 3.11 / 3.12（64bit）
+#
+# インターネットに接続できない PC へ入れる場合（両方の PC で Python のマイナーバージョンを揃える）:
+#   接続できる PC:   python -m pip wheel -r requirements.txt -w wheels
+#   接続できない PC: python -m pip install --no-index --find-links wheels -r requirements.txt
+#   pip download は使わない（win_unicode_console がソース配布のみのため失敗する。README_DETAIL.md「セットアップと起動」参照）
+#
 # バージョンは 2026-12 時点で相互に競合なく解決できる組み合わせに固定。
 
 # --- エージェント基盤 ---
