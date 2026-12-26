@@ -109,7 +109,7 @@ import {
   type RangeState
 } from './cad/CadAnalysisPanel';
 import { normalsFromInt16, type PanelCheckKind, type PanelCheckSettings, type PanelPatch } from './cad/panelInspection';
-import { loadViewerMemory, sameKind, saveViewerMemory, shapeSignature, viewerMemoryKey, type ViewerMemory } from './cad/viewerMemory';
+import { loadExpanded, loadViewerMemory, sameKind, saveExpanded, saveViewerMemory, shapeSignature, viewerMemoryKey, type ViewerMemory } from './cad/viewerMemory';
 import { PanelComputePool, meshFingerprint, panelResultCache, settingsKey, transformKey, type PanelJobSpec, type PanelModelMesh, type PanelResult } from './cad/panelCompute';
 import { autoRange, BACK_FACE_COLOR, clampLineWidth, CURVATURE_KINDS, defaultZebra, defaultZebraLightPlacement, defaultZebraLightSize, curvatureValues, DEFAULT_OUT_OF_RANGE, MAX_DOME_PITCH_DEG, migrateZebra, MIN_DOME_PITCH_DEG, normalizeGlossLightDeg, normalizeGlossLightTiltDeg, normalizeGlossDiffuse, ZEBRA_OVERLAY_KINDS, type CurvatureKind, type SurfaceDisplay, type ZebraOverlay, type ZebraOverlayKind, type ZebraSettings } from './cad/surfaceShading';
 
@@ -898,13 +898,9 @@ function CadViewerPanel({
   const baseSelection = useMemo(() => selection.filter((s) => !s.model), [selection]);
   const [hover, setHover] = useState<CadSelection | null>(null);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
-  // 拡大表示（既定）か、チャットの中に収める縮小表示か。前回の状態（cad/viewerMemory.ts）で始める。描けてから戻すと
-  // 途中で大きさが変わるので、ほかの状態と違って最初から読む。開き直したときは直前の大きさのまま。
-  const [expanded, setExpanded] = useState(
-    () => getAiCarry(aiCarryId)?.expanded ?? sameKind(loadViewerMemory(viewerMemoryKey(initialData))?.ui.expanded, true)
-  );
-  const expandedRef = useRef(expanded);
-  expandedRef.current = expanded;
+  // 拡大表示（既定）か、チャットの中に収める縮小表示か。最後に使った大きさ（全モデル共通。cad/viewerMemory.ts）で始める。
+  const [expanded, setExpanded] = useState(loadExpanded);
+  useEffect(() => saveExpanded(expanded), [expanded]);
   // スマホ（縦向き・横向き）では、チャットの中に収めると 3D 表示が小さすぎるので常に全画面にする。
   // 画面を回すと当てはまるかが変わるので、matchMedia の変化を追う。
   const narrow = useNarrowScreen();
@@ -2650,7 +2646,6 @@ function CadViewerPanel({
       returnResult,
       resume: !!task,
       autoHandoff: autoHandoffRef.current,
-      expanded: expandedRef.current,
       memoryKey: keepView ? memoryKey : null
     });
   const swap = (model: number | number[], task: { round: number; from?: 'agent' } | null = null): boolean => {
@@ -3004,7 +2999,6 @@ function CadViewerPanel({
   // 戻すのを試したか（試す前に覚えると、初めの既定値で前の状態を上書きしてしまう）。
   const memoryRestored = useRef(false);
   const memoryUi = {
-    expanded,
     analysisMode,
     zebra,
     curvatureKind,
