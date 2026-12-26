@@ -464,21 +464,28 @@ def render_skills_block_with_guard_annotation(skills: list[Skill], config: "Conf
     return "\n".join(lines)
 
 
+def _first_sentence(text: str) -> str:
+    """説明の最初の 1 文（長ければ切る）。"""
+    first = re.split(r"(?<=[\w)\]\"'`])\.\s+(?=[A-Z])|(?<=。)", " ".join(text.split()), maxsplit=1)[0].strip()
+    return first if len(first) <= 300 else first[:299] + "…"
+
+
 def render_skills_block_with_hint(skills: list[Skill], config: "Config") -> str:
     """[main_agent_tool_guard] visibility_mode=hint 用のスキル一覧を組み立てる。
 
     render_skills_block() と異なり絞り込みは行わず全スキル名を列挙するが、
-    is_skill_directly_runnable() が False のスキルは description を
-    固定文言に差し替え、直接実行できないこと・dispatch_agentへの委譲が
-    必要なことを示す。
+    is_skill_directly_runnable() が False のスキルは description を最初の
+    1 文だけにし、直接実行できないこと・dispatch_agentへの委譲が必要なことを
+    添える（何をするスキルか分からないと、名前から推測して使うべきスキルを
+    計画に入れ忘れる）。
 
     Args:
         skills: scan_skills() が返した有効な Skill のリスト（フィルタ前）。
         config: is_skill_directly_runnable() が必要とする Config。
 
     Returns:
-        "- name: description" 形式の箇条書き（実行不可分は description を
-        固定文言に差し替え）。skills が空リストの場合は「利用可能なスキルは
+        "- name: description" 形式の箇条書き（実行不可分は description の
+        最初の 1 文と注記）。skills が空リストの場合は「利用可能なスキルは
         ありません」という旨の文言を返す。
     """
     if not skills:
@@ -488,7 +495,7 @@ def render_skills_block_with_hint(skills: list[Skill], config: "Config") -> str:
         if is_skill_directly_runnable(s, config):
             lines.append(f"- {s.name}: {s.description}")
         else:
-            lines.append(f"- {s.name}: cannot be run directly. Delegate checking details of and running this skill to dispatch_agent")
+            lines.append(f"- {s.name}: {_first_sentence(s.description)} (cannot be run directly; delegate checking its details and running it to dispatch_agent)")
     return "\n".join(lines)
 
 

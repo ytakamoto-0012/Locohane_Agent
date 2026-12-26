@@ -125,6 +125,9 @@ class _FakeCustomElement:
         self.name = name
         self.props = props or {}
 
+    async def remove(self) -> None:
+        return None
+
 
 class _FakeAskElementMessage:
     """cl.AskElementMessage の代替。AskUserQuestion(labels指定時)の
@@ -196,6 +199,9 @@ class _FakeMessage:
     async def stream_token(self, token: str) -> None:
         self.content += token
 
+    async def remove(self) -> None:
+        return None
+
 
 def install(
     auto_approve: bool = True, scripted_text_answers: list[str] | None = None, scripted_choice_answers: list[str] | None = None
@@ -225,17 +231,17 @@ def install(
     cl.Message = _FakeMessage
 
 
-_ASK_RELAY_TOOL_NAMES = ("approve_plan", "ask_user_choice", "AskUserQuestion")
+_ASK_RELAY_TOOL_NAMES = ("approve_plan", "ask_user_choice", "AskUserQuestion", "show_cad_viewer")
 
 
 def patch_ask_relay(tools) -> None:
-    """approve_plan/ask_user_choice/AskUserQuestion の
+    """approve_plan/ask_user_choice/AskUserQuestion/show_cad_viewer の
     `_ask_with_cross_session_relay`（スレッド切り替え後の別セッションからの
     回答中継を待つ本番用ロジック）を、headlessモード向けの即時解決版へ
     差し替える。init_tools() 実行後、get_all_tools() が返す実際のツール
     オブジェクトに対して呼ぶこと（run_case.py 参照）。
 
-    3モジュールが `from ._ask_relay_helper import _ask_with_cross_session_relay`
+    各モジュールが `from ._ask_relay_helper import _ask_with_cross_session_relay`
     で名前を自分の名前空間へ直接束縛しているため、
     `src.tools._ask_relay_helper` 側や `sys.modules['src.tools.xxx']` 経由の
     属性差し替えでは反映されないことがある（2026-09-02、init_tools() 実行後に

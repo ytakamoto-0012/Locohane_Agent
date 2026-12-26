@@ -32,7 +32,7 @@ def _load_script(monkeypatch, relative: str):
     spec = importlib.util.spec_from_file_location(f"_check5_{path.stem}", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    monkeypatch.delitem(sys.modules, "_common", raising=False)
+    sys.modules.pop("_common", None)  # monkeypatch で消すと、テストの後に戻されて他のテストへ残る
     return module
 
 

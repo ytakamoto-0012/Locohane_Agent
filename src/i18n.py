@@ -218,6 +218,18 @@ MESSAGES: dict[str, dict[str, str]] = {
         "ja": "3D ビューアのデータを準備しています…（大きな CAD ファイルは 1 分以上かかることがあります。この間は画面を再読み込みしないでください）",
         "en": "Preparing the 3D viewer data… (large CAD files can take a minute or more; please do not reload the page meanwhile)",
     },
+    "notice.cad_check_pass": {
+        "ja": "画像との照合: **合格**（輪郭のずれ 平均 {gap}%、上限 {limit}%）。左から、写真に重ねたモデルの輪郭・写真・モデル・明るさの差です。\n比べていないもの: {left_out}",
+        "en": "Check against the images: **passed** (average gap of the outline {gap}%, limit {limit}%). From left: outline of the model on the photo, photo, model, difference in brightness.\nNot compared: {left_out}",
+    },
+    "notice.cad_check_fail": {
+        "ja": "画像との照合: **不合格**。このモデルは画像と合っていません。\n理由: {reason}",
+        "en": "Check against the images: **failed**. This model does not match the images.\nReason: {reason}",
+    },
+    "notice.cad_check_missing": {
+        "ja": "画像との照合: **未実施**。このモデルが添付の画像・動画と合っているかは確かめていません。",
+        "en": "Check against the images: **not done**. It is not known whether this model matches the attached images or video.",
+    },
     "notice.plan_denied": {
         "ja": "実行計画が却下されたため、処理を終了しました。ご指示をお待ちしています。",
         "en": "The plan was rejected, so processing has stopped. Waiting for your instructions.",

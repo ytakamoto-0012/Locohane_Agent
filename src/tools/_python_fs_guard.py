@@ -335,7 +335,7 @@ def _guard_under(_target, _roots):
 
 def _guard_check_deny(_path):
     try:
-        _target = _guard_os.path.realpath(_guard_os.fspath(_path))
+        _target = _guard_os.path.realpath(_guard_os.fsdecode(_path))
     except TypeError:
         return
     if _guard_under(_target, _GUARD_DENY_ROOTS):
@@ -344,7 +344,7 @@ def _guard_check_deny(_path):
 
 def _guard_check_list(_path):
     try:
-        _target = _guard_os.path.realpath(_guard_os.fspath(_path))
+        _target = _guard_os.path.realpath(_guard_os.fsdecode(_path))
     except TypeError:
         return
     if _guard_under(_target, _GUARD_LIST_DENY_ROOTS) or any(
@@ -356,7 +356,7 @@ def _guard_check_list(_path):
 def _guard_check_foreign_tmp(_path):
     _guard_check_deny(_path)
     try:
-        _target = _guard_os.path.realpath(_guard_os.fspath(_path))
+        _target = _guard_os.path.realpath(_guard_os.fsdecode(_path))
     except TypeError:
         return
     for _root in _GUARD_TMP_ROOTS:
@@ -377,7 +377,7 @@ def _guard_check_foreign_tmp(_path):
 def _guard_is_null(_path):
     # 何も残らない捨て先（NUL・/dev/null）。拒むと open(os.devnull, "w") や subprocess.DEVNULL が使えない。
     try:
-        _name = _guard_os.path.normcase(_guard_os.fspath(_path))
+        _name = _guard_os.path.normcase(_guard_os.fsdecode(_path))
     except TypeError:
         return False
     return _name in (_guard_os.path.normcase(_guard_os.devnull), "\\\\.\\nul")
@@ -388,7 +388,7 @@ def _guard_check(_path, _op):
         return
     _guard_check_foreign_tmp(_path)
     try:
-        _target = _guard_os.path.realpath(_guard_os.fspath(_path))
+        _target = _guard_os.path.realpath(_guard_os.fsdecode(_path))
     except TypeError:
         return
     if _guard_under(_target, _GUARD_WRITE_DENY_ROOTS):
@@ -518,7 +518,7 @@ def _guard_os_open(*_args, **_kwargs):
         _guard_check_deny(_target)
         if isinstance(_flags, int) and _flags & _GUARD_WRITE_FLAGS:
             try:
-                _real = _guard_os.path.realpath(_guard_os.fspath(_target))
+                _real = _guard_os.path.realpath(_guard_os.fsdecode(_target))
             except TypeError:
                 _real = None
             if _real is None or not _guard_under(_real, _GUARD_OS_TEMP):

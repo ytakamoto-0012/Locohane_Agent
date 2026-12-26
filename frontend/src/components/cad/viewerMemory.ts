@@ -15,6 +15,8 @@ import type { CadCameraState } from './savedViews';
 
 const PREFIX = 'locohane.cadViewer.state.';
 const INDEX = 'locohane.cadViewer.index';
+/** 拡大表示か縮小表示か（全モデル共通。最後に使った大きさ）。 */
+const EXPANDED = 'locohane.cadViewer.expanded';
 const MAX_ENTRIES = 40;
 const VERSION = 1;
 
@@ -102,6 +104,23 @@ export function saveViewerMemory(key: string | null, memory: Omit<ViewerMemory, 
     st.setItem(INDEX, JSON.stringify(index.slice(0, MAX_ENTRIES)));
   } catch {
     // 容量が足りない等。覚えられなくても動きは変わらない。
+  }
+}
+
+/** 最後に使った大きさ（true: 拡大表示）。覚えが無ければ拡大表示。 */
+export function loadExpanded(): boolean {
+  try {
+    return storage()?.getItem(EXPANDED) !== '0';
+  } catch {
+    return true;
+  }
+}
+
+export function saveExpanded(expanded: boolean): void {
+  try {
+    storage()?.setItem(EXPANDED, expanded ? '1' : '0');
+  } catch {
+    // 覚えられなくても動きは変わらない。
   }
 }
 

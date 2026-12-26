@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import hashlib
 import json
 import logging
 import math
@@ -734,7 +735,7 @@ class _Reopen:
 
 
 # 開き直すビューアの _SaveTarget へ写す、右のパネルの AI の状態（要約は、ブラウザが覚えている件数 log_base と組なので要る）。
-_AI_STATE_FIELDS = ("ai_summary", "ai_last_usage", "ai_images_rejected", "ai_logged_request")
+_AI_STATE_FIELDS = ("ai_summary", "ai_last_usage", "ai_images_rejected", "ai_logged_request", "delegated")
 
 
 async def _show_cad_viewer(
@@ -790,6 +791,8 @@ async def _show_cad_viewer(
     if isinstance(made, str):
         return made
     data, data_path, notes = made
+    if not reopened and (check_note := await _show_image_check(file_path, code)):
+        notes = [*notes, check_note]
     # 前の版のビューア用データの基準モデル・偏差（① の頂点の偏差。向きが今と逆）は使わない。
     data.pop("reference", None)
     data.pop("deviation", None)
@@ -832,7 +835,7 @@ async def _show_cad_viewer(
     _VIEWER_PACKAGES[data_id] = ViewerPackage(path=package_path, thread_id=thread_id)
     _SAVE_TARGETS[save_id] = _SaveTarget(
         data=data, out_dir=_resolve_workdir(need_write=True), thread_id=thread_id, data_path=data_path, package_path=package_path,
-        align=align, previous=reopen.previous, **reopen.ai_state
+        align=align, previous=reopen.previous, **{"delegated": delegate.instruction, **reopen.ai_state}
     )
     align_state = _new_align_state(data, thread_id)
     if align_state is not None:
@@ -853,6 +856,8 @@ async def _show_cad_viewer(
         finally:
             # 待つ間に停止されても、ビューアの後片付けは済ませる。
             _ALIGN_STATES.pop(save_id, None)
+            if target is not None:
+                await _stop_viewer_ai_job(target)
             if target is not None and target.ai_guard is not None:
                 _clear_viewer_ai_guard(target.ai_guard[1])
             if align_state is not None:
@@ -939,7 +944,7 @@ async def _show_cad_viewer(
             ai_state=_ai_state(target),
         )
         who = "The user went back to the previous model in the viewer" if prepared.back else "The viewer's built-in AI opened another model in the viewer"
-        opened = f"{who}: {_model_name(prepared.loaded[0])} (shown before: {shown}). The result below is about the model shown last."
+        opened = f"{who}: {_model_name(prepared.loaded[0])} (shown before: {shown}). The result below is about the model shown last. Use that file, not the one shown before, for further changes."
         args = (prepared.file_path, "", select, shot, "", prepared.models, prepared.align, None, next_reopen)
         data = made = target = align_state = answer = prepared = next_reopen = None  # type: ignore[assignment]
         text = await _show_cad_viewer(question, *args)
@@ -1265,6 +1270,17 @@ def _save_screenshot(raw: Any) -> Path | None:
 
 
 @dataclass
+class _ViewerAiJob:
+    """ビューアの AI が動かしている run_script_background。"""
+
+    task: asyncio.Task
+    args: Any
+    # 始めた指示（"位置:文"）と、その範囲（_state._GUARD_SCOPE。ジョブの owner）。
+    request: str
+    scope: str
+
+
+@dataclass
 class _SaveTarget:
     """ビューアの「保存」ボタンの保存先（ビューアを出している間だけ _SAVE_TARGETS に置く）。"""
 
@@ -1303,6 +1319,10 @@ class _SaveTarget:
     ai_last_usage: dict | None = None
     # 会話の記録（viewer_ai_log）へ最後に残した指示（"位置:文"）。同じ指示の続きの手番では指示を残し直さない。
     ai_logged_request: str = ""
+    # メインの AI が任せた指示（viewer_ai_instruction）。会話の記録で、利用者の指示と区別する。
+    delegated: str = ""
+    # ビューアの AI が動かしている長いスクリプト（run_script_background）。終わるまで何周かに分けて待つ。
+    ai_job: _ViewerAiJob | None = None
     # 開いたときの位置合わせ（比較モデルを新しい ① にも合わせ直すか）。
     align: str = "none"
     # 前に出していたモデルのビューア用データ（古い順。「前のモデル」で戻る先）。
@@ -1997,7 +2017,7 @@ def _viewer_ai_tools(skills: list[Any] | None = None) -> list[Any]:
     ツールの中で確かめる）、[cad_viewer] ai_memory_enabled なら永続メモリー（search_memory・read_memory・list_memories・
     create_memory・update_memory）、ナレッジが有効ならその検索、ビューア専用の MCP ツール（settings.json で
     "scope": "cad_viewer" のサーバー）、skills があれば read_skill（名前の選択肢をビューアの AI の
-    スキルに絞った複製）・read_skill_file・run_script（と、コードの実行が有効なら execute_python_code）。
+    スキルに絞った複製）・read_skill_file・run_script・run_script_background（と、コードの実行が有効なら execute_python_code）。
     スキルの置き場は呼ぶ側が _state._SKILL_SCOPE で手番の間だけ差し替える。
     """
     from .glob_tool import glob_tool
@@ -2027,7 +2047,9 @@ def _viewer_ai_tools(skills: list[Any] | None = None) -> list[Any]:
         from .run_script import run_script
 
         names = tuple(dict.fromkeys(s.name for s in skills))
-        tools_ += [read_skill.model_copy(update={"args_schema": _skill_name_schema(names)}), read_skill_file, run_script]
+        from .run_script_background import run_script_background
+
+        tools_ += [read_skill.model_copy(update={"args_schema": _skill_name_schema(names)}), read_skill_file, run_script, run_script_background]
         if _state._CODE_EXEC_ENABLED:
             from .execute_python_code import execute_python_code
 
@@ -2039,7 +2061,35 @@ def _viewer_ai_tools(skills: list[Any] | None = None) -> list[Any]:
     return tools_
 
 
-def _viewer_ai_tools_note(target: _SaveTarget, viewer_tools: list[Any], skills: list[Any] | None = None) -> str:
+def _viewer_ai_chat_note(texts: list[str]) -> str:
+    """ビューアを開く前のチャットの内容（viewer_ai.chat_note）。調べられないものは省く。"""
+    from ..cad import viewer_ai
+    from ._chat_facts import uploaded_files
+    from .thread_notes import _parse_thread_notes, _thread_notes_path
+
+    try:
+        folder = _resolve_exec_workdir()
+        measurements = []
+        for p in sorted(folder.glob("*.json"), key=lambda p: p.stat().st_mtime):
+            if p.stat().st_size > 200_000:
+                continue
+            try:
+                m = json.loads(p.read_text(encoding="utf-8-sig"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(m, dict) and "dimensions" in m and "views" in m:
+                measurements.append(str(p))
+        notes = _thread_notes_path()
+        topics = [b.topic for b in _parse_thread_notes(notes.read_text(encoding="utf-8", errors="replace"))] if notes.is_file() else []
+        return viewer_ai.chat_note(texts, [str(p) for p in uploaded_files(folder)], measurements[-5:], list(dict.fromkeys(topics)), str(notes))
+    except Exception:  # noqa: BLE001 - 参考の情報なので、無くてもビューアの AI は動かす
+        logger.debug("show_cad_viewer: could not collect the chat for the viewer AI", exc_info=True)
+        return ""
+
+
+def _viewer_ai_tools_note(
+    target: _SaveTarget, viewer_tools: list[Any], skills: list[Any] | None = None, chat_texts: list[str] | None = None
+) -> str:
     """ツールの説明（作業ディレクトリ・見ているモデルのファイル・ナレッジのコレクション）。"""
     from ..cad import viewer_ai
     from ._workdir import _resolve_workdir
@@ -2060,7 +2110,7 @@ def _viewer_ai_tools_note(target: _SaveTarget, viewer_tools: list[Any], skills: 
 
     skills_text = render_skills_block(skills) if skills else ""
     return viewer_ai.tools_note(
-        [tl.name for tl in viewer_tools], workdir, model_path, collections, _state._LLM_CONFIG, skills_text
+        [tl.name for tl in viewer_tools], workdir, model_path, collections, _state._LLM_CONFIG, skills_text, _viewer_ai_chat_note(chat_texts or [])
     )
 
 
@@ -2096,6 +2146,41 @@ async def _run_viewer_ai_tool(tool_obj: Any, args: Any, target: _SaveTarget) -> 
         # Write・Edit の「計画が承認されていない」は、サブエージェント向けの文面（委譲元へ報告する）なので言い換える。
         return _AI_WRITE_NOT_APPROVED, None
     return _clip_text(text, _AI_TOOL_RESULT_MAX_CHARS), None
+
+
+# 長いスクリプトを 1 回の呼び出し（ブラウザの HTTP の 1 往復）で待つ秒数。長すぎると、ブラウザや途中のサーバーが応答待ちを
+# 打ち切る。終わらなければ操作なしの手を返し、ブラウザが次の周回で続きを待つ（その間 AI は呼ばない）。
+_AI_JOB_WAIT_SECONDS = 120.0
+
+
+async def _wait_viewer_ai_job(target: _SaveTarget) -> str | None:
+    """動いている長いスクリプトを待つ。終わったら結果（文字列）、まだなら None。"""
+    job = target.ai_job
+    if job is None:
+        return None
+    done, _ = await asyncio.wait({job.task}, timeout=_AI_JOB_WAIT_SECONDS)
+    if not done:
+        return None
+    if target.ai_job is job:
+        target.ai_job = None
+    try:
+        return job.task.result()[0]
+    except asyncio.CancelledError:
+        return "Error: the script was stopped."
+    except Exception as e:  # noqa: BLE001 - 失敗は AI に見せる
+        return f"Error: {type(e).__name__}: {e}"
+
+
+async def _stop_viewer_ai_job(target: _SaveTarget) -> None:
+    """動いている長いスクリプトを止める（利用者が止めた・別の指示を出した・ビューアを閉じた）。"""
+    from ._script_job import cancel_background_script_jobs_for_thread
+
+    job, target.ai_job = target.ai_job, None
+    if job is None:
+        return
+    await cancel_background_script_jobs_for_thread(cl.user_session.get("thread_id") or "", owner=job.scope)
+    job.task.cancel()
+    await asyncio.wait({job.task})
 
 
 def _found_line(name: str, args: Any, out: str) -> str:
@@ -2233,7 +2318,9 @@ async def _record_viewer_ai_step(target: "_SaveTarget", request: str, result: di
     """viewer_ai_step の 1 手番を記録する（新しい指示ならその指示も先に残す）。"""
     if request and request != target.ai_logged_request:
         target.ai_logged_request = request
-        await _record_viewer_ai(target.thread_id, {"kind": "user", "text": _clip_text(request.split(":", 1)[-1], _VIEWER_AI_LOG_CHARS)})
+        said = request.split(":", 1)[-1]
+        by = {"from": "agent"} if target.delegated and said == target.delegated else {}
+        await _record_viewer_ai(target.thread_id, {"kind": "user", "text": _clip_text(said, _VIEWER_AI_LOG_CHARS), **by})
     if not result.get("ok"):
         await _record_viewer_ai(target.thread_id, {"kind": "error", "text": _clip_text(str(result.get("error") or ""), _VIEWER_AI_LOG_CHARS)})
         return
@@ -2293,6 +2380,9 @@ async def _viewer_ai_step_core(payload: dict[str, Any]) -> tuple[dict[str, Any],
         return {"ok": False, "error": "This viewer is no longer waiting for an answer."}, None, ""
     if (cl.user_session.get("thread_id") or "_no_session") != target.thread_id:
         return {"ok": False, "error": "This viewer belongs to another conversation."}, None, ""
+    if payload.get("stop"):
+        await _stop_viewer_ai_job(target)
+        return {"ok": True, "actions": [], "reply": "", "done": True, "dropped": [], "found": "", "log_base": 0}, None, ""
     # サーバーを更新した後、開いていたタブは読み込み直さずに通信だけつなぎ直すので、古い画面が新しい操作を当てられない
     # （「unknown operation」になる）。画面が当てられる操作（client_ops）が足りなければ、AI を呼ばずに再読み込みを頼む。
     client_ops = payload.get("client_ops")
@@ -2305,6 +2395,16 @@ async def _viewer_ai_step_core(payload: dict[str, Any]) -> tuple[dict[str, Any],
         return {"ok": False, "error": "There is no request for the AI."}, None, ""
     if _state._LLM_CONFIG is None:
         return {"ok": False, "error": "The LLM is not configured."}, None, ""
+    if target.ai_job is not None:
+        # 長いスクリプトの続きを待つ周回（AI は呼ばない）。指示が変わっていれば止めて、新しい指示に答える。
+        job, users = target.ai_job, [i for i, e in enumerate(entries) if e["role"] == "user"]
+        if users and f"{base + users[-1]}:{entries[users[-1]]['text']}" != job.request:
+            await _stop_viewer_ai_job(target)
+        else:
+            out = await _wait_viewer_ai_job(target)
+            found_text = "" if out is None else _found_line("run_script_background", job.args, out)
+            step = {"ok": True, "actions": [], "reply": "", "done": False, "dropped": [], "found": found_text, "log_base": base}
+            return step, target if found_text else None, job.request
     role = "sub" if str(_setting("cad_viewer_ai_model_role", "sub")) == "sub" else "main"
     sent_base = base
     log, base = await _viewer_ai_compacted(target, entries, base, role)
@@ -2313,7 +2413,10 @@ async def _viewer_ai_step_core(payload: dict[str, Any]) -> tuple[dict[str, Any],
     images, image_note = await _viewer_ai_images(target, log)
     skill_roots, skills = await asyncio.to_thread(_viewer_ai_skills)
     viewer_tools = _viewer_ai_tools(skills)
-    extra_system = await asyncio.to_thread(_viewer_ai_tools_note, target, viewer_tools, skills) if viewer_tools else ""
+    from ._chat_facts import user_texts
+
+    chat_texts = await user_texts() or []
+    extra_system = await asyncio.to_thread(_viewer_ai_tools_note, target, viewer_tools, skills, chat_texts) if viewer_tools else ""
     # この手番の間だけ、スキルの置き場をビューアの AI のもの（専用・同梱）にし、重複ガードの記録を今の指示の分にする
     # （サブエージェントの 1 回の実行と同じく、1 つの指示の間だけ効かせる）。
     total = sent_base + len(entries)
@@ -2371,6 +2474,13 @@ async def _viewer_ai_step_core(payload: dict[str, Any]) -> tuple[dict[str, Any],
             if name not in by_name:
                 found.append(_found_line(str(name), call.get("args"), f"Error: unknown function {name!r}."))
                 continue
+            if name == "run_script_background":
+                if target.ai_job is not None:
+                    found.append(_found_line(name, call.get("args"), "Error: another script is still running. Run this one after it."))
+                    continue
+                task = asyncio.create_task(_run_viewer_ai_tool(by_name[name], call.get("args"), target))
+                target.ai_job = _ViewerAiJob(task=task, args=call.get("args"), request=request, scope=guard_scope)
+                continue
             out, artifact = await _run_viewer_ai_tool(by_name[name], call.get("args"), target)
             found.append(_found_line(name, call.get("args"), out))
             if isinstance(artifact, dict) and artifact.get("image_url"):
@@ -2410,7 +2520,11 @@ async def _viewer_ai_step_core(payload: dict[str, Any]) -> tuple[dict[str, Any],
             step["done"] = False
         elif target.prepared is not None:
             step["open_id"] = target.prepared.open_id
-    if found:
+    if target.ai_job is not None:
+        job_args, out = target.ai_job.args, await _wait_viewer_ai_job(target)
+        if out is not None:
+            found.append(_found_line("run_script_background", job_args, out))
+    if found or target.ai_job is not None:
         # ツールの結果をまだ見ていないので、終えずにもう 1 周させる。
         step["done"] = False
     logger.info(
@@ -3260,6 +3374,61 @@ async def _show_preparing_notice() -> Any:
     except Exception:  # noqa: BLE001 - 出せなくてもビューアは出せる
         logger.debug("show_cad_viewer: could not show the preparing notice", exc_info=True)
         return None
+
+
+_IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".heic", ".mp4", ".mov", ".m4v", ".avi", ".mkv", ".webm"}
+
+
+def _image_check(model: Path | None, code: str) -> dict | None:
+    """モデルを画像と比べた結果（image-model-check が <モデル>_check.json に書いたもの）。
+
+    画像・動画を添付した会話でこの会話が作ったモデルに結果が無い（または作り直す前の結果しか無い）ときは {}。比べる話でなければ None。
+    """
+    from ._chat_facts import uploaded_files
+
+    folder = _resolve_exec_workdir()
+    if model is not None:
+        try:
+            r = json.loads(model.with_name(model.stem + "_check.json").read_text(encoding="utf-8"))
+            if isinstance(r, dict) and r.get("model_sha256") == hashlib.sha256(model.read_bytes()).hexdigest():
+                return r
+        except (OSError, ValueError):
+            pass
+    uploads = uploaded_files(folder)
+    if not any(p.suffix.lower() in _IMAGE_SUFFIXES for p in uploads):
+        return None
+    if model is None:
+        return {} if code.strip() else None
+    # 添付より前からあるファイルは、画像から作ったものではない。
+    made_here = model.resolve() not in {p.resolve() for p in uploads} and model.stat().st_mtime >= min(p.parent.stat().st_mtime for p in uploads)
+    return {} if made_here else None
+
+
+async def _show_image_check(file_path: str, code: str) -> str:
+    """画像との照合の結果を、ビューアを開く前にチャットへ出す（LLM が照合を省いた・不合格を伝えないことがあるため）。LLM へ伝える注意を返す。"""
+    try:
+        model = _resolve_input_path(file_path)[0] if file_path else None
+        r = await asyncio.to_thread(_image_check, model, code)
+        if r is None:
+            return ""
+        if r.get("result") == "pass":
+            left_out = " / ".join(str(x) for x in r.get("not_compared") or [])
+            text = t("notice.cad_check_pass", gap=r.get("gap_percent"), limit=r.get("limit_percent"), left_out=left_out)
+        elif r:
+            text = t("notice.cad_check_fail", reason=r.get("reason"))
+        else:
+            text = t("notice.cad_check_missing")
+        picture = _resolve_input_path(str(r["output_path"]))[0] if r.get("output_path") else None
+        elements = [cl.Image(name=picture.name, path=str(picture), display="inline")] if picture and picture.is_file() else []
+        await cl.Message(content=text, elements=elements, type="system_message").send()
+        if r.get("result") == "pass":
+            return ""
+        return "The user was told that this model " + (
+            "FAILED the check against the images" if r else "was not checked against the images. Do not say that it matches them"
+        ) + "."
+    except Exception:  # noqa: BLE001 - 出せなくてもビューアは開く
+        logger.warning("show_cad_viewer: could not show the check against the images", exc_info=True)
+        return ""
 
 
 async def _remove_notice(notice: Any) -> None:

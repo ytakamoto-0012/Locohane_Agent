@@ -387,7 +387,9 @@ _WRITE_NOTE = (
 # コードを実行できるとき（execute_python_code を持たせるとき）に {{edit}} へ入れる、形の変え方の説明。
 _EDIT_NOTE = (
     "- Changing the shape of the model (holes, fillets, cuts, added bosses, sizes, ...): do it here yourself, in these steps.\n"
-    "  1. If a size the change needs was not given, ask the user for it in 'reply' (done true) instead of guessing.\n"
+    "  1. If a size the change needs was not given, ask the user for it in 'reply' (done true) instead of guessing. If the model should "
+    "match images (photos, a video), do not judge or guess sizes by looking at them: measure them with the skill for it, make the "
+    "model from the measurement, and check it with the skill that compares a model with images.\n"
     "  2. Get the numbers of the elements it is about with query (target selection: id, center, normal, radius, ...).\n"
     "  3. Run execute_python_code with CadQuery: read the model shown now (cq.importers.importStep / importBrep; face i of the viewer is "
     "shape.faces().vals()[i] in the same order, edges likewise; check that its center matches the queried one before using it), make the "
@@ -421,12 +423,13 @@ _MCP_NOTE = (
 
 _SKILLS_NOTE = (
     "- Skills: procedures (and scripts) for tasks. When one fits the request, read it with read_skill first and follow it "
-    "(read_skill_file / run_script as it says). Available skills:\n"
+    "(read_skill_file / run_script as it says). For a script that takes minutes, use run_script_background: you get its result when it "
+    "has finished, also after a long time. Available skills:\n"
 )
 
 
 def tools_note(
-    tool_names: list[str], workdir: str, model_path: str, collections: str, config: Any = None, skills: str = ""
+    tool_names: list[str], workdir: str, model_path: str, collections: str, config: Any = None, skills: str = "", chat: str = ""
 ) -> str:
     """ツール（検索・書き込み）を持たせるときにシステムの指示へ足す説明（system_prompt/cad_viewer_ai_tools.md。tool_names が空なら空文字）。
 
@@ -437,6 +440,7 @@ def tools_note(
         collections: ナレッジのコレクションの一覧（ナレッジを使わないなら空）。
         config: アプリの設定（[paths] system_prompt_path のフォルダのプロンプトを使うため。無ければ同梱のもの）。
         skills: 使えるスキルの一覧（"- 名前: 説明" の行。無ければ空）。
+        chat: ビューアを開く前のチャットの内容（chat_note。無ければ空）。
     """
     if not tool_names:
         return ""
@@ -453,6 +457,7 @@ def tools_note(
         _SKILLS_NOTE + "\n".join("  " + line for line in skills.splitlines()) + "\n" if skills and "read_skill" in tool_names else ""
     )
     values = {
+        "chat": chat,
         "tools": ", ".join(tool_names),
         "workdir": workdir,
         "model_path": model_path or "(unknown)",
@@ -467,6 +472,40 @@ def tools_note(
     for key, value in values.items():
         text = text.replace("{{" + key + "}}", value)
     return "\n\n" + text.strip("\n") + "\n"
+
+
+# チャットの内容として見せる量（最初の依頼と、新しいものから数件）。
+_CHAT_TEXTS = 8
+_CHAT_TEXT_CHARS = 600
+_CHAT_FILES = 30
+
+
+def chat_note(texts: list[str], uploads: list[str], measurements: list[str], topics: list[str], notes_path: str) -> str:
+    """ビューアを開く前のチャットの内容（依頼・添付・画像からの測定・ノート）。ビューアの AI はメインの会話を見られないため。
+
+    Args:
+        texts: 利用者がチャットで書いた文（古い順）。
+        uploads: 利用者が添付したファイルのパス。
+        measurements: image-measure の測定の JSON のパス。
+        topics: スレッド共有ノートの見出し。notes_path はそのファイル。
+    """
+    parts = []
+    if texts:
+        shown = texts if len(texts) <= _CHAT_TEXTS else [texts[0], *texts[1 - _CHAT_TEXTS :]]
+        parts.append("- What the user wrote, oldest first:\n" + "\n".join(f"  - {_clip(' '.join(x.split()), _CHAT_TEXT_CHARS)}" for x in shown))
+    if uploads:
+        more = f"\n  - ... and {len(uploads) - _CHAT_FILES} more in the same folders" if len(uploads) > _CHAT_FILES else ""
+        parts.append("- Files the user attached:\n" + "\n".join(f"  - {p}" for p in uploads[:_CHAT_FILES]) + more)
+    if measurements:
+        parts.append("- Sizes measured from images (JSON of image-measure):\n" + "\n".join(f"  - {p}" for p in measurements))
+    if topics:
+        parts.append(f"- Notes of the main assistant and its sub-agents, in {notes_path} (Read it if you need them): " + ", ".join(topics))
+    if not parts:
+        return ""
+    return (
+        "The conversation in the chat, for reference (the request in this panel comes first; what the notes say about sizes may be estimates):\n"
+        + "\n".join(parts) + "\n"
+    )
 
 
 def _clip(text: Any, limit: int) -> str:

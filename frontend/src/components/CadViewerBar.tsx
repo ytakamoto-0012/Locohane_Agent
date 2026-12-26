@@ -109,7 +109,7 @@ import {
   type RangeState
 } from './cad/CadAnalysisPanel';
 import { normalsFromInt16, type PanelCheckKind, type PanelCheckSettings, type PanelPatch } from './cad/panelInspection';
-import { loadViewerMemory, sameKind, saveViewerMemory, shapeSignature, viewerMemoryKey, type ViewerMemory } from './cad/viewerMemory';
+import { loadExpanded, loadViewerMemory, sameKind, saveExpanded, saveViewerMemory, shapeSignature, viewerMemoryKey, type ViewerMemory } from './cad/viewerMemory';
 import { PanelComputePool, meshFingerprint, panelResultCache, settingsKey, transformKey, type PanelJobSpec, type PanelModelMesh, type PanelResult } from './cad/panelCompute';
 import { autoRange, BACK_FACE_COLOR, clampLineWidth, CURVATURE_KINDS, defaultZebra, defaultZebraLightPlacement, defaultZebraLightSize, curvatureValues, DEFAULT_OUT_OF_RANGE, MAX_DOME_PITCH_DEG, migrateZebra, MIN_DOME_PITCH_DEG, normalizeGlossLightDeg, normalizeGlossLightTiltDeg, normalizeGlossDiffuse, ZEBRA_OVERLAY_KINDS, type CurvatureKind, type SurfaceDisplay, type ZebraOverlay, type ZebraOverlayKind, type ZebraSettings } from './cad/surfaceShading';
 
@@ -898,7 +898,9 @@ function CadViewerPanel({
   const baseSelection = useMemo(() => selection.filter((s) => !s.model), [selection]);
   const [hover, setHover] = useState<CadSelection | null>(null);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
-  const [expanded, setExpanded] = useState(false);
+  // 拡大表示（既定）か、チャットの中に収める縮小表示か。最後に使った大きさ（全モデル共通。cad/viewerMemory.ts）で始める。
+  const [expanded, setExpanded] = useState(loadExpanded);
+  useEffect(() => saveExpanded(expanded), [expanded]);
   // スマホ（縦向き・横向き）では、チャットの中に収めると 3D 表示が小さすぎるので常に全画面にする。
   // 画面を回すと当てはまるかが変わるので、matchMedia の変化を追う。
   const narrow = useNarrowScreen();
@@ -4581,13 +4583,20 @@ function CadViewerPanel({
     setHandoff(null);
     pushAi({ role: 'result', text: 'The user chose to keep the viewer open: nothing was passed to the main assistant. Do not propose it again unless the user asks.' });
   };
+  /** AI が裏で動かしている長いスクリプトがあれば止める（backend の _stop_viewer_ai_job）。止められなくても、閉じたときに止まる。 */
+  const stopAiJob = () => {
+    const action: IAction = { id: '', name: 'cad_viewer_ai', payload: { save_id: saveId, stop: true }, label: '', tooltip: '', forId: '' };
+    void chatApi.callAction(action, sessionId).catch(() => undefined);
+  };
   const stopAi = () => {
     aiRun.current++;
+    stopAiJob();
     setAiBusy(null);
     pushAi({ role: 'error', text: t('cad.ai.stopped') });
   };
   const clearAi = () => {
     aiRun.current++;
+    if (aiBusy) stopAiJob();
     aiLogRef.current = [];
     aiLogBase.current = 0;
     aiClears.current++;

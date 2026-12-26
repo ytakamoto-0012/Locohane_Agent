@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import os
 import struct
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -146,6 +148,60 @@ async def test_needs_exactly_one_of_file_or_code(env, tmp_path) -> None:
     out = await _call(file_path=str(_cube_stl(tmp_path)), code="result = 1")
     assert out.startswith("Error: give exactly one of file_path")
     assert _viewer.shown == []
+
+
+@pytest.mark.asyncio
+async def test_the_check_against_the_images_is_shown_before_the_viewer(env, tmp_path, monkeypatch) -> None:
+    """画像から作ったモデルは、照合の結果（合格・不合格・未実施）と重ねた画像を、AI が伝えなくてもチャットに出す。"""
+    sent = []
+
+    class Message(_FakeMessage):
+        def __init__(self, content="", **kwargs) -> None:
+            super().__init__(content=content, **kwargs)
+            self.shown = (content, kwargs.get("elements") or [])
+
+        async def send(self):
+            if "画像との照合" in self.shown[0]:
+                sent.append(self.shown)
+            return await super().send()
+
+    monkeypatch.setattr(tools.cl, "Message", Message)
+    monkeypatch.setattr(tools.cl, "Image", lambda **kwargs: kwargs)
+    model = _cube_stl(tmp_path)
+    await cad_viewer._show_image_check(str(model), "")
+    assert sent == []  # 画像の無い会話
+
+    old = time.time() - 60
+    os.utime(model, (old, old))
+    folder = cad_viewer._resolve_exec_workdir() / "uploads" / "t1"
+    folder.mkdir(parents=True)
+    (folder / "a.jpg").write_bytes(b"x")
+    assert await cad_viewer._show_image_check(str(model), "") == "" and sent == []  # 添付より前からあるモデル
+    os.utime(model)
+    assert "was not checked" in await cad_viewer._show_image_check(str(model), "")
+    assert "未実施" in sent.pop()[0]
+    assert "was not checked" in await cad_viewer._show_image_check("", "result = 1")
+    sent.clear()
+
+    picture = tmp_path / "cube_check.png"
+    picture.write_bytes(b"x")
+    check = {
+        "result": "pass", "gap_percent": 0.47, "limit_percent": 0.7, "not_compared": ["the cable"], "output_path": str(picture),
+        "model_sha256": hashlib.sha256(model.read_bytes()).hexdigest(),
+    }
+    sidecar = tmp_path / "cube_check.json"
+    sidecar.write_text(json.dumps(check), encoding="utf-8")
+    assert await cad_viewer._show_image_check(str(model), "") == ""
+    text, elements = sent.pop()
+    assert "合格" in text and "0.47%" in text and "the cable" in text and len(elements) == 1
+    sidecar.write_text(json.dumps(check | {"result": "fail", "reason": "too tall"}), encoding="utf-8")
+    assert "FAILED" in await cad_viewer._show_image_check(str(model), "")
+    text, elements = sent.pop()
+    assert "不合格" in text and "too tall" in text and len(elements) == 1
+    # 照合した後に作り直したモデルに、前の合格を使わない
+    sidecar.write_text(json.dumps(check), encoding="utf-8")
+    model.write_bytes(model.read_bytes() + b" ")
+    assert "was not checked" in await cad_viewer._show_image_check(str(model), "")
 
 
 @pytest.mark.asyncio
@@ -1944,6 +2000,64 @@ async def test_viewer_ai_step_prepares_the_model_to_open(env, tmp_path, monkeypa
     assert [a["op"] for a in bad["actions"]] == ["fit"] and bad["done"] is False and "open_id" not in bad
     assert "does not exist" in bad["dropped"][0]
     assert good["open_id"] and good["actions"][-1]["op"] == "open_model"
+
+
+@pytest.mark.asyncio
+async def test_viewer_ai_waits_for_a_long_script_and_knows_the_chat(env, tmp_path, monkeypatch) -> None:
+    """長いスクリプトは何周かに分けて待ち（その間 AI は呼ばない）、止める・閉じると止まる。チャットの依頼と添付も見せる。"""
+    import src.llm as llm
+    from src.cad import viewer_ai as viewer_ai_mod
+    from src.tools import _script_job
+
+    monkeypatch.setattr(tools._state, "_LLM_CONFIG", SimpleNamespace(bin_path=[], skills_dir=Path(__file__).parents[1] / "skills"))
+    monkeypatch.setattr(cad_viewer, "_AI_JOB_WAIT_SECONDS", 0.05)
+    env.set("user_texts", ["この写真から3dモデルを作って"])
+    folder = cad_viewer._resolve_exec_workdir()
+    (folder / "uploads" / "t1").mkdir(parents=True)
+    (folder / "uploads" / "t1" / "photo.jpg").write_bytes(b"x")
+    (folder / "m.json").write_text('{"dimensions": {"width": 1}, "views": []}', encoding="utf-8")
+    release, stopped, models = asyncio.Event(), [], []
+
+    async def fake_tool(tool_obj, args, target):
+        await release.wait()
+        return "[exit code] 0", None
+
+    async def fake_cancel(thread_id, owner=None):
+        stopped.append(owner)
+        return True
+
+    async def fake_build_model(config, role="main", **kwargs):
+        models.append(_FakeAiModel([{"name": "run_script_background", "args": {"skill_name": "image-measure", "script_filename": "measure_box.py"}}]))
+        return models[-1]
+
+    monkeypatch.setattr(cad_viewer, "_run_viewer_ai_tool", fake_tool)
+    monkeypatch.setattr(_script_job, "cancel_background_script_jobs_for_thread", fake_cancel)
+    monkeypatch.setattr(llm, "build_model", fake_build_model)
+
+    async def on_show(props):
+        payload = {"save_id": props["save_id"], "log": [{"role": "user", "text": "測って"}], "context": {}, "client_ops": list(viewer_ai_mod._OPS)}
+        first = await cad_viewer.viewer_ai_step(payload)
+        second = await cad_viewer.viewer_ai_step({**payload, "log": [*payload["log"], {"role": "ai", "text": ""}]})
+        assert len(models) == 1 and not first["found"] and not second["found"]
+        assert first["done"] is False and second["done"] is False
+        release.set()
+        third = await cad_viewer.viewer_ai_step(payload)
+        assert len(models) == 1 and "[exit code] 0" in third["found"] and third["done"] is False
+        release.clear()
+        await cad_viewer.viewer_ai_step(payload)  # もう一度始める
+        assert (await cad_viewer.viewer_ai_step({"save_id": props["save_id"], "stop": True}))["ok"] and len(stopped) == 1
+        await cad_viewer.viewer_ai_step(payload)  # 動いたまま、別の指示を出す
+        await cad_viewer.viewer_ai_step({**payload, "log": [*payload["log"], {"role": "user", "text": "やめて色を変えて"}]})
+        assert len(stopped) == 2 and len(models) == 4
+        return True
+
+    _viewer.on_show = on_show
+    await _call(file_path=str(_cube_stl(tmp_path)))
+    assert _viewer.on_show_result is True
+    assert len(stopped) == 3 and all(stopped)  # 閉じたときも、動いているものを止める
+    system = models[0].messages[0].content
+    assert "この写真から3dモデルを作って" in system and "photo.jpg" in system and "m.json" in system
+    assert "run_script_background" in [getattr(x, "name", "") for x in models[0].bound[0][0]]
 
 
 @pytest.mark.asyncio

@@ -512,6 +512,9 @@ Locohane/
 │   ├── excel-vba-read/      # reading VBA macro code of xlsm/xls only
 │   ├── excel-vba-edit/      # adding/overwriting/deleting and running VBA macro code of xlsm
 │   ├── excel-render/        # rendering Excel sheets as images
+│   ├── image-measure/       # measuring dimensions from images and videos (boxes, any points, flat surfaces; independent of CAD)
+│   ├── cad-create/          # STEP/STL from a dimensions JSON
+│   ├── image-model-check/   # pass/fail check of a 3D model drawn like the images and compared with them
 │   ├── pdf-tools/           # reading PDFs, rendering pages as images, generating PDFs
 │   ├── pptx-read/           # pptx read-only (extracting text, tables, speaker notes)
 │   ├── pptx-create/         # generating new pptx (16:9 template method)
@@ -1004,6 +1007,9 @@ The SKILL.md files, references and script messages of the bundled skills are wri
 | `pptx-create` | `skills/` | Runs scripts | Generating new pptx (16:9 template method). |
 | `pptx-inspect` | `skills/` | Runs scripts | Reading the structure of existing pptx templates only (finding `shape_index` before `pptx-edit`). |
 | `pptx-edit` | `skills/` | Runs scripts | Partially editing existing pptx templates (replacing, duplicating, deleting and reordering while keeping the design, adding new images/charts, cropping images). |
+| `image-measure` | `skills/` | Runs scripts | Measures dimensions from images (photos, screenshots, etc.) or a video, whose sharpest frames are picked along the camera movement: box or wedge shapes (3 or more images), distances between any points of any shape (3 or more), and lengths on a flat surface with a reference of known size (1 image). For boxes it also measures details on a face (logo, window, recess) and can show the face from the front with a mm grid. It also looks for a narrower base, slopes around a recess, the depth of the recess (an estimate), and the position and size of a plug or cable on a side. When the real width becomes known later, the result is only rescaled. Images in which the object is too small or blurred are not used; if too few are left, it stops at once and says how to take new ones. The LLM is only asked, several times, where points are; the dimensions are calculated to fit all the images (uses the same `[llm]` endpoint as the chat; the model must accept images). |
+| `cad-create` | `skills/` | Runs scripts | Creates STEP/STL from a dimensions JSON (from `image-measure` or written by hand). Can add the plug and cable found in the images (`--with-cable`). A model from measured images is then compared with them by `image-model-check`, and pass or fail is returned too (`--model-only` only makes the model). It refuses measurements that do not fit the images, were edited by hand, or are of another chat's images. |
+| `image-model-check` | `skills/` | Runs scripts | Draws a 3D model (STEP/STL, made in any way) with the direction, color and light of each image, and judges pass or fail by the gap to the outline in the image itself (%) by whether the narrower base and the slopes around recesses are there, and by the face, position and width of a plug or cable. It also returns what was compared and what was not. Also saves the photo and the model side by side. Uses the camera positions found by `image-measure` (`measure_box.py`). |
 | `pptx-render` | `skills/` | Runs scripts | Rendering PowerPoint slides as images (visually grasping layout, figures, image placement and emphasis). |
 | `web-search` | `skills/` | Runs scripts | Web search with the Tavily API. Works only when TAVILY_API_KEY is set in the skill's own `scripts/.env` (no communication by default). |
 
@@ -2015,8 +2021,8 @@ It also returns an `@N` of the viewer data (`viewer_data`); passing it as `file_
 and the resulting viewer data (JSON) is put in the session's `_tmp_` folder. The viewer is shown, like the multiple choice of `ask_user_choice`, with
 `cl.AskElementMessage` + `CustomElement` (name `CadViewer`), and drawn by `frontend/src/components/CadViewerBar.tsx` in the frontend.
 three.js is loaded only when a viewer opens (`frontend/src/components/cad/CadScene.ts`; it is not part of the main chat bundle).
-In the viewer, left-drag to rotate, middle-drag (or Ctrl + left-drag) to pan, use the wheel to zoom toward the cursor (close to CQ-Editor; nothing is assigned to the right button, and the right-click menu is not shown over the viewer), Shift + middle-click to set the rotation center, click to select / deselect, switch the kind of element with the buttons at the top (every kind the model has is shown; a `select` given by the AI only sets the kind the viewer opens in and what the AI wants, and the user can still switch),
-and use "Expand" to fill the screen (Esc to restore). As with the other question tools, it can be answered on the screen you come back to after switching conversations.
+In the viewer, left-drag to rotate, middle-drag (or Ctrl + left-drag) to pan, use the wheel to zoom toward the cursor (close to CQ-Editor; nothing is assigned to the right button, and the right-click menu is not shown over the viewer), Shift + middle-click to set the rotation center, click to select / deselect, and switch the kind of element with the buttons at the top (every kind the model has is shown; a `select` given by the AI only sets the kind the viewer opens in and what the AI wants, and the user can still switch).
+The viewer opens expanded to fill the screen; "Restore" shrinks it into the chat and "Expand" fills the screen again (Esc does not restore it). After that it opens in the size last used (shared by all models, kept in the browser's localStorage). As with the other question tools, it can be answered on the screen you come back to after switching conversations.
 The viewer data is not put in the element's props (for an STL with many curved surfaces it is hundreds of MB, and sending it as one message, one string, goes over the string length a browser can handle). The backend writes a package in the form sent to the browser (`src/cad/viewer_package.py`: triangle positions and indices as raw bytes, the face / edge lists split into JSON chunks of 20,000 items; with `[cad_viewer] package_compression` (default true) the header and the chunks of 64 KB or more are deflated with zlib (level 1, chunks in parallel) as version 2, which the browser inflates with `DecompressionStream`; a 750k-triangle STL goes from about 290 MB to about 90 MB, shortening the transfer when the viewer is opened from another PC over the LAN) to the `_tmp_` folder and puts only `data_id` in the props. The browser fetches it with `GET /locohane/cad/data/{data_id}` (`app.py`) and reads it with `parseCadPackage` in `frontend/src/components/cad/cadData.ts` (without making one huge string). It is returned only while the viewer is shown and only for a thread the same owner is generating, and the package is deleted once the answer arrives. If the browser cannot load it, the reason is returned to the LLM (no auto-save). The `viewer_data` JSON that the LLM reads is unchanged. The viewer element is not saved in the conversation history (`chat_threads.sqlite`, `elements/`; `EPHEMERAL_CUSTOM_ELEMENTS` in `src/thread_store.py`; leftovers from earlier versions are removed by `purge_ephemeral_elements` at startup, followed by VACUUM). "Close" shows a busy indicator at once and stop further input, and the backend sends the close signal first and then does the auto-save and selection writing in a worker thread.
 Rotation uses three.js `ArcballControls` and, as in CAD software, is relative to the screen (a vertical drag rotates only around the screen's horizontal axis
 and does not stop at the top or bottom; in exchange, the up direction is not kept, and dragging near the edge of the view also rolls around the screen's depth axis). Wheel zoom moves toward the cursor.
@@ -2141,6 +2147,16 @@ and does not stop at the top or bottom; in exchange, the up direction is not kep
     display, colors, views, light, tolerance rules) or say "as usual", it searches first, and it saves what it is asked to remember (`{{memory}}` in
     `system_prompt/cad_viewer_ai_tools.md`). An action_callback runs outside the context of the message handling, so `on_cad_viewer_ai` in `app.py`
     sets this conversation's memory root with `_bind_memory_root` (the thread's copy when the instance refers to another instance's memory).
+  - **Scripts that take long**: the AI also has `run_script_background`. Until the script ends, the server answers without calling the LLM and the
+    browser waits again (one answer takes at most `_AI_JOB_WAIT_SECONDS` seconds). The result then goes to the AI as the tool result of that round.
+    The limit is `[scripts] background_max_runtime_seconds`. "Stop", a new request and closing the viewer stop the script too.
+  - **What it knows about the chat**: this AI cannot see the main conversation, so what the user wrote in the chat (the first request and the newest
+    ones, up to 8), the paths of attached files, the measurement JSON files of `image-measure`, and the topics and path of the thread notes are given
+    in `{{chat}}` of `system_prompt/cad_viewer_ai_tools.md` (`chat_note` in `src/cad/viewer_ai.py`).
+  - **Result of the check against the images**: when a model made in a chat with attached images or a video is opened, the result of the check
+    (passed, failed or not done) and the overlay image are shown in the chat before the viewer (`_show_image_check` in `src/tools/cad_viewer.py`), so
+    it is seen even if the AI skips the check or does not mention it. It is read from `<model>_check.json` written by `image-model-check`; if the
+    model was changed after the check, it says "not done".
   - **MCP for the viewer AI only**: tools of MCP servers with `"scope": "cad_viewer"` in `.locohane/settings.json` (`mcp__<server>__<tool>`; see
     "MCP server connections"), for future links to CAD systems. Explained by `{{mcp}}`.
   - **Conversation record**: every round, the new request, the operations of the round (op list and arguments), tool results, the reply, `done` and
@@ -2886,7 +2902,7 @@ The comments in config.ini are written in Japanese (authoritative). The settings
 | `[file_tools_duplicate_guard]` | `max_calls` | Number of calls allowed with the same signature (default 1) | `FILE_TOOLS_DUPLICATE_GUARD_MAX_CALLS` |
 | `[file_tools_duplicate_guard]` | `carry_over_to_main` | Whether the call history within sub-agents carries over to the main agent's checks | `FILE_TOOLS_DUPLICATE_GUARD_CARRY_OVER` |
 | `[main_agent_tool_guard]` | `mode` | Mode of the guard limiting how many times the main agent itself can call built-in tools and skill scripts under `run_script` directly (sub-agents under `dispatch_agent` are not covered). `false` = disabled, `tools_skills_only` = always allow only MCP dynamic tools (`mcp__server__tool` form) and limit everything else, `all` (default) = limit everything including MCP dynamic tools. Prevents hitting the token limit by hammering heavy tools with large token consumption | `MAIN_AGENT_TOOL_GUARD_MODE` |
-| `[main_agent_tool_guard]` | `visibility_mode` | Visibility mode when `mode!=false`. Covers the skill list and the notice of built-in tool names that cannot be called (MCP dynamic tool names can be mixed in with `mode=all`). `strict` (default) removes uncallable tools and skills from the lists entirely (if skills were removed, an instruction to have explore choose one from the catalog and delegate running it to worker is added at the end of the list, and the catalog, the names and descriptions of the removed skills, is put only in explore's prompt via `{{skill_catalog}}`, so the main prompt does not grow with the number of skills); `hint` lists them but adds a note to delegate to dispatch_agent on those that cannot be run directly | `MAIN_AGENT_TOOL_GUARD_VISIBILITY_MODE` |
+| `[main_agent_tool_guard]` | `visibility_mode` | Visibility mode when `mode!=false`. Covers the skill list and the notice of built-in tool names that cannot be called (MCP dynamic tool names can be mixed in with `mode=all`). `strict` (default) removes uncallable tools and skills from the lists entirely (if skills were removed, an instruction to have explore choose one from the catalog and delegate running it to worker is added at the end of the list, and the catalog, the names and descriptions of the removed skills, is put only in explore's prompt via `{{skill_catalog}}`, so the main prompt does not grow with the number of skills); `hint` lists them, but shows only the first sentence of the description plus a note to delegate to dispatch_agent for those that cannot be run directly (without knowing what a skill is for, the model does not notice when to use it) | `MAIN_AGENT_TOOL_GUARD_VISIBILITY_MODE` |
 | `[main_agent_tool_guard]` | `allow_entries` | Allow list (whitelist). A list of elements `["tool name", max_calls]` or `[["skill name","script file name"], max_calls]`; unregistered tools and skill scripts cannot be called at all from the main agent while `mode=all` (or except MCP with `tools_skills_only`). `max_calls`: `0` = registered but completely blocked, `-1` = unlimited, `1` or more = allowed up to that many times (note that the meanings of 0/-1 are the reverse of the other guards) | `MAIN_AGENT_TOOL_GUARD_ALLOW_ENTRIES` |
 | `[graph]` | `implementation` | Implementation of the ReAct loop (`handwritten` or `prebuilt`) | `GRAPH_IMPL` |
 | `[graph]` | `recursion_limit` | Maximum iterations of the main ReAct loop (agent -> tools transitions). A cutoff message is shown when exceeded | `GRAPH_RECURSION_LIMIT` |
@@ -4193,12 +4209,12 @@ This software is under the **MIT License**. For details, see [LICENSE](LICENSE).
 
 ### Dependencies (commercial use OK)
 
-License breakdown of all 142 packages, the runtime transitive dependencies reachable from the direct dependencies in
+License breakdown of all 143 packages, the runtime transitive dependencies reachable from the direct dependencies in
 `requirements.txt` (pip):
 
 | License type | Count | Commercial use |
 |---|---:|---|
-| Apache 2.0 | 37 | ✅ |
+| Apache 2.0 | 38 | ✅ |
 | MIT | 64 | ✅ |
 | BSD | 34 | ✅ |
 | PSF | 4 | ✅ |
@@ -4215,6 +4231,7 @@ built in and distributed commercially.
 |---|---|---|
 | `casadi` | LGPL-3.0+ | dependency of `cadquery` for the 3D viewer (`show_cad_viewer`) |
 | OpenCASCADE Technology (OCCT) DLLs bundled in `cadquery-ocp` | LGPL-2.1 + Open CASCADE Exception | same as above (the package metadata says Apache 2.0, so the table above counts it as Apache 2.0) |
+| FFmpeg DLL bundled in `opencv-python-headless` | LGPL-2.1 | reading videos in the `image-measure` skill (OpenCV itself is Apache 2.0) |
 | `bidict` | MPL 2.0 | dependency of python-socketio |
 | `certifi` | MPL 2.0 | dependency of httpx, httpcore and requests |
 | `orjson` | MPL-2.0 AND (Apache-2.0 OR MIT) | dependency of langsmith |

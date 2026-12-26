@@ -112,7 +112,17 @@ def test_render_skills_block_with_hint_annotates_only_blocked_skills() -> None:
 
     assert lines[0] == "- pdf-tools: test skill"
     assert lines[1] == "- excel-knowledge: test skill"
-    assert lines[2] == "- web-search: cannot be run directly. Delegate checking details of and running this skill to dispatch_agent"
+    assert lines[2] == "- web-search: test skill (cannot be run directly; delegate checking its details and running it to dispatch_agent)"
+
+
+def test_render_skills_block_with_hint_shows_what_the_skill_is_for() -> None:
+    """直接実行できないスキルも最初の 1 文は見せる（何のスキルか分からず、計画に入れ忘れた例: 画像からの 3D モデル）。"""
+    from src.skills import scan_skills
+
+    block = render_skills_block_with_hint(scan_skills([Path(__file__).parents[1] / "skills"]), _make_cfg(entries=[]))
+    assert "always the first step before making a 3D/CAD model" in block
+    assert "`image-measure` must be run first" in block and "instead of comparing them by eye" in block
+    assert "Use it whenever the user gives images" not in block  # 2 文目からは出さない
 
 
 def test_render_skills_block_with_hint_empty_list() -> None:

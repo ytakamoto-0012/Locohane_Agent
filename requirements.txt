@@ -110,4 +110,5 @@ python-pptx==1.0.2
 
 # 画像
 pillow>=13.0.0                       # 12.x 以前は画像のデコード（JPEG・TIFF・FlashPix 等）に既知の脆弱性があり、ナレッジの取り込みで利用者の置いた画像を開くため
+opencv-python-headless>=4.10          # Apache 2.0（同梱の FFmpeg は LGPL-2.1）。image-measure・image-model-check スキルのカメラ位置の計算と輪郭の比較に使う
 pillow-heif==1.5.0                   # HEIC/HEIF を Pillow で開く（ナレッジの取り込みの画像ファイル）

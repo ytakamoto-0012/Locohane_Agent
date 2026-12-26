@@ -510,6 +510,9 @@ Locohane/
 ├── skills/
 │   ├── SKILLS_README.md    # スキル開発者向けガイド
 │   ├── skill-creator/       # ユーザー別ドラフトスキルの作成・改善案の作成・内容の検証を行うメタスキル
+│   ├── image-measure/       # 画像・動画から寸法を割り出す（箱形・任意の点・平面。CADには依存しない）
+│   ├── cad-create/          # 寸法のJSONからSTEP/STLを作成
+│   ├── image-model-check/   # 3Dモデルを画像と同じ向き・色・光で描き、画像そのものと比べて合否判定
 │   ├── archive-tools/       # zip/tar等の圧縮・解凍・中身の一覧（標準ライブラリのみ）
 │   ├── docx-read/           # docx読込専用（段落・表・文書プロパティ・Track Changes有無）
 │   ├── docx-create/         # docx新規生成（見出し/段落/表/画像/ページ設定等）
@@ -1019,6 +1022,9 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 365 ^
 | `pptx-inspect` | `skills/` | スクリプト実行を伴う | 既存pptxテンプレートの構造読取専用（`pptx-edit`前の`shape_index`把握）。 |
 | `pptx-edit` | `skills/` | スクリプト実行を伴う | 既存pptxテンプレートの部分編集（デザインを保った差し替え・複製・削除・並び替え・画像/グラフの新規追加・画像トリミング）。 |
 | `pptx-render` | `skills/` | スクリプト実行を伴う | PowerPointスライドの画像化（レイアウト・図表・画像配置・強調表現の視覚把握）。 |
+| `image-measure` | `skills/` | スクリプト実行を伴う | 画像（写真・スクリーンショットなど）や動画から寸法を割り出す。動画は、ぶれの少ないコマをカメラの動きに合わせて選び、画像にして使う。箱形・くさび形（3枚以上）、形を限定しない任意の点どうしの距離（3枚以上）、大きさの分かる物を基準にした平面上の長さ（1枚）。箱形の製品は、面の上の細かい部品（ロゴ・窓・くぼみなど）も測れ、面を真正面に直してmmの目盛りを重ねた画像も作れる。底の台座の段、くぼみのまわりの斜面、くぼみの深さ（概算）、側面から出ているプラグ・ケーブルの位置と大きさも調べる。測り終えてから実寸の幅が分かったときは、結果の拡大縮小だけで済む。物が小さすぎる・ぼけている画像は使わず、足りなければ撮り方を伝えてすぐ止まる。LLMには点の位置だけを何回か聞き、寸法は全画像に合うように計算で求める（会話と同じ `[llm]` の接続先を使う。画像を扱えるモデルが必要）。 |
+| `cad-create` | `skills/` | スクリプト実行を伴う | 寸法のJSON（`image-measure` の結果、または手書き）からSTEP/STLを作成。画像で見えたプラグとケーブルも加えられる（`--with-cable`）。画像から測った寸法のときは、続けて `image-model-check` で画像と比べ、合否も返す（`--model-only` なら作るだけ）。画像に合わなかった測定・手で書き換えた測定・ほかの会話の画像の測定からは作らない。 |
+| `image-model-check` | `skills/` | スクリプト実行を伴う | 3Dモデル（STEP/STL。作り方は問わない）を画像と同じ向き・色・光で描き、写真そのものの輪郭とのずれ（%）と、台座の段・くぼみの斜面の有無、プラグ・ケーブルの付いている面・位置・幅で合否を判定する。何を比べ、何を比べていないかも返す。写真とモデルを並べた画像も出す。カメラの位置は `image-measure`（`measure_box.py`）の結果を使う。 |
 | `archive-tools` | `skills/` | スクリプト実行を伴う | ファイル・フォルダの圧縮（zip/tar/tar.gz/tar.bz2/tar.xz）、アーカイブの中身の一覧、解凍（左記に加え単体の .gz/.bz2/.xz）。日本語版Windowsで作った cp932 名の zip も文字化けせずに展開し、展開先の外へ書き出すエントリ（Zip Slip）は展開しない。7z/RAR・AES暗号化zipは非対応。 |
 | `web-search` | `skills/` | スクリプト実行を伴う | Tavily APIによるWeb検索。スキル専用の`scripts/.env`にTAVILY_API_KEY設定時のみ動作（既定では通信なし）。 |
 
@@ -2067,7 +2073,8 @@ ID は CadQuery の `Workplane().add(shape).faces().vals()` の順（0 始まり
 three.js はビューアを開いたときだけ読み込む（`frontend/src/components/cad/CadScene.ts`、チャット画面の本体には含めない）。
 ビューアでは、左ドラッグで回転・中ボタンのドラッグ（または Ctrl + 左ドラッグ）で移動・ホイールでカーソルの位置へ拡大縮小（CQ-Editor に近い操作。右ボタンには何も割り当てず、ビューアの上では右クリックのメニューも出さない）・Shift + 中ボタンのクリックで回転の中心の指定、クリックで選択／解除、上部のボタンで選ぶ要素の種類を切り替え（ボタンはモデルが持つ種類をすべて出す。AI がツールの `select` で種類を絞っても、
 それは開いたときのモードと AI が欲しい種類の目安になるだけで、利用者はほかの種類にも切り替えられる）、
-「拡大」で画面いっぱいに広げる（「戻す」で戻る。Esc では戻らない）。ビューアはチャット画面の中で前面に置く（`.cad-viewer-bar` の z-index。
+開いたときは画面いっぱいの拡大表示で、「戻す」でチャットの中に収まる縮小表示に、「拡大」で拡大表示に切り替える（Esc では戻らない）。
+次からは、最後に使った大きさ（拡大・縮小。全モデル共通で、ブラウザの localStorage に覚える）で開く。ビューアはチャット画面の中で前面に置く（`.cad-viewer-bar` の z-index。
 メッセージ欄の上端に固定表示するユーザー指示がビューアに重ならないように）。会話の切り替えをまたいでも、ほかの質問ツールと同じく戻ってきた画面で答えられる。
 ビューア用データは要素の props に入れない（曲面の多い STL では数百 MB になり、1 通のメッセージ・1 本の文字列として送ると
 ブラウザが扱える文字列の長さを超えるため）。ブラウザへ送る形のパッケージ（`src/cad/viewer_package.py`。`[cad_viewer] package_compression`（既定 true）なら
@@ -2213,6 +2220,15 @@ three.js はビューアを開いたときだけ読み込む（`frontend/src/com
     手番の間だけスキルの置き場を `_state._SKILL_SCOPE`（ContextVar）で差し替える（モジュールの設定は書き換えないので、同じ時に
     動いているメインの会話には影響しない）。重複呼び出しのガードの記録は、サブエージェントの 1 回の実行と同じく 1 つの指示の間だけ効かせる（`_state._GUARD_SCOPE`。指示が変わったら・ビューアを閉じたら消す）。スキルは手番ごとに
     走査するので、置いたらすぐ使える。`run_script`・`Write` 等の書き込みに計画の承認が要るのもメインの AI と同じ。
+  - **時間のかかるスクリプト**: `run_script_background` も持つ。スクリプトが終わるまで、サーバーは LLM を呼ばずに途中の応答だけを返し、
+    ブラウザが待ち直す（1 回の応答は最長 `_AI_JOB_WAIT_SECONDS` 秒）。終わったら結果をその手番のツールの結果として AI へ渡す。上限は
+    `[scripts] background_max_runtime_seconds`。「停止」・新しい指示・ビューアを閉じる操作で、スクリプトも止める。
+  - **チャットの内容の引き継ぎ**: この AI はメインの会話を見られないので、利用者がチャットで書いた文（最初の依頼と新しいもの、8 件まで）・
+    添付したファイルのパス・`image-measure` の測定の JSON・スレッド共有ノートの見出しと場所を、`system_prompt/cad_viewer_ai_tools.md` の
+    `{{chat}}` で渡す（`src/cad/viewer_ai.py` の `chat_note`）。「写真に合わせて」のような指示で、元の写真や測定を探し回らずに済む。
+  - **画像との照合の表示**: 画像・動画を添付した会話で作ったモデルを開くときは、ビューアを出す前に、照合の結果（合格・不合格・未実施）と
+    重ねた画像をチャットに出す（`src/tools/cad_viewer.py` の `_show_image_check`）。AI が照合を省いても、伝え忘れても分かる。結果は
+    `image-model-check` が書く `<モデル>_check.json` から読み、照合した後にモデルが変わっていれば「未実施」とする。
   - **やり取りの圧縮**: やり取りが長くなったら、メインの AI と同じ `src/context_compaction.py` の `maybe_compact` で古い部分を要約する
     （閾値・直近に残す反復数・要約の指示は `[context_compaction.subagent]` の値。直前の呼び出しのトークン数で判定し、今の指示は原文のまま
     要約の先頭に付ける）。サブエージェントと同じく、やり取りの長さの上限は持たず、この圧縮だけで収める。要約はビューアごとにサーバーが覚え、
@@ -3024,7 +3040,7 @@ Claude Code から `/tune-prompt system_prompt` のように実行する。
 | `[file_tools_duplicate_guard]` | `max_calls` | 同一シグネチャの呼び出しを許可する回数（既定1回） | `FILE_TOOLS_DUPLICATE_GUARD_MAX_CALLS` |
 | `[file_tools_duplicate_guard]` | `carry_over_to_main` | サブエージェント内の呼び出し履歴をメイン判定へ持ち越すかどうか | `FILE_TOOLS_DUPLICATE_GUARD_CARRY_OVER` |
 | `[main_agent_tool_guard]` | `mode` | メインエージェント自身がビルトインツール・`run_script`配下のスキルスクリプトを直接呼び出せる回数を制限するガードのモード（`dispatch_agent`配下のサブエージェントは対象外）。`false`=無効、`tools_skills_only`=MCP動的ツール（`mcp__server__tool`形式）のみ常に許可しそれ以外は制限、`all`（既定）=MCP動的ツールも含め全て制限。トークン消費の大きい重量系ツールの連打によるトークン上限到達を防ぐ | `MAIN_AGENT_TOOL_GUARD_MODE` |
-| `[main_agent_tool_guard]` | `visibility_mode` | `mode!=false`時の可視化モード。対象はスキル一覧とビルトインツールの呼べない名前案内（`mode=all`時はMCP動的ツール名も混ざりうる）。`strict`（既定）は呼び出せないツール・スキルを一覧から完全除外（除外したスキルがあれば「explore に目録から選ばせ、実行は worker へ委譲する」指示を一覧の末尾に足し、目録＝除外したスキルの名前と説明は explore のプロンプトの `{{skill_catalog}}` にだけ載せる。スキルが多くてもメインのプロンプトは増えない）、`hint`は一覧に出しつつ直接実行不可のものへ`dispatch_agentへ委譲`という注記を付ける | `MAIN_AGENT_TOOL_GUARD_VISIBILITY_MODE` |
+| `[main_agent_tool_guard]` | `visibility_mode` | `mode!=false`時の可視化モード。対象はスキル一覧とビルトインツールの呼べない名前案内（`mode=all`時はMCP動的ツール名も混ざりうる）。`strict`（既定）は呼び出せないツール・スキルを一覧から完全除外（除外したスキルがあれば「explore に目録から選ばせ、実行は worker へ委譲する」指示を一覧の末尾に足し、目録＝除外したスキルの名前と説明は explore のプロンプトの `{{skill_catalog}}` にだけ載せる。スキルが多くてもメインのプロンプトは増えない）、`hint`は一覧に出しつつ、直接実行不可のものは説明の最初の1文だけにして`dispatch_agentへ委譲`という注記を付ける（何のスキルかが分からないと、使うべき場面で気づけないため） | `MAIN_AGENT_TOOL_GUARD_VISIBILITY_MODE` |
 | `[main_agent_tool_guard]` | `allow_entries` | 許可リスト（ホワイトリスト）。`["ツール名", max_calls]`または`[["スキル名","スクリプトファイル名"], max_calls]`の要素からなるリスト形式で、未登録のツール・スキルスクリプトは`mode=all`（または`tools_skills_only`時のMCP以外）の間メインエージェントから一切呼び出せない。`max_calls`は`0`=登録のみで完全ブロック、`-1`=無制限、`1`以上=その回数まで許可（他のガードと0/-1の意味が逆なので注意） | `MAIN_AGENT_TOOL_GUARD_ALLOW_ENTRIES` |
 | `[graph]` | `implementation` | ReAct ループの実装（`handwritten` または `prebuilt`） | `GRAPH_IMPL` |
 | `[graph]` | `recursion_limit` | メインReActループ（agent→tools遷移）の最大反復回数。超過時は打ち切りメッセージを表示 | `GRAPH_RECURSION_LIMIT` |
@@ -4380,12 +4396,12 @@ Claude Code からは `/release` スキル（`.claude/skills/release/`）でこ�
 
 ### 依存パッケージ（商用利用可）
 
-`requirements.txt`（pip）の直接依存から到達する実行時の推移的依存、全 142 パッケージの
+`requirements.txt`（pip）の直接依存から到達する実行時の推移的依存、全 143 パッケージの
 ライセンス内訳:
 
 | ライセンス種別 | 数 | 商用利用 |
 |---|---:|---|
-| Apache 2.0 | 37 | ✅ |
+| Apache 2.0 | 38 | ✅ |
 | MIT | 64 | ✅ |
 | BSD | 34 | ✅ |
 | PSF | 4 | ✅ |
@@ -4402,6 +4418,7 @@ Claude Code からは `/release` スキル（`.claude/skills/release/`）でこ�
 |---|---|---|
 | `casadi` | LGPL-3.0+ | 3D ビューア（`show_cad_viewer`）の `cadquery` の依存 |
 | `cadquery-ocp` に同梱の OpenCASCADE Technology（OCCT）本体の DLL | LGPL-2.1 + Open CASCADE Exception | 同上（パッケージのメタデータは Apache 2.0 のため、上の表では Apache 2.0 に数えている） |
+| `opencv-python-headless` に同梱の FFmpeg の DLL | LGPL-2.1 | `image-measure` スキルの動画の読み込み（OpenCV 本体は Apache 2.0） |
 | `bidict` | MPL 2.0 | python-socketio の依存 |
 | `certifi` | MPL 2.0 | httpx・httpcore・requests の依存 |
 | `orjson` | MPL-2.0 AND (Apache-2.0 OR MIT) | langsmith の依存 |
