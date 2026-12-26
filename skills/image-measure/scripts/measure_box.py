@@ -16,10 +16,12 @@ import cv2
 import numpy as np
 from PIL import Image
 
+import _attached
 import _base
 import _box_solver
 import _recess
-from _common import MAYBE_POINT, QUAD, agree, ask_images, finish, load_images, main, named, quad_to_pixels, split_focal, tmp_dir, to_pixels
+from _common import MAYBE_POINT, QUAD, agree, ask_images, finish, load_images, main, named, quad_to_pixels, open_image, split_focal, tmp_dir, to_pixels, upright
+from _views import load_measurement
 from grid_image import draw_grid, flatten
 
 
@@ -227,12 +229,44 @@ def _measure(args: argparse.Namespace, images: dict, sizes: dict, insets: list, 
     return {"r": r, "side": side, "top": top, "lines": lines, "spread": spread, "good": good, "answers": answers}
 
 
+def _scaled(v, k: float):
+    return {a: _scaled(b, k) for a, b in v.items()} if isinstance(v, dict) else [_scaled(b, k) for b in v] if isinstance(v, list) else round(v * k, 2) if isinstance(v, (int, float)) and not isinstance(v, bool) else v
+
+
+def rescale(path: str, width: float, out: Path) -> dict:
+    """測り終えた結果の幅だけを実寸に合わせる。形の比は変えないので、LLM に聞き直さない。"""
+    m = load_measurement(path)
+    k = width / m["dimensions"]["width"]
+    for key in ("dimensions", "rounding", "base", "insets", "plus_minus", "attached"):
+        if m.get(key):
+            m[key] = _scaled(m[key], k)
+    for v in m["views"]:
+        v["translation"] = [t * k for t in v["translation"]]
+    m["scale"] = "real"
+    images = {}
+    for v in m["views"]:
+        if not Path(v["image"]).is_file():
+            raise ValueError(f"image not found: {v['image']}")
+        images[v["number"]] = upright(open_image(Path(v["image"])))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(m, ensure_ascii=False, indent=2), encoding="utf-8")
+    grids = write_grids(images, m, out)
+    paths = [out, *map(Path, grids.values())]
+    return finish({"output_paths": [str(p) for p in paths], "grid_paths": grids, **{a: b for a, b in m.items() if a != "views"}}, paths)
+
+
 def run(args: argparse.Namespace) -> dict:
     out = Path(args.output).resolve()
     if out.suffix.lower() != ".json":
         raise ValueError("--output must end with .json")
     if args.width_mm is not None and args.width_mm <= 0:
         raise ValueError("--width-mm must be greater than 0")
+    if len(args.images) == 1 and args.images[0].lower().endswith(".json"):
+        if args.width_mm is None:
+            raise ValueError("to set the real size of a finished measurement, give --width-mm")
+        return rescale(args.images[0], args.width_mm, out)
+    if not args.object or not args.mark:
+        raise ValueError("--object and --mark are required to measure images")
     if (args.reference is None) != (args.reference_mm is None):
         raise ValueError("give --reference and --reference-mm together")
     if args.reference_mm is not None and args.reference_mm <= 0:
@@ -265,7 +299,7 @@ def run(args: argparse.Namespace) -> dict:
         seen = "seen in 1 image only" if np.isnan(gap) else f"the images differ by {gap * 100:.0f}%"
         scale = f"estimated from --reference ({seen}). Tell the user, and ask for the real width if the size matters"
     elif width is None:
-        width, scale = 100.0, "unknown: the width is set to 100. Ask the user for one real size, then run again with --width-mm"
+        width, scale = 100.0, f'unknown: the width is set to 100. Ask the user for the real width, then run: measure_box.py "{out}" --width-mm <width> --output "{out}"'
     keys = {"depth": 0, "height_rear": 1, "height_front": 2}
     dims = {"width": round(width, 2), **{k: round(float(g[n]) * width, 2) for k, n in keys.items()}}
     parts = [
@@ -309,6 +343,7 @@ def run(args: argparse.Namespace) -> dict:
             part["sink"] = sink
         if slope := _recess.find_slope(saved, images, part, what, tmp_dir(), args.ask_again):
             part["slope"] = slope
+    saved["attached"] = result["attached"] = _attached.find_attached(saved, images, tmp_dir(), args.ask_again)
     out.write_text(json.dumps(saved, ensure_ascii=False, indent=2), encoding="utf-8")
     grids = write_grids(images, saved, out)
     paths = [out, overlay, *map(Path, grids.values())]
@@ -318,8 +353,8 @@ def run(args: argparse.Namespace) -> dict:
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("images", nargs="+")
-    ap.add_argument("--object", required=True)
-    ap.add_argument("--mark", required=True)
+    ap.add_argument("--object")
+    ap.add_argument("--mark")
     ap.add_argument("--inset", action="append", default=[])
     ap.add_argument("--width-mm", type=float)
     ap.add_argument("--reference")

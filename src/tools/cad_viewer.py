@@ -939,7 +939,7 @@ async def _show_cad_viewer(
             ai_state=_ai_state(target),
         )
         who = "The user went back to the previous model in the viewer" if prepared.back else "The viewer's built-in AI opened another model in the viewer"
-        opened = f"{who}: {_model_name(prepared.loaded[0])} (shown before: {shown}). The result below is about the model shown last."
+        opened = f"{who}: {_model_name(prepared.loaded[0])} (shown before: {shown}). The result below is about the model shown last. Use that file, not the one shown before, for further changes."
         args = (prepared.file_path, "", select, shot, "", prepared.models, prepared.align, None, next_reopen)
         data = made = target = align_state = answer = prepared = next_reopen = None  # type: ignore[assignment]
         text = await _show_cad_viewer(question, *args)

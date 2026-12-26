@@ -1,6 +1,6 @@
 ---
 name: cad-create
-description: Creates a CAD model (STEP or STL) of a box, wedge or cylinder shaped part with pockets, holes, bosses and rounded edges from a JSON of dimensions. Use it when the user wants a 3D/CAD model from dimensions, from a drawing, or from the result of `image-measure`. To get dimensions from images, run `image-measure` first. To check the finished model against images, use `image-model-check` next.
+description: Creates a CAD model (STEP or STL) of a box, wedge or cylinder shaped part with pockets, holes, bosses and rounded edges from a JSON of dimensions, and adds the plug and cable seen in images. Use it when the user wants a 3D/CAD model from dimensions, from a drawing, or from the result of `image-measure`, or wants a connector or cable added to such a model. To get dimensions from images, run `image-measure` first. To check the finished model against images, use `image-model-check` next.
 license: MIT
 metadata:
   author: ytakamoto
@@ -25,6 +25,25 @@ Sizes estimated by looking at images are always wrong, even when only one size i
 3. Check the model against the images with `image-model-check`. It must be `pass`.
 4. Show the STEP file to the user with the 3D viewer, and tell them what is in `estimated_only`
    (depths are rough or not measured).
+
+### Plug and cable
+
+If the object has a plug or cable in the images, the output says so in `not_in_model`. To put it in the model
+(also when the user asks later for "a connector" or "a cable"):
+
+```bash
+python create_cad.py "C:\work\adapter.json" --with-cable --output "C:\work\adapter_cable.step"
+```
+
+- The face, position, length and width come from the images. Do not write your own code for it and do not guess the face:
+  the rear is `y` = 0, so a cable on the rear goes toward negative `y`.
+- If the body was changed after it was created (for example rounded in the 3D viewer), add the cable to that newest file, or the
+  changes are lost: `--with-cable --add-to "C:\work\adapter_v4.step"`.
+- If the measurement was made before this was possible, there is no `attached` in its JSON: run `measure_box.py` again.
+- If it says the plug was not seen, ask the user which side it is on and how high.
+- Run `image-model-check` on the new file. A `pass` of the body before the cable was added says nothing about the cable.
+
+### Details
 
 To add details measured with `measure_details.py` (logo, button, window, recess), give its JSON and, for each part,
 its name, `pocket` / `hole` / `boss`, and the depth (or the height of a boss) in mm. The position and size are taken from the JSON:
@@ -59,8 +78,10 @@ Write a JSON file like this and pass it to `create_cad.py`:
 - `body`: `box` with `width`, `depth` and `height` (or `height_rear` and `height_front` for a sloped top),
   or `cylinder` with `diameter` and `height`.
 - `base` in `body` (optional, box only): `{"inset": 1.2, "height": 2}` makes the lowest 2 mm narrower by 1.2 mm on each side.
-- `features`: `pocket`, `hole` or `boss`. Give `width` and `height`, or `diameter`. A `hole` without `depth` goes through.
+- `features`: `pocket`, `hole`, `boss` or `cable`. Give `width` and `height`, or `diameter`. A `hole` without `depth` goes through.
 - A `pocket` with sloped walls: `width` and `height` are the opening, `floor_width` and `floor_height` the smaller flat floor.
+- `cable` (on `front`, `rear`, `left` or `right` of a box): `plug_width`, `plug_height`, `plug_length`, `diameter`, `length`. The plug is pushed
+  into the face, and the cable goes down to the desk.
 - Position on each face (center of the feature):
 
 | `face` | `x` | `y` |
@@ -72,4 +93,5 @@ Write a JSON file like this and pass it to `create_cad.py`:
 If `warnings` is in the output, read it and fix the dimensions, or tell the user.
 
 A cylinder has only `top` and `bottom` (`x` = 0, `y` = half the diameter is its center).
-For shapes these cannot make, write CadQuery code instead.
+For shapes these cannot make, write CadQuery code instead. Read `placement` in the output first: it says at which `y` the rear
+and the front are. After that, run `image-model-check` again if there are images.

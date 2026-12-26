@@ -90,6 +90,68 @@ def from_measurement(m: dict) -> dict:
     }
 
 
+def cable_from_measurement(m: dict) -> dict:
+    """画像で本体から出ていたプラグとケーブルを feature にする。"""
+    a = m.get("attached")
+    if not a:
+        raise ValueError(
+            "--with-cable: the measurement has no plug or cable (it was not seen in 2 or more images). Do not guess where it is: "
+            "ask the user which face it is on and at what height, and add a feature of type cable to the spec"
+        )
+    return {
+        "type": "cable", "name": a["name"], "face": a["face"], "x": a.get("x", a.get("y")), "y": a["z"],
+        "plug_width": a["width"], "plug_height": a["thickness"], "plug_length": a["length"], "diameter": round(0.4 * a["width"], 2), "length": round(2 * m["dimensions"]["width"], 1),
+    }  # fmt: skip
+
+
+def add_to_model(path: str, data: dict):
+    """ほかの方法（3D ビューアなど）で直した本体の STEP に、測ったプラグとケーブルだけを足す。"""
+    import cadquery as cq
+
+    if not Path(path).is_file():
+        raise ValueError(f"file not found: {path}")
+    body, spec = cq.importers.importStep(path), from_measurement(data)
+    b, d = body.val().BoundingBox(), spec["body"]
+    if abs(b.ymin) > 0.05 * d["depth"] or abs(b.ymax - d["depth"]) > 0.05 * d["depth"] or abs(b.xmin + b.xmax) > 0.05 * d["width"]:
+        raise ValueError(f"--add-to must be the body alone, placed as create_cad.py does (y = 0 to {d['depth']:g}). It may already have a cable, or be moved")
+    f = cable_from_measurement(data)
+    side = {"front": ((f["x"], d["depth"]), (0, 1, 0)), "rear": ((f["x"], 0), (0, -1, 0)), "left": ((-d["width"] / 2, f["x"]), (-1, 0, 0)), "right": ((d["width"] / 2, f["x"]), (1, 0, 0))}[f["face"]]
+    shape = body.union(_cable(f, "the cable", (*side[0], f["y"]), side[1], 0.05 * d["width"]))
+    if len(shape.solids().vals()) != 1 or not shape.solids().val().isValid():
+        raise ValueError("the cable could not be joined to the model")
+    return shape
+
+
+def _cable(f: dict, where: str, origin, normal, inside: float):
+    """本体の側面に刺さったプラグと、そこから机の上まで下りて伸びるケーブル。"""
+    import cadquery as cq
+
+    n, z = cq.Vector(*normal), origin[2]
+    dia, length = _size(f, "diameter", where), _size(f, "length", where)
+    pw, ph, pl = (_size(f, k, where) for k in ("plug_width", "plug_height", "plug_length"))
+    if ph / 2 > z + 1e-6 or dia > min(pw, ph):
+        raise ValueError(f"{where}: the plug goes below the desk, or the cable is thicker than the plug. Check y, plug_height and diameter")
+    up = cq.Vector(0, 0, 1)
+    plug = cq.Workplane(cq.Plane(origin=cq.Vector(*origin) - n * inside, xDir=up.cross(n), normal=n)).rect(pw, ph).extrude(pl + inside).edges(cq.selectors.ParallelDirSelector(n)).fillet(0.25 * min(pw, ph))
+    # 曲がりは円弧だけでつなぐ。自由な曲線だと、途中でねじれたり、つぶれて見えたりする。
+    p, drop = cq.Vector(*origin) + n * (pl - 0.1 * pl), z - dia / 2
+    radius = max(3 * dia, drop / (2 * (1 - math.cos(math.radians(25)))))  # 下りの傾きは最大 25 度
+    angle = math.acos(1 - drop / (2 * radius)) if drop > 1e-3 else 0.0
+    edges, at = [], p
+    if angle:
+        def point(t: float, half: bool):
+            """曲がり始めから角度 t の位置。half は後半（水平へ戻る側）。"""
+            if not half:
+                return p + n * (0.1 * pl + radius * math.sin(t)) - up * (radius * (1 - math.cos(t)))
+            return p + n * (0.1 * pl + radius * (2 * math.sin(angle) - math.sin(t))) - up * (drop - radius * (1 - math.cos(t)))
+
+        start, mid, end = point(0, False), point(angle, False), point(0, True)
+        edges = [cq.Edge.makeLine(p, start), cq.Edge.makeThreePointArc(start, point(angle / 2, False), mid), cq.Edge.makeThreePointArc(mid, point(angle / 2, True), end)]
+        at = end
+    path = cq.Wire.assembleEdges([*edges, cq.Edge.makeLine(at, at + n * length)])
+    return plug.union(cq.Workplane(cq.Plane(origin=p, xDir=up.cross(n), normal=n)).circle(dia / 2).sweep(cq.Workplane(obj=path)))
+
+
 def from_details(details: dict, chosen: list[list[str]]) -> list[dict]:
     """measure_details.py が測った部品を features にする。種類と深さは画像から測れないので chosen=[[名前, 種類, 深さ]…] で受け取る。"""
     parts = details.get("parts") if isinstance(details, dict) else None
@@ -190,8 +252,15 @@ def build(spec: dict):
 
     for n, f in enumerate(features, 1):
         where = f"features[{n}]"
-        if not isinstance(f, dict) or f.get("type") not in ("pocket", "hole", "boss"):
-            raise ValueError(f"{where}: type must be pocket, hole or boss")
+        if not isinstance(f, dict) or f.get("type") not in ("pocket", "hole", "boss", "cable"):
+            raise ValueError(f"{where}: type must be pocket, hole, boss or cable")
+        if f["type"] == "cable":
+            _known(f, {"type", "name", "face", "x", "y", "plug_width", "plug_height", "plug_length", "diameter", "length"}, where)
+            if kind != "box" or f.get("face") not in ("front", "rear", "left", "right"):
+                raise ValueError(f"{where}: a cable needs face front, rear, left or right of a box")
+            origin, _, normal = planes[f["face"]](_pos(f, "x", where), _pos(f, "y", where))
+            shape = shape.union(_cable(f, where, origin, normal, 0.05 * w))
+            continue
         _known(f, {"type", "name", "face", "x", "y", "width", "height", "diameter", "depth", "floor_width", "floor_height"}, where)
         if f.get("face", "top") not in planes:
             raise ValueError(f"{where}: face must be one of {', '.join(planes)}")
@@ -248,11 +317,20 @@ def run(args: argparse.Namespace) -> dict:
         if not Path(args.details).is_file():
             raise ValueError(f"file not found: {args.details}")
         spec = {**spec, "features": [*(spec.get("features") or []), *from_details(json.loads(Path(args.details).read_text(encoding="utf-8-sig")), args.feature)]}
-    shape, warnings = build(spec)
+    if args.with_cable:
+        if not measured:
+            raise ValueError("--with-cable needs the JSON made by measure_box.py. In a spec, add a feature of type cable")
+        spec = {**spec, "features": [*spec["features"], cable_from_measurement(data)]}
+    if args.add_to:
+        if not args.with_cable or args.details:
+            raise ValueError("--add-to is for adding the measured cable: give it with --with-cable, without --details")
+        shape, warnings = add_to_model(args.add_to, data), []
+    else:
+        shape, warnings = build(spec)
     out.parent.mkdir(parents=True, exist_ok=True)
     cq.exporters.export(shape, str(out))
     files = [out]
-    if measured or args.details:  # 丸みや深さを直して作り直せるよう、仕様を残す
+    if (measured or args.details) and not args.add_to:  # 丸みや深さを直して作り直せるよう、仕様を残す
         spec_path = out.with_name(out.stem + "_spec.json")
         spec_path.write_text(json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8")
         files.append(spec_path)
@@ -262,10 +340,23 @@ def run(args: argparse.Namespace) -> dict:
             warnings.append(f"the size is not exact. scale: {data.get('scale')}")
     b = shape.val().BoundingBox()
     result = {"output_path": str(out), "size_mm": [round(v, 2) for v in (b.xlen, b.ylen, b.zlen)], "valid_solid": True}
+    if spec["body"]["type"] == "box":  # 後から別のコードで部品を足すとき、前後を取り違えて反対の面に付けることがある
+        depth = spec["body"]["depth"]
+        result["placement"] = (
+            f"rear face (the side with the mark; higher if the top slopes) is at y = 0 and faces -y. Front face is at y = {depth:g} and faces +y. "
+            "Something added to the rear must go from y = 0 toward negative y"
+        )
     if len(files) > 1:
         result["spec_path"] = str(files[1])
+    if measured and data.get("match") != "good" and args.add_to:
+        warnings.append("the measurement does not match the images well, so the position of the cable is not reliable")
     if measured:
         result["estimated_only"] = [f"depth of {p['name']} ({'calculated from the images, may be off by about 1 mm' if p.get('sink') else 'not measured'})" for p in data.get("insets", [])]
+        if a := data.get("attached"):
+            if args.with_cable:
+                result["estimated_only"] += [f"{a['name']}: {', '.join(a['estimated'])}, thickness and length of the cable"]
+            else:
+                result["not_in_model"] = f"{a['name']} on the {a['face']} face. It is in the images. If the user wants it, run again with --with-cable; otherwise tell the user it was left out"
     if warnings:
         result["warnings"] = warnings
     memory: dict[str, str] = {}
@@ -279,6 +370,8 @@ def main() -> int:
     ap.add_argument("dimensions")
     ap.add_argument("--details")
     ap.add_argument("--feature", nargs=3, action="append", default=[], metavar=("NAME", "TYPE", "DEPTH_MM"))
+    ap.add_argument("--with-cable", action="store_true")
+    ap.add_argument("--add-to", metavar="STEP")
     ap.add_argument("--output", required=True)
     args = ap.parse_args()
     try:

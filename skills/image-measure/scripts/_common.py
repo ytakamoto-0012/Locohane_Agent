@@ -205,7 +205,7 @@ def quad_to_pixels(v, box: list[float]) -> list | None:
     return None if None in q else q
 
 
-def ask_images(images: dict[int, Image.Image], obj: str, prompt: str, schema: dict, read: Callable, tmp: Path, again: bool, whole: bool = False, rounds: int = len(MARGINS)) -> tuple[dict, dict]:
+def ask_images(images: dict[int, Image.Image], obj: str, prompt: str, schema: dict, read: Callable, tmp: Path, again: bool, whole: bool = False, rounds: int = len(MARGINS), boxes: dict[int, list[float]] | None = None) -> tuple[dict, dict]:
     """画像ごとに、切り抜き方を変えて同じことを聞く。
 
     答えは質問・画像・切り抜き方ごとに保存し、同じ質問で作り直すときや途中で止まったときに聞き直さない。
@@ -214,6 +214,7 @@ def ask_images(images: dict[int, Image.Image], obj: str, prompt: str, schema: di
         read: (LLM の答え, 切り抜いた範囲) → 画素座標の答え。使えなければ None。
         whole: 物の周りを切り抜かず、画像全体を見せる（物のまわりに写っているものを聞くとき）。
         rounds: 1 枚を聞く回数。
+        boxes: 物の写っている範囲（画素）。分かっているときに渡すと、LLM に探させない。
 
     Returns:
         ({画像: 答えのリスト}, {使えなかった画像: 理由})。
@@ -238,15 +239,15 @@ def ask_images(images: dict[int, Image.Image], obj: str, prompt: str, schema: di
     # 同じスレッドで同時に実行されても混ざらないよう、LLM に渡すファイルは実行ごとに別のフォルダに置く。
     work = Path(tempfile.mkdtemp(prefix="run_", dir=tmp))
     try:
-        return _ask_images(images, obj, prompt, schema, read, work, whole, rounds, cached, load, save)
+        return _ask_images(images, obj, prompt, schema, read, work, whole, rounds, boxes, cached, load, save)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
 
-def _ask_images(images, obj, prompt, schema, read, work: Path, whole: bool, rounds: int, cached: Callable, load: Callable, save: Callable) -> tuple[dict, dict]:
+def _ask_images(images, obj, prompt, schema, read, work: Path, whole: bool, rounds: int, boxes: dict | None, cached: Callable, load: Callable, save: Callable) -> tuple[dict, dict]:
     if whole:
         boxes = {i: [0, 0, *im.size] for i, im in images.items()}
-    else:
+    elif boxes is None:
         boxes = {i: b for i in images if (b := load(cached("box", i, ""))) is not None}
         for _ in range(3):  # 1 度の答えの失敗で画像を捨てないよう、見つからなかった画像は聞き直す
             left = {i: im for i, im in images.items() if i not in boxes}

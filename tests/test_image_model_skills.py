@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 from pathlib import Path
@@ -18,6 +19,7 @@ _DIRS = [str(_SKILLS / _name / "scripts") for _name in ("image-measure", "cad-cr
 _before = {n: sys.modules.pop(n) for n in ("_common",) if n in sys.modules}
 sys.path[:0] = _DIRS
 
+import _attached as attached  # noqa: E402
 import _base  # noqa: E402
 import _box_solver  # noqa: E402
 import _common  # noqa: E402
@@ -793,3 +795,110 @@ def test_cad_from_a_poor_measurement_warns(tmp_path, monkeypatch, capsys):
     path.write_text(json.dumps(_measured() | {"match": "poor"}), encoding="utf-8")
     code, r = _run_cad_script(create_cad, [str(path), "--output", str(tmp_path / "m.step")], monkeypatch, capsys)
     assert code == 0 and "not reliable" in r["warnings"][0]
+
+
+_PLUG = {"name": "plug with cable", "face": "rear", "x": 5.0, "z": 20.0, "length": 40.0, "width": 24.0, "thickness": 13.0, "estimated": ["thickness"]}
+
+
+def _plug_points(m: dict, face: str, plug: dict) -> tuple[dict, dict]:
+    """プラグの根元・終わり（中心）と、上面の四隅の画素。"""
+    ends, corners = {}, {}
+    n, side = np.array(attached._OUT[face], float), plug["x"]
+    root = attached._at(m["dimensions"], face, side, plug["z"])
+    plate = attached._plate(m["dimensions"], face, np.array([side, plug["z"] + plug["thickness"] / 2, plug["length"], plug["width"], 0]))
+    for v in m["views"]:
+        q = views_module.project(np.array([root, root + n * plug["length"]]), v)
+        ends[v["number"]] = [{"root": q[0], "end": q[1]}] * 2
+        corners[v["number"]] = views_module.project(plate, v)
+    return ends, corners
+
+
+@pytest.mark.parametrize("face", ["front", "rear", "left", "right"])
+def test_the_face_of_a_plug_comes_from_the_camera_positions(face):
+    m = _measured()
+    plug = _PLUG | {"x": 5.0 if face in ("front", "rear") else 50.0}
+    ends, corners = _plug_points(m, face, plug)
+    assert attached.find_face(m, ends) == face
+    seen = [(views_module.view_of(m, i), np.roll(c, i, 0)[:: 1 if i % 2 else -1]) for i, c in corners.items()]  # 角の順番は画像ごとに違う
+    x, top, length, width, gap = attached.fit_plug(m["dimensions"], face, seen)
+    assert [x, top, length + gap, width] == pytest.approx([plug["x"], 26.5, 40, 24], abs=1.0)
+
+
+def test_a_plug_seen_in_one_image_or_in_different_places_is_not_used():
+    m = _measured()
+    ends, _ = _plug_points(m, "rear", _PLUG)
+    first = min(ends)
+    assert attached.find_face(m, {first: ends[first]}) is None
+    rng = np.random.default_rng(0)
+    assert attached.find_face(m, {i: [{"root": rng.uniform(0, 2000, 2), "end": rng.uniform(0, 2000, 2)}] * 2 for i in ends}) is None
+
+
+def test_cable_goes_on_the_measured_face_and_a_wrong_one_fails(tmp_path, monkeypatch, capsys):
+    m = _with_images(_measured(), tmp_path) | {"attached": _PLUG}
+    path = tmp_path / "m.json"
+    path.write_text(json.dumps(m), encoding="utf-8")
+
+    def make(name: str, *argv: str) -> tuple[Path, dict]:
+        out = tmp_path / f"{name}.step"
+        code, r = _run_cad_script(create_cad, [*argv, "--output", str(out)], monkeypatch, capsys)
+        assert code == 0, r
+        return out, r
+
+    def check(model: Path) -> dict:
+        code, r = _run_cad_script(check_model, [str(model), str(path)], monkeypatch, capsys)
+        assert code == 0, r
+        return r
+
+    plain, r = make("plain", str(path))
+    assert "rear" in r["not_in_model"] and "y = 0" in r["placement"]
+    r = check(plain)
+    assert r["result"] == "pass" and any("not in the model" in t for t in r["not_compared"])
+
+    cable, r = make("cable", str(path), "--with-cable")
+    assert r["valid_solid"] and r["size_mm"][1] > 250
+    r = check(cable)
+    assert r["result"] == "pass", r
+    assert any("plug" in t for t in r["compared"]) and any("cable" in t for t in r["not_compared"])
+    added, _ = make("added", str(path), "--with-cable", "--add-to", str(plain))
+    assert check(added)["result"] == "pass"
+
+    spec = json.loads((tmp_path / "cable_spec.json").read_text(encoding="utf-8"))
+    for name, change, reason in (
+        ("front", {"face": "front"}, "front face, but in the images"),
+        ("high", {"y": 38.0}, "centered at"),
+        ("thin", {"plug_width": 11.0, "plug_height": 11.0}, "wide"),
+    ):
+        wrong = json.loads(json.dumps(spec))
+        wrong["features"][-1] |= change
+        file = tmp_path / f"{name}.json"
+        file.write_text(json.dumps(wrong), encoding="utf-8")
+        r = check(make(name, str(file))[0])
+        assert r["result"] == "fail" and reason in r["reason"], (name, r)
+
+
+def test_a_part_that_is_not_in_the_images_fails(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "m.json"
+    path.write_text(json.dumps(_with_images(_measured(), tmp_path) | {"attached": None}), encoding="utf-8")
+    code, err = _run_cad_script(create_cad, [str(path), "--with-cable", "--output", str(tmp_path / "a.step")], monkeypatch, capsys)
+    assert code == 1 and "ask the user" in err
+    spec = create_cad.from_measurement(json.loads(path.read_text(encoding="utf-8")))
+    spec["features"].append({"type": "boss", "face": "left", "x": 60, "y": 15, "diameter": 12, "depth": 20})
+    file = tmp_path / "s.json"
+    file.write_text(json.dumps(spec), encoding="utf-8")
+    assert _run_cad_script(create_cad, [str(file), "--output", str(tmp_path / "b.step")], monkeypatch, capsys)[0] == 0
+    code, r = _run_cad_script(check_model, [str(tmp_path / "b.step"), str(path)], monkeypatch, capsys)
+    assert code == 0 and r["result"] == "fail" and "left face" in r["reason"]
+
+
+def test_a_finished_measurement_is_only_scaled_when_the_width_becomes_known(tmp_path, monkeypatch):
+    m = _with_images(_measured(), tmp_path) | {"attached": _PLUG, "scale": "unknown", "base": {"inset": 3.0, "height": 6.0}}
+    path, out = tmp_path / "m.json", tmp_path / "real.json"
+    path.write_text(json.dumps(m), encoding="utf-8")
+    monkeypatch.setattr(_common, "ask", lambda *a: pytest.fail("the LLM must not be asked"))
+    monkeypatch.delenv("AGENT_SRC_DIR", raising=False)
+    measure_box.run(argparse.Namespace(images=[str(path)], width_mm=25.0, output=str(out), object=None, mark=None))
+    new = json.loads(out.read_text(encoding="utf-8"))
+    assert new["scale"] == "real" and new["dimensions"] == {"width": 25.0, "depth": 30.0, "height_rear": 12.5, "height_front": 7.5}
+    assert new["attached"]["length"] == 10 and new["attached"]["face"] == "rear" and new["base"]["inset"] == 0.75
+    corner = np.array([[50.0, 120.0, 0.0]])
+    assert views_module.project(corner / 4, new["views"][0]) == pytest.approx(views_module.project(corner, m["views"][0]), abs=0.01)

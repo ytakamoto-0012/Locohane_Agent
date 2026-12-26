@@ -69,6 +69,15 @@ on each side, `height`), `insets` (`x` from the center line, `y` from the rear e
 `plus_minus` (how far the values may be off), `match`, `error_percent`, `images_not_used`, `overlay_path`,
 `grid_paths` (each face seen from the front with a grid in mm).
 
+`attached`: a plug or cable that comes out of a side of the body, found by itself (`null` = none was found): `face`, `x` (or `y`) and `z` of its center,
+`length`, `width`, `thickness`. The items in `estimated` were not measured. `create_cad.py` of `cad-create` can add it to the model.
+
+If the real width becomes known later, do not measure again. This only scales the finished result (a few seconds, the shape stays the same):
+
+```bash
+python measure_box.py "C:\work\adapter.json" --width-mm 62 --output "C:\work\adapter.json"
+```
+
 An inset may also have:
 - `slope`: the surface around it slopes down to it. `x`, `y`, `width`, `depth` are the outer edge of the slope.
 - `sink`: how deep it lies below the top face, in mm. It may be off by about 1 mm, and the size of `slope` by about 3 mm. Without `sink`, no depth was found.

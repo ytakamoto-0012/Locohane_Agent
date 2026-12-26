@@ -28,6 +28,8 @@ On success: one line of JSON on stdout, exit code 0 (also when the result is `fa
 stderr, non-zero exit code.
 
 - `result`: `pass` or `fail`. `reason`: what is wrong, only for `fail`.
+- `compared`: what was really compared with the images. `not_compared`: what was not. A `pass` is only about `compared`. When you report,
+  never say just "it matches the photos": say what was compared, and list everything in `not_compared`.
 - `gap_percent`: average distance between the outline of the model and the edges of the object in the image itself
   (100% = the size of the object in the image). `limit_percent`: the limit for `pass`. No image may be over
   `limit_percent_each_image`.
@@ -46,8 +48,10 @@ If it is `fail`:
    front and rear, wrong size).
 3. If `gap_to_measurement_percent` is small, measure again with a clearer `--object` / `--mark` and `--ask-again`.
 
-If it is `pass`: judged are the outer outline, the narrower base, and the slopes around insets that the measurement found.
-Not judged: other details inside the outline, and sides that are not in any image. Look at 2 or 3 files of `side_by_side_paths`
+If it is `pass`: judged are the outer outline of the body, the narrower base, the slopes around insets, and, for a plug or cable, on which face
+it is, where on that face, and how wide it is. Not judged: other details inside the outline, the way the cable bends, and sides that are not in any image.
+The result is only for this file. After any change (also adding a cable), check the new file: an earlier `pass` does not count for it.
+Look at 2 or 3 files of `side_by_side_paths`
 with `analyze_image`, one at a time. Ask only what is in the photo ("List the dents, steps and slopes on the object in the left picture"),
-and compare the answer with the features in the spec yourself. Colors, printed text and cables do not matter.
-Parts that stick out of the body (cables, knobs) increase the gap.
+and compare the answer with the features in the spec yourself. Colors and printed text do not matter.
+A part that sticks out of the body where the images show nothing is a `fail`.

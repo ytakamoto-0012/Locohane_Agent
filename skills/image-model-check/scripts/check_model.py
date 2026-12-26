@@ -126,6 +126,59 @@ def slope_gaps(vertices: np.ndarray, triangles: np.ndarray, m: dict) -> list[str
     return out
 
 
+def split_body(vertices: np.ndarray, triangles: np.ndarray, m: dict) -> tuple[np.ndarray, dict[str, np.ndarray]]:
+    """(本体の三角形, {面: その面から出ている部分の三角形})。面から幅の 8 % より外に出ている部分を、本体の外とみなす。"""
+    d = m["dimensions"]
+    far = 0.08 * d["width"]
+    v = vertices[triangles]
+    out = {
+        "front": v[..., 1].max(1) - d["depth"], "rear": -v[..., 1].min(1),
+        "left": -v[..., 0].min(1) - d["width"] / 2, "right": v[..., 0].max(1) - d["width"] / 2,
+        "top": v[..., 2].max(1) - max(d["height_rear"], d["height_front"]),
+    }  # fmt: skip
+    names = list(out)
+    over = np.array([out[k] for k in names])
+    worst = over.argmax(0)
+    outside = over.max(0) > far
+    return triangles[~outside], {k: triangles[outside & (worst == n)] for n, k in enumerate(names) if (outside & (worst == n)).any()}
+
+
+def attached_gaps(vertices: np.ndarray, sticking: dict[str, np.ndarray], m: dict) -> list[str]:
+    """本体から出ている部分が、画像で見えた物と違うときの説明。"""
+    if "attached" not in m:  # 古い測定結果
+        return [f"the model has a part sticking out of the {k} face, but this measurement did not look for such parts. Run measure_box.py again" for k in sticking]
+    a, d, out = m["attached"], m["dimensions"], []
+    w = d["width"]
+    for face, tri in sticking.items():
+        if not a or a["face"] != face:
+            where = f"in the images the {a['name']} is on the {a['face']} face" if a else "nothing like that was found in the images"
+            out.append(f"the model has a part sticking out of the {face} face, but {where}. The rear face is at y = 0, the front face at y = {d['depth']:g}")
+            continue
+        axis = 0 if face in ("front", "rear") else 1
+        depth = {"front": (1, d["depth"], 1), "rear": (1, 0.0, -1), "left": (0, -w / 2, -1), "right": (0, w / 2, 1)}[face]
+        # 面から少し離れた所（プラグの半ば）の断面で、位置と大きさを比べる。
+        cut = max(0.5 * a["length"], 0.08 * w)
+        v = vertices[tri].copy()
+        away = (v[..., depth[0]] - depth[1]) * depth[2] - cut
+        points = []
+        for i, j in ((0, 1), (1, 2), (2, 0)):
+            cross = (away[:, i] > 0) != (away[:, j] > 0)
+            t = (away[cross, i] / (away[cross, i] - away[cross, j]))[:, None]
+            points.append(v[cross, i] + t * (v[cross, j] - v[cross, i]))
+        q = np.vstack(points)[:, [axis, 2]]
+        if not len(q):
+            out.append(f"the part on the {face} face is too short. In the images it is {a['length']} mm long")
+            continue
+        low, high = q.min(0), q.max(0)
+        have, size, want = (low + high) / 2, high - low, np.array([a.get("x", a.get("y")), a["z"]])
+        limit = 0.1 * w
+        if abs(have[0] - want[0]) > limit or ("z" not in a["estimated"] and abs(have[1] - want[1]) > limit):
+            out.append(f"the part on the {face} face is centered at {'x' if axis == 0 else 'y'} = {have[0]:.1f}, z = {have[1]:.1f} mm, but in the images at {want[0]:.1f}, {want[1]:.1f} mm")
+        if not 0.6 < size[0] / a["width"] < 1.6:
+            out.append(f"the part next to the {face} face is {size[0]:.1f} mm wide, but in the images the {a['name']} is {a['width']} mm wide there (the plug itself is pushed into the body)")
+    return out
+
+
 def _outline(mask: np.ndarray) -> np.ndarray:
     found, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
     return max(found, key=cv2.contourArea)[:, 0].astype(float) if found else np.zeros((0, 2))
@@ -150,13 +203,14 @@ def compare(vertices: np.ndarray, triangles: np.ndarray, measured: dict) -> list
     rows = []
     for view in measured["views"]:
         want, have = project(corners, view), project(vertices, view)
+        used = have[np.unique(triangles)]
         size = float(np.ptp(want, 0).max())
-        both = np.vstack([want, have])
+        both = np.vstack([want, used])
         mid, half = (both.min(0) + both.max(0)) / 2, float(np.ptp(both, 0).max()) * 0.6
         k, origin = _SIDE / (2 * half), mid - half
         a, b = (np.zeros((_SIDE, _SIDE), np.uint8) for _ in range(2))
         cv2.fillConvexPoly(a, cv2.convexHull(((want - origin) * k).round().astype(np.int32)), 255)
-        tri = ((have - origin) * k).round().astype(np.int32)[triangles]
+        tri = np.clip((have - origin) * k, -1e6, 1e6).round().astype(np.int32)[triangles]
         for t in tri:
             cv2.fillConvexPoly(b, t, 255)
         d = gap(a, b) / k
@@ -282,7 +336,12 @@ def run(args: argparse.Namespace) -> dict:
         raise ValueError("--output must end with .png")
     overlay.parent.mkdir(parents=True, exist_ok=True)
     vertices, triangles = load_mesh(model, max(measured["dimensions"].values()) / 300)
-    rows = compare(vertices, triangles, measured)
+    # 輪郭は本体だけで比べる（ケーブルの曲がり方は写真ごとに違う）。出ている部分は、付いている面・位置・幅を別に調べる。
+    body, sticking = split_body(vertices, triangles, measured)
+    if not len(body):
+        raise ValueError("no part of the model is where the measured body is. Check its position and unit (mm)")
+    rows = compare(vertices, body, measured)
+    near = np.vstack([body, *(t[(np.linalg.norm(vertices[t].mean(1) - vertices[np.unique(body)].mean(0), axis=1) < 1.5 * max(measured["dimensions"].values()))] for t in sticking.values())])
 
     images, files = {}, []
     for r in rows:
@@ -290,7 +349,7 @@ def run(args: argparse.Namespace) -> dict:
         corner = [int(v) for v in origin]
         box = (*corner, corner[0] + round(_SIDE / k), corner[1] + round(_SIDE / k))
         photo = np.array(ImageOps.exif_transpose(Image.open(view["image"])).convert("RGB").crop(box).resize((_SIDE, _SIDE), Image.LANCZOS))
-        shown, normal = render(vertices, triangles, view, origin, k)
+        shown, normal = render(vertices, near, view, origin, k)
         if not (shown >= 0).any():
             raise ValueError(f"the model is outside image {view['number']}. Check its position and unit (mm)")
         picture, difference = shade(photo, shown, normal)
@@ -323,21 +382,33 @@ def run(args: argparse.Namespace) -> dict:
         reasons.append("the outline of the model is off the edges of the object in the images")
     if apart > MEAN_LIMIT or max(r["percent"] for r in rows) > IMAGE_LIMIT:
         reasons.append("the outline of the model differs from the measured shape. Compare size_mm")
-    if wrong := base_gap(vertices, measured):
+    if wrong := base_gap(vertices[np.unique(body)], measured):
         reasons.append(wrong)
-    reasons += slope_gaps(vertices, triangles, measured)
+    reasons += slope_gaps(vertices, body, measured)
+    reasons += attached_gaps(vertices, sticking, measured)
     if measured.get("match") != "good":
         reasons.append("the measurement itself does not match the images well (match is not good). Measure again first")
+    attached = measured.get("attached")
+    compared = [f"outer outline of the body, in images {', '.join(str(r['view']['number']) for r in rows)}"]
+    compared += ["the narrower base"] if measured.get("base") else []
+    compared += [f"slope around {p['name']}" for p in measured.get("insets") or [] if p.get("slope")]
+    compared += [f"face, position and width of the {attached['name']}"] if attached and attached["face"] in sticking else []
+    left_out = ["details inside the outline (depth of dents, small rounding, logo, color)"]
+    left_out += [f"{k}: not used, because {why}" for k, why in (measured.get("images_not_used") or {}).items()]
+    left_out += ["thickness of the plug, and the shape and length of the cable"] if sticking else []
+    left_out += [f"the {attached['name']} on the {attached['face']} face: it is in the images but not in the model"] if attached and attached["face"] not in sticking else []
     result = {
         "result": "fail" if reasons else "pass",
         **({"reason": "; ".join(reasons), "next_step": "Fix the reason and check again. If it cannot be fixed, tell the user clearly that the check FAILED and why. Do not call the model finished or good enough"} if reasons else {}),
-        "judged": "the outer outline, the base and the slopes found by the measurement. Other details inside the outline are not judged: look at side_by_side_paths",
+        "compared": compared,
+        "not_compared": left_out,
+        "tell_user": "Do not just say that the model matches the photos. Say what is in compared, and list everything in not_compared",
         "gap_percent": round(mean, 2),
         "limit_percent": MEAN_LIMIT,
         "limit_percent_each_image": IMAGE_LIMIT,
         "gap_to_measurement_percent": round(apart, 2),
         "size_mm": {
-            "model": dict(zip(keys, np.ptp(vertices, 0).round(1).tolist())),
+            "model": dict(zip(keys, np.ptp(vertices[np.unique(body)], 0).round(1).tolist())),  # 出ている部分を除いた本体
             "measured": dict(zip(keys, np.ptp(body_points(measured), 0).round(1).tolist())),  # 丸みで減る分も含めて比べる
         },
         "images": images,
