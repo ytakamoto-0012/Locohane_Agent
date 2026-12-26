@@ -84,7 +84,7 @@
         <div class="card">
           <div class="icon">📐</div>
           <h3>CAD features for design work</h3>
-          <p>Show STEP, IGES, DXF and STL in a 3D viewer in the chat and click faces or parts to point at them. It also handles hole and volume checks, differences from the previous version, and STEP PMI (dimensions and tolerances).</p>
+          <p>Show STEP, IGES, DXF and STL in a 3D viewer in the chat and click faces or parts to point at them. It also handles hole and volume checks, differences from the previous version, and STEP PMI (dimensions and tolerances). It can also make a 3D model from photos or a video.</p>
         </div>
       </div>
     </div>
@@ -152,6 +152,7 @@
             <li><strong>View</strong>: rotate and zoom, toggle parts and layers, change colors</li>
             <li><strong>Point and ask</strong>: click faces, edges, vertices or parts and say "make a 5 mm hole in this face"</li>
             <li><strong>Create</strong>: ask "make a gear" and the AI builds it with CadQuery and shows it</li>
+            <li><strong>Create from photos or video</strong>: give it photos or a video of an object, and it works out the dimensions and makes a 3D model (<a href="#photo-to-3d">details</a>)</li>
             <li><strong>Take it home</strong>: save as STEP, DXF or colored STL</li>
           </ul>
         </div>
@@ -182,7 +183,7 @@
 
   <section id="cad">
     <div class="wrap">
-      <h2>What the 3D CAD viewer can do <span class="tag">Experimental</span></h2>
+      <h2>What you can do with 3D CAD <span class="tag">Experimental</span></h2>
       <p class="section-lead">Open STEP, IGES, BREP, DXF and STL CAD data in the chat, without any dedicated CAD software. Look at the shape, point at it, and have the AI change it, all on one screen. (The viewer's on-screen labels are in Japanese.)</p>
 
       <div class="table-wrap">
@@ -199,7 +200,33 @@
         </table>
       </div>
 
-      <div class="feature-row">
+      <div class="feature-row" id="photo-to-3d">
+        <div class="text">
+          <h3>Make a 3D model from photos or a video <span class="tag">Experimental</span></h3>
+          <p>Attach photos or a video of an object and ask "make a 3D model of this". The AI works out the dimensions, builds the model and checks it against the images, one after another.</p>
+          <ul>
+            <li><strong>Measure</strong>: the dimensions are calculated so that they fit all the photos. The position and size of logos, windows, recesses and cables can be measured too</li>
+            <li><strong>Build</strong>: CAD data (STEP, STL) is made from the measured dimensions</li>
+            <li><strong>Check</strong>: the model is drawn from the same direction as each photo and laid over it, and the chat shows pass or fail with the overlaid image</li>
+            <li><strong>Fix</strong>: open it in the 3D viewer, point at what should change and ask the AI</li>
+            <li>If the images are not good enough, it stops instead of making a model that does not fit, and tells you how to retake them</li>
+          </ul>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th colspan="2">How to get good results</th></tr></thead>
+            <tbody>
+              <tr><td>Objects</td><td>Works best with box-shaped or wedge-shaped products (chargers, card readers, etc.). Not suited to complex curved shapes</td></tr>
+              <tr><td>Photos</td><td>3 or more from different directions (about 6 recommended)</td></tr>
+              <tr><td>Video</td><td>1080p or higher, moving slowly around the object. Frames with little blur are chosen automatically</td></tr>
+              <tr><td>Framing</td><td>Keep the object in focus and filling at least half of the picture</td></tr>
+              <tr><td>Real size</td><td>Tell it one length you know, such as the width (without one, the real size cannot be determined)</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="feature-row reverse">
         <div class="text">
           <h3>Select holes and outer edges in one go</h3>
           <ul>
@@ -216,7 +243,7 @@
         </figure>
       </div>
 
-      <div class="feature-row reverse">
+      <div class="feature-row">
         <div class="text">
           <h3>Align models and compare them</h3>
           <ul>
@@ -232,7 +259,7 @@
         </figure>
       </div>
 
-      <div class="feature-row">
+      <div class="feature-row reverse">
         <div class="text">
           <h3>Inspect surface deviation with deviation maps and the 3-point gauge</h3>
           <ul>
@@ -248,7 +275,7 @@
         </figure>
       </div>
 
-      <div class="feature-row reverse">
+      <div class="feature-row">
         <div class="text">
           <h3>See surface distortion with zebra stripes</h3>
           <ul>
@@ -292,6 +319,7 @@
             <tr><td>PDF</td><td>Extract text, render pages as images, create PDFs (Japanese supported)</td></tr>
             <tr><td>Images</td><td>Look at images and describe or judge them (with a model that supports images)</td></tr>
             <tr><td>3D CAD</td><td>Show STEP, IGES, BREP, DXF, STL or shapes the AI made with CadQuery in 3D, and click to tell the AI which part you mean</td></tr>
+            <tr><td>3D models from photos or video</td><td>Work out dimensions from 3 or more photos or a video, make STEP or STL, and check the model against the images (with a model that supports images; experimental)</td></tr>
             <tr><td>Many files</td><td>Apply the same processing to many files in a folder, split among several AIs in parallel</td></tr>
             <tr><td>Memory</td><td>Remember what you asked it to remember and use it in other conversations (persistent memory)</td></tr>
             <tr><td>Document search</td><td>Find relevant parts of rules and manuals the administrator ingested, and answer with sources (vector DB)</td></tr>
