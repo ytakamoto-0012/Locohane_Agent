@@ -147,7 +147,8 @@ python grid_image.py 2 --measurement "C:\work\adapter.json" --face top --output 
 - `2` is the image number. With `--face`, the face is shown from the front with a grid in mm. Without `--face`, the image is
   shown with a grid in image pixels. A plain image path works too: `python grid_image.py "C:\work\1.jpg" --output "C:\work\grid.png"`
   (`--region LEFT TOP RIGHT BOTTOM` enlarges a part).
-- Use it to see what is there and where, and to show the user. The numbers are in the white margin; `step` in the output is
+- Use it to see what is there and where, and to show the user. The numbers are in the white margin (long numbers above and below are
+  turned 90 degrees, read them from bottom to top); `step` (`horizontal` and `vertical`, they can differ) in the output is
   the distance between two lines. Values read from the grid are estimates: read them in 2 or more images and compare.
 - Image pixels become mm with `locate_points.py`. Give the same point in 2 or more images, or 1 image and the plane it is on
   (`top`, `front`, `rear`, `left`, `right`, `desk`, `center`, or like `z=5`):

@@ -353,6 +353,36 @@ def test_grid_on_a_plain_image_uses_image_pixels(tmp_path, monkeypatch, capsys):
     assert code == 0 and r["region"] == [100, 100, 500, 400] and out.is_file()
 
 
+@pytest.mark.parametrize("box", [(1200, 600, 2400, 1150), (0, 0, 3024, 4032), (10000, 0, 14000, 300), (-20.6, 21, 20.6, -8), (0, 0, 40, 3)])
+def test_grid_numbers_do_not_touch_each_other(monkeypatch, box):
+    """数字どうしがつながると「120013001400」のように読めなくなる。"""
+    drawn = []
+    text, paste = grid_image.ImageDraw.ImageDraw.text, Image.Image.paste
+
+    def note(self, xy, t, fill, font, anchor):
+        if fill == "black":  # 横書き。縦書きは、いったん別の画像に書いてから貼る
+            drawn.append(self.textbbox(xy, t, font, anchor=anchor))
+        return text(self, xy, t, fill, font, anchor=anchor)
+
+    def note_paste(self, im, box=None, mask=None):
+        if im == "black":
+            drawn.append((*box, box[0] + mask.width, box[1] + mask.height))
+        return paste(self, im, box, mask)
+
+    monkeypatch.setattr(grid_image.ImageDraw.ImageDraw, "text", note)
+    monkeypatch.setattr(Image.Image, "paste", note_paste)
+    k = 1400 / max(abs(box[2] - box[0]), abs(box[3] - box[1]))
+    size = round(abs(box[2] - box[0]) * k), round(abs(box[3] - box[1]) * k)
+    step = grid_image.draw_grid(Image.new("RGB", size), *box)[1]
+    assert len(drawn) >= 8
+    if box[0] == 1200:  # 4 桁の数字は縦書きにして、間隔を広げずに済ませる
+        assert step == {"horizontal": 100, "vertical": 100}
+    gap = 8
+    for n, a in enumerate(drawn):
+        for b in drawn[n + 1 :]:
+            assert a[2] + gap <= b[0] or b[2] + gap <= a[0] or a[3] + gap <= b[1] or b[3] + gap <= a[1], (a, b)
+
+
 def _details(monkeypatch, tmp_path, answer_of):
     """LLM の代わりに answer_of(画像の番号, 画像の大きさ) を返して measure_details を動かす準備をする。"""
     m = {**_measured(), "object": "adapter"}

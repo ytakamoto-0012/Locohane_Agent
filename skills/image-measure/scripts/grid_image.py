@@ -20,11 +20,23 @@ from _views import FACES, load_measurement, plane, project, view_of
 _LONG_SIDE = 1400
 
 
-def _step(span: float) -> float:
-    """数字の付く線の間隔（1・2・5 × 10^n）。全体で 6〜12 本になるようにする。"""
-    raw = span / 10
+def _ticks(a: float, b: float, length: int, room) -> tuple[list[float], float]:
+    """(数字を付ける値, 間隔)。間隔は 1・2・5 × 10^n で、6〜12 本を目安に、数字どうしがくっつかない広さにする。
+
+    Args:
+        length: a から b までの画素数。
+        room: 数字の文字列 → その数字に要る画素数（すき間を含む）。
+    """
+    low, high = min(a, b), max(a, b)
+    raw = (high - low) / 10
     unit = 10 ** np.floor(np.log10(raw))
-    return float(min((k * unit for k in (1, 2, 5, 10)), key=lambda s: abs(np.log(s / raw))))
+    steps = [k * unit * 10**n for n in range(3) for k in (1, 2, 5)]
+    first = min(range(4), key=lambda i: abs(np.log(steps[i] / raw)))
+    for step in steps[first:]:
+        values = [n * step for n in range(int(np.ceil(low / step)), int(np.floor(high / step)) + 1)]
+        if len(values) < 2 or max(room(f"{v:g}") for v in values) <= step / (high - low) * length:
+            break
+    return values, float(step)
 
 
 def _brighten(im: Image.Image) -> Image.Image:
@@ -35,17 +47,25 @@ def _brighten(im: Image.Image) -> Image.Image:
     return im
 
 
-def draw_grid(im: Image.Image, x0: float, y0: float, x1: float, y1: float) -> tuple[Image.Image, float, int]:
-    """画像の左上が (x0, y0)、右下が (x1, y1) の目盛りを付ける。(余白に数字を書いた画像, 線の間隔, 余白の幅) を返す。
+def draw_grid(im: Image.Image, x0: float, y0: float, x1: float, y1: float) -> tuple[Image.Image, dict[str, float], int]:
+    """画像の左上が (x0, y0)、右下が (x1, y1) の目盛りを付ける。(余白に数字を書いた画像, 横と縦の線の間隔, 余白の幅) を返す。
 
     小さいモデルでも読めるように、数字は画像に重ねず、白い余白に大きく書き、線は数字のある所だけに引く
     （画像の上の小さい数字と細かい線では、読み取りの誤差が 3 倍ほど大きかった）。
+    横の目盛りの数字は、横書きで入りきらなければ縦書きにする（Qwen4 での読み取り誤差は、線の少ない横書きと同じくらい）。
     """
     size = max(28, max(im.size) // 27)
     font = ImageFont.load_default(size)
-    step = _step(max(abs(x1 - x0), abs(y1 - y0)))
-    labels = [[n * step for n in range(int(np.ceil(min(e) / step)), int(np.floor(max(e) / step)) + 1)] for e in ((x0, x1), (y0, y1))]
+    across, step_x = _ticks(x0, x1, im.width, lambda t: font.getlength(t) + 0.8 * size)
+    finer, step = _ticks(x0, x1, im.width, lambda t: 1.5 * size)
+    turned = step < step_x  # 横書きでは入りきらないときは、機械製図のように左へ 90 度倒して書き、線を細かくする
+    if turned:
+        across, step_x = finer, step
+    down, step_y = _ticks(y0, y1, im.height, lambda t: 1.5 * size)
+    labels = [across, down]
     m = round(max(font.getlength(f"{v:g}") for part in labels for v in part) + size * 0.8) if any(labels) else size * 2
+    away = round(0.6 * size) if turned else 0  # 縦書きの端の数字が、角で左右の数字にくっつかないよう外へ離す
+    m += away
     w, h = im.size
     out = Image.new("RGB", (w + 2 * m, h + 2 * m), "white")
     out.paste(im, (m, m))
@@ -54,9 +74,16 @@ def draw_grid(im: Image.Image, x0: float, y0: float, x1: float, y1: float) -> tu
         for v in labels[axis]:
             p, tick = m + (v - a) / (b - a) * length, size // 4
             d.line([(p, m - tick), (p, m + h + tick)] if axis == 0 else [(m - tick, p), (m + w + tick, p)], (255, 230, 0), max(2, size // 16))
-            for side in (m / 2, m * 1.5 + (h if axis == 0 else w)):
-                d.text((p, side) if axis == 0 else (side, p), f"{v:g}", "black", font, anchor="mm")
-    return out, step, m
+            for out_by, side in ((-away / 2, m / 2), (away / 2, m * 1.5 + (h if axis == 0 else w))):
+                if axis == 0 and turned:
+                    side += out_by
+                    label = Image.new("L", (round(font.getlength(f"{v:g}")) + 4, round(1.3 * size)), 0)
+                    ImageDraw.Draw(label).text((label.width / 2, label.height / 2), f"{v:g}", 255, font, anchor="mm")
+                    label = label.rotate(90, expand=True)
+                    out.paste("black", (round(p - label.width / 2), round(side - label.height / 2)), label)
+                else:
+                    d.text((p, side) if axis == 0 else (side, p), f"{v:g}", "black", font, anchor="mm")
+    return out, {"horizontal": step_x, "vertical": step_y}, m
 
 
 def face_corners(m: dict, face: str, margin: float) -> tuple[np.ndarray, tuple[float, float, float, float]]:
