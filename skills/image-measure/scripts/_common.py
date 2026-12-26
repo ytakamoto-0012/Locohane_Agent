@@ -136,6 +136,7 @@ def ask(jobs: list[dict], tmp: Path) -> list[dict | None]:
             r = json.loads(line)
             if "error" in r:
                 errors.append(r["error"])
+                replied |= "valid JSON" in r["error"] or "JSON Schema" in r["error"]  # 返事は来ている（JSON として壊れていただけ）ので、接続の問題ではない
                 continue
             text, replied = r["text"], True
             out[r["i"]] = json.loads(text[text.index("{") : text.rindex("}") + 1])
@@ -204,7 +205,7 @@ def quad_to_pixels(v, box: list[float]) -> list | None:
     return None if None in q else q
 
 
-def ask_images(images: dict[int, Image.Image], obj: str, prompt: str, schema: dict, read: Callable, tmp: Path, again: bool, whole: bool = False) -> tuple[dict, dict]:
+def ask_images(images: dict[int, Image.Image], obj: str, prompt: str, schema: dict, read: Callable, tmp: Path, again: bool, whole: bool = False, rounds: int = len(MARGINS)) -> tuple[dict, dict]:
     """画像ごとに、切り抜き方を変えて同じことを聞く。
 
     答えは質問・画像・切り抜き方ごとに保存し、同じ質問で作り直すときや途中で止まったときに聞き直さない。
@@ -212,6 +213,7 @@ def ask_images(images: dict[int, Image.Image], obj: str, prompt: str, schema: di
     Args:
         read: (LLM の答え, 切り抜いた範囲) → 画素座標の答え。使えなければ None。
         whole: 物の周りを切り抜かず、画像全体を見せる（物のまわりに写っているものを聞くとき）。
+        rounds: 1 枚を聞く回数。
 
     Returns:
         ({画像: 答えのリスト}, {使えなかった画像: 理由})。
@@ -236,23 +238,27 @@ def ask_images(images: dict[int, Image.Image], obj: str, prompt: str, schema: di
     # 同じスレッドで同時に実行されても混ざらないよう、LLM に渡すファイルは実行ごとに別のフォルダに置く。
     work = Path(tempfile.mkdtemp(prefix="run_", dir=tmp))
     try:
-        return _ask_images(images, obj, prompt, schema, read, work, whole, cached, load, save)
+        return _ask_images(images, obj, prompt, schema, read, work, whole, rounds, cached, load, save)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
 
-def _ask_images(images, obj, prompt, schema, read, work: Path, whole: bool, cached: Callable, load: Callable, save: Callable) -> tuple[dict, dict]:
+def _ask_images(images, obj, prompt, schema, read, work: Path, whole: bool, rounds: int, cached: Callable, load: Callable, save: Callable) -> tuple[dict, dict]:
     if whole:
         boxes = {i: [0, 0, *im.size] for i, im in images.items()}
     else:
         boxes = {i: b for i in images if (b := load(cached("box", i, ""))) is not None}
-        for i, b in find_boxes({i: im for i, im in images.items() if i not in boxes}, obj, work).items():
-            boxes[i] = b
-            save(cached("box", i, ""), b)
+        for _ in range(3):  # 1 度の答えの失敗で画像を捨てないよう、見つからなかった画像は聞き直す
+            left = {i: im for i, im in images.items() if i not in boxes}
+            if not left:
+                break
+            for i, b in find_boxes(left, obj, work).items():
+                boxes[i] = b
+                save(cached("box", i, ""), b)
     failed = {i: "the object was not found" for i in images if i not in boxes}
     got: dict[int, list] = {}
     # 1 回の実行が長くなりすぎても、終わった分から保存されて次に続きから始められるよう、回ごとに分けて聞く。
-    for m, margin in enumerate(MARGINS):
+    for m, margin in enumerate(MARGINS[:rounds]):
         todo = []
         for i in sorted(boxes):
             name = work / f"crop_{i}_{m}.jpg"

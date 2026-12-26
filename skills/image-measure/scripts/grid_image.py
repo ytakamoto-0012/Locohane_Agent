@@ -35,23 +35,28 @@ def _brighten(im: Image.Image) -> Image.Image:
     return im
 
 
-def draw_grid(im: Image.Image, x0: float, y0: float, x1: float, y1: float) -> float:
-    """画像の左上が (x0, y0)、右下が (x1, y1) の目盛りを描く。数字の付く線の間隔を返す。"""
-    d = ImageDraw.Draw(im, "RGBA")
-    font = ImageFont.load_default(max(14, im.width // 60))
+def draw_grid(im: Image.Image, x0: float, y0: float, x1: float, y1: float) -> tuple[Image.Image, float, int]:
+    """画像の左上が (x0, y0)、右下が (x1, y1) の目盛りを付ける。(余白に数字を書いた画像, 線の間隔, 余白の幅) を返す。
+
+    小さいモデルでも読めるように、数字は画像に重ねず、白い余白に大きく書き、線は数字のある所だけに引く
+    （画像の上の小さい数字と細かい線では、読み取りの誤差が 3 倍ほど大きかった）。
+    """
+    size = max(28, max(im.size) // 27)
+    font = ImageFont.load_default(size)
     step = _step(max(abs(x1 - x0), abs(y1 - y0)))
-    for axis, (a, b, length) in enumerate(((x0, x1, im.width), (y0, y1, im.height))):
-        lo, hi = sorted((a, b))
-        for n in range(int(np.ceil(lo / step * 5)), int(np.floor(hi / step * 5)) + 1):
-            v = n * step / 5
-            p = (v - a) / (b - a) * length
-            major = n % 5 == 0
-            color = (255, 235, 0, 190) if major else (0, 90, 50, 90)
-            d.line([(p, 0), (p, im.height)] if axis == 0 else [(0, p), (im.width, p)], color, 1)
-            if major:
-                at = (p + 2, 1) if axis == 0 else (2, p + 1)
-                d.text(at, f"{v:g}", (0, 255, 255, 255), font, stroke_width=2, stroke_fill=(0, 0, 0, 255))
-    return step
+    labels = [[n * step for n in range(int(np.ceil(min(e) / step)), int(np.floor(max(e) / step)) + 1)] for e in ((x0, x1), (y0, y1))]
+    m = round(max(font.getlength(f"{v:g}") for part in labels for v in part) + size * 0.8) if any(labels) else size * 2
+    w, h = im.size
+    out = Image.new("RGB", (w + 2 * m, h + 2 * m), "white")
+    out.paste(im, (m, m))
+    d = ImageDraw.Draw(out)
+    for axis, (a, b, length) in enumerate(((x0, x1, w), (y0, y1, h))):
+        for v in labels[axis]:
+            p, tick = m + (v - a) / (b - a) * length, size // 4
+            d.line([(p, m - tick), (p, m + h + tick)] if axis == 0 else [(m - tick, p), (m + w + tick, p)], (255, 230, 0), max(2, size // 16))
+            for side in (m / 2, m * 1.5 + (h if axis == 0 else w)):
+                d.text((p, side) if axis == 0 else (side, p), f"{v:g}", "black", font, anchor="mm")
+    return out, step, m
 
 
 def face_corners(m: dict, face: str, margin: float) -> tuple[np.ndarray, tuple[float, float, float, float]]:
@@ -139,10 +144,10 @@ def run(args: argparse.Namespace) -> dict:
         flat, box, seen = flatten(m, im, view, args.face)
         if seen < 0.02:
             raise ValueError(f"the {args.face} face cannot be seen, or is seen almost edge-on, in image {args.image}. Use another image")
-        step = draw_grid(flat, *box)
+        flat, step, _ = draw_grid(flat, *box)
         flat.save(out)
         across = axes_of(args.face)
-        result = {"output_path": str(out), "unit": "mm", "horizontal": across[0], "vertical": across[1], "line_step": step / 5, "number_step": step}
+        result = {"output_path": str(out), "unit": "mm", "horizontal": across[0], "vertical": across[1], "step": step}
         if m["scale"].startswith("unknown"):
             result["warning"] = "the real size is unknown (the width is set to 100 mm)"
         return finish(result, [out])
@@ -161,9 +166,9 @@ def run(args: argparse.Namespace) -> dict:
     part = im.crop((x0, y0, x1, y1))
     k = _LONG_SIDE / max(part.size)
     part = _brighten(part.resize((round(part.width * k), round(part.height * k)), Image.LANCZOS))
-    step = draw_grid(part, x0, y0, x1, y1)
+    part, step, _ = draw_grid(part, x0, y0, x1, y1)
     part.save(out)
-    return finish({"output_path": str(out), "unit": "pixels of the image", "region": [x0, y0, x1, y1], "line_step": step / 5, "number_step": step}, [out])
+    return finish({"output_path": str(out), "unit": "pixels of the image", "region": [x0, y0, x1, y1], "step": step}, [out])
 
 
 def main() -> int:

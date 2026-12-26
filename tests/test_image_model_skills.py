@@ -18,9 +18,11 @@ _DIRS = [str(_SKILLS / _name / "scripts") for _name in ("image-measure", "cad-cr
 _before = {n: sys.modules.pop(n) for n in ("_common",) if n in sys.modules}
 sys.path[:0] = _DIRS
 
+import _base  # noqa: E402
 import _box_solver  # noqa: E402
 import _common  # noqa: E402
 import _point_solver  # noqa: E402
+import _recess  # noqa: E402
 import _video as _video_module  # noqa: E402
 import _views as views_module  # noqa: E402
 import check_model  # noqa: E402
@@ -125,9 +127,9 @@ def test_snapping_to_image_edges_improves_the_shape(solved):
     assert max(r["error"].values()) < 1.0
 
 
-def _rounded_image(cam: np.ndarray, side: float, top: float) -> Image.Image:
+def _rounded_image(cam: np.ndarray, side: float, top: float, base=(0.0, 0.0)) -> Image.Image:
     a = np.full((_SIZE[1], _SIZE[0], 3), 170, np.uint8)
-    q = _box_solver.project(_box_solver._rounded(_SHAPE, side, top), cam, _FOCAL, _SIZE)
+    q = _box_solver.project(_box_solver._rounded(_SHAPE, side, top, base), cam, _FOCAL, _SIZE)
     cv2.fillConvexPoly(a, _box_solver._hull(q).round().astype(np.int32), (40, 40, 40))
     return Image.fromarray(a)
 
@@ -136,8 +138,59 @@ def _rounded_image(cam: np.ndarray, side: float, top: float) -> Image.Image:
 def test_rounding_is_measured_from_the_outline(solved, side, top):
     r = {**solved, "cams": {i: np.r_[c, 0.0] for i, c in _views().items()}, "shape": _SHAPE * [1.01, 0.99, 1.02, 1, 1, 1, 1, 1, 1], "focal": _FOCAL, "error": {}}
     got = _box_solver.fit_rounding(r, {i: _rounded_image(c, side, top) for i, c in _views().items()})
-    assert got == pytest.approx((side, top), abs=0.03)
+    assert got[:2] == pytest.approx((side, top), abs=0.03) and not got[2].any()
     assert r["shape"][:3] == pytest.approx(_SHAPE[:3], abs=0.02)
+
+
+def _base_scene(base: np.ndarray, answer) -> tuple[dict, dict, object]:
+    """台座付きの画像と、LLM の代わりに面ごとの答えを返す ask_images。"""
+    images = {i: _rounded_image(c, 0.1, 0.06, base) for i, c in _views().items()}
+    r = {"cams": {i: np.r_[c, 0.0] for i, c in _views().items()}, "shape": _SHAPE.copy(), "focal": _FOCAL, "error": {}}
+
+    def ask(shown, *_, **__):
+        return {n: answer(n, im.height) for n, im in shown.items()}, {}
+
+    return r, images, ask
+
+
+def test_a_narrower_base_is_found_and_measured(monkeypatch):
+    base = np.array([0.04, 0.07])
+    r, images, _ = _base_scene(base, None)
+
+    def ask_true(shown, *_, **__):
+        # 見せた面の順番は「よく見える順」なので、同じ計算で並べて正しい位置を答える。
+        rows = []
+        for i, cam in r["cams"].items():
+            for face in _base.FACES:
+                c = _base._corners(face, r["shape"])
+                flat, score = _base._flat(images[i], c, cam, _FOCAL)
+                if score >= _base._SEEN:
+                    rows.append((score, i, face, c))
+        out = {}
+        for n, (_, i, face, c) in enumerate(sorted(rows, key=lambda t: -t[0])[: len(shown)]):
+            y = []
+            for kind in ("wall", "desk"):
+                p = _box_solver.project(_box_solver._side_line(face, kind, r["shape"][:3], base).mean(0)[None], r["cams"][i], _FOCAL, _SIZE)
+                corners = np.float32(_box_solver.project(c, r["cams"][i], _FOCAL, _SIZE))
+                h = shown[n].height
+                m = cv2.getPerspectiveTransform(corners, np.float32([[0, 0], [1, 0], [1, h], [0, h]]))
+                y.append(float(cv2.perspectiveTransform(p[None].astype(np.float64), m)[0, 0, 1]))
+            out[n] = [("set_back", *y)] * 3
+        return out, {}
+
+    monkeypatch.setattr(_base, "ask_images", ask_true)
+    lines = _base.find_base(r, images, "box", None, False)
+    assert lines
+    got = _box_solver.fit_rounding(r, images, lines)
+    assert got[2] == pytest.approx(base, abs=0.015)
+    assert r["shape"][:3] == pytest.approx(_SHAPE[:3], abs=0.03)
+
+
+@pytest.mark.parametrize("yes", [0, 1])
+def test_one_face_alone_does_not_make_a_base(monkeypatch, yes):
+    r, images, ask = _base_scene(np.zeros(2), lambda n, h: [("set_back", h * 0.7, h * 0.8) if n < yes else ("straight", h * 0.8, h * 0.8)] * 3)
+    monkeypatch.setattr(_base, "ask_images", ask)
+    assert _base.find_base(r, images, "box", None, False) is None
 
 
 @pytest.mark.parametrize("height", [0.0, 0.2])
@@ -213,7 +266,18 @@ def _measured(**dims) -> dict:
         for i, c in _views().items()
     ]  # fmt: skip
     inset = {"name": "sensor", "x": 0, "y": 70, "width": 30, "depth": 25}
-    return {"shape": "box", "scale": "real", "match": "good", "rounding": {"side_edges": 8.0, "top_edges": 5.0}, "dimensions": base | dims, "insets": [inset], "views": views}
+    return {"object": "box", "shape": "box", "scale": "real", "match": "good", "rounding": {"side_edges": 8.0, "top_edges": 5.0}, "dimensions": base | dims, "insets": [inset], "views": views}
+
+
+def _with_images(m: dict, folder: Path) -> dict:
+    """測定結果 m のとおりの物が写った画像を作り、m に入れて返す。"""
+    body = check_model.body_points(m)
+    for v in m["views"]:
+        a = np.full((_SIZE[1], _SIZE[0], 3), 170, np.uint8)
+        cv2.fillConvexPoly(a, cv2.convexHull(check_model.project(body, v).round().astype(np.int32)), (60, 55, 50))
+        v["image"] = str(folder / f"view{v['number']}.png")
+        Image.fromarray(a).save(v["image"])
+    return m
 
 
 def _run_cad_script(module, argv: list[str], monkeypatch, capsys) -> tuple[int, dict | str]:
@@ -271,8 +335,10 @@ def test_face_image_is_flat_and_scaled_in_mm(tmp_path, monkeypatch, capsys, face
     code, r = _run_cad_script(grid_image, [str(number), "--measurement", str(path), "--face", face, "--output", str(out)], monkeypatch, capsys)
     assert code == 0, r
     a = np.array(Image.open(out)).astype(int)
+    flat, box, _ = grid_image.flatten(m, Image.fromarray(im), views_module.view_of(m, number), face)
+    edge = grid_image.draw_grid(flat, *box)[2]  # 数字を書いた白い余白
+    a = a[edge:-edge, edge:-edge]
     ys, xs = np.nonzero((a[..., 0] > 170) & (a[..., 1] < 110) & (a[..., 2] > 170))
-    _, box = grid_image.face_corners(m, face, 0.25)
     got = (box[0] + xs.mean() / a.shape[1] * (box[2] - box[0]), box[1] + ys.mean() / a.shape[0] * (box[3] - box[1]))
     want = {"top": (20, 60), "front": (20, 15), "right": (60, 15)}[face]
     assert got == pytest.approx(want, abs=1.0)
@@ -342,18 +408,18 @@ def test_free_point_needs_three_images_that_agree(tmp_path, monkeypatch, capsys,
 
 def test_cad_from_measurement_passes_and_a_wrong_model_fails(tmp_path, monkeypatch, capsys):
     good, wrong = tmp_path / "good.json", tmp_path / "wrong.json"
-    good.write_text(json.dumps(_measured()), encoding="utf-8")
+    good.write_text(json.dumps(_with_images(_measured(), tmp_path)), encoding="utf-8")
     wrong.write_text(json.dumps(_measured(height_rear=15.0, height_front=10.0)), encoding="utf-8")
     for p in (good, wrong):
         code, r = _run_cad_script(create_cad, [str(p), "--output", str(p.with_suffix(".step"))], monkeypatch, capsys)
         assert code == 0 and r["valid_solid"]
     code, r = _run_cad_script(check_model, [str(good.with_suffix(".step")), str(good)], monkeypatch, capsys)
-    assert code == 0 and r["result"] == "pass" and r["gap_percent"] <= 0.3
+    assert code == 0 and r["result"] == "pass" and r["gap_percent"] <= 0.6
     assert Path(r["output_path"]).is_file()
     stl = tmp_path / "good.stl"
     assert _run_cad_script(create_cad, [str(good), "--output", str(stl)], monkeypatch, capsys)[0] == 0
     code, r = _run_cad_script(check_model, [str(stl), str(good)], monkeypatch, capsys)
-    assert code == 0 and r["result"] == "pass" and r["gap_percent"] <= 0.3
+    assert code == 0 and r["result"] == "pass" and r["gap_percent"] <= 0.6
     code, r = _run_cad_script(check_model, [str(wrong.with_suffix(".step")), str(good)], monkeypatch, capsys)
     assert code == 0 and r["result"] == "fail"
 
@@ -450,7 +516,7 @@ def test_broken_or_missing_saved_answers_are_asked_again(monkeypatch, tmp_path):
     assert len(got[1]) == 6
 
 
-@pytest.mark.parametrize(("line", "stops"), [('{"i": 0, "text": "sorry"}', False), ('{"i": 0, "error": "connection refused"}', True), ("", True)])
+@pytest.mark.parametrize(("line", "stops"), [('{"i": 0, "text": "sorry"}', False), ('{"i": 0, "error": "APIError: model did not return valid JSON: line 1"}', False), ('{"i": 0, "error": "connection refused"}', True), ("", True)])
 def test_only_a_dead_connection_stops_the_run(monkeypatch, tmp_path, line, stops):
     monkeypatch.setattr(_common.subprocess, "run", lambda *_, **__: type("P", (), {"stdout": line, "stderr": ""}))
     if stops:
@@ -520,11 +586,24 @@ def test_reference_corners_are_matched_even_if_the_first_corner_changes():
 @pytest.mark.parametrize("change", [{"height_rear": 55.0, "height_front": 33.0}, {"depth": 132.0}, {"height_rear": 30.0, "height_front": 50.0}])
 def test_a_model_with_one_wrong_dimension_fails(tmp_path, monkeypatch, capsys, change):
     good, wrong = tmp_path / "good.json", tmp_path / "wrong.json"
-    good.write_text(json.dumps(_measured()), encoding="utf-8")
+    good.write_text(json.dumps(_with_images(_measured(), tmp_path)), encoding="utf-8")
     wrong.write_text(json.dumps(_measured(**change)), encoding="utf-8")
     assert _run_cad_script(create_cad, [str(wrong), "--output", str(tmp_path / "w.step")], monkeypatch, capsys)[0] == 0
     code, r = _run_cad_script(check_model, [str(tmp_path / "w.step"), str(good)], monkeypatch, capsys)
     assert code == 0 and r["result"] == "fail"
+
+
+def test_base_goes_from_measurement_to_cad_and_is_checked(tmp_path, monkeypatch, capsys):
+    with_base, plain = tmp_path / "base.json", tmp_path / "plain.json"
+    with_base.write_text(json.dumps(_with_images(_measured() | {"base": {"inset": 3.0, "height": 6.0}}, tmp_path)), encoding="utf-8")
+    plain.write_text(json.dumps(_measured()), encoding="utf-8")
+    for p in (with_base, plain):
+        assert _run_cad_script(create_cad, [str(p), "--output", str(p.with_suffix(".step"))], monkeypatch, capsys)[0] == 0
+    code, r = _run_cad_script(check_model, [str(with_base.with_suffix(".step")), str(with_base)], monkeypatch, capsys)
+    assert code == 0 and r["result"] == "pass", r
+    # 段を忘れたモデルは、輪郭のずれが小さくても不合格にする。
+    code, r = _run_cad_script(check_model, [str(plain.with_suffix(".step")), str(with_base)], monkeypatch, capsys)
+    assert code == 0 and r["result"] == "fail" and "base" in r["reason"]
 
 
 def test_measured_details_become_features(tmp_path, monkeypatch, capsys):
@@ -549,18 +628,101 @@ def test_measured_details_become_features(tmp_path, monkeypatch, capsys):
         assert code == 1 and message in err
 
 
-def test_model_edges_show_a_pocket_inside_the_outline():
-    m = _measured()
+def test_a_model_that_follows_a_wrong_measurement_fails(tmp_path, monkeypatch, capsys):
+    """測定が間違っていれば、測定どおりのモデルも、画像そのものとずれるので不合格になる。"""
+    true = _with_images(_measured(), tmp_path)
+    wrong = _measured(height_rear=60.0, height_front=36.0) | {"views": true["views"]}
+    path = tmp_path / "wrong.json"
+    path.write_text(json.dumps(wrong), encoding="utf-8")
+    assert _run_cad_script(create_cad, [str(path), "--output", str(tmp_path / "w.step")], monkeypatch, capsys)[0] == 0
+    code, r = _run_cad_script(check_model, [str(tmp_path / "w.step"), str(path)], monkeypatch, capsys)
+    assert code == 0 and r["result"] == "fail"
+    assert r["gap_to_measurement_percent"] < 0.3 < r["gap_percent"]
+
+
+def test_shading_follows_the_light_of_each_image_and_shows_a_missing_dent():
+    """光の向きが違っても、同じ形なら差は小さく、モデルに無いへこみの所だけ差が出る。"""
+    m = _measured(height_front=50.0)
+    spec = {"body": {"type": "box", **m["dimensions"]}, "side_edge_radius": 8, "top_edge_radius": 5}
+    dent = {"type": "pocket", "x": 0, "y": 60, "width": 50, "height": 50, "floor_width": 25, "floor_height": 25, "depth": 6}
+    plain, dented = ([np.array(q) for q in _mesh(create_cad.build(spec | {"features": f})[0])] for f in ([], [dent]))
     view = m["views"][0]
-    body = {"type": "box", "width": 100, "depth": 120, "height": 40}
-    count = []
-    for features in ([], [{"type": "pocket", "x": 0, "y": 60, "width": 30, "height": 20, "depth": 5}]):
-        v, t = create_cad.build({"body": body, "features": features})[0].val().tessellate(0.3)
-        count.append(check_model.feature_edges(np.array([p.toTuple() for p in v]), np.array(t), view))
-    rim = views_module.project(np.array([[-15.0, 50, 40], [15, 50, 40], [15, 70, 40], [-15, 70, 40]]), view)
-    ends = count[1].reshape(-1, 2)
-    assert len(count[1]) > len(count[0])
-    assert all(np.linalg.norm(ends - p, axis=1).min() < 0.5 for p in rim)
+    uv = check_model.project(plain[0], view)
+    half = float(np.ptp(uv, 0).max()) * 0.6
+    origin, k = (uv.min(0) + uv.max(0)) / 2 - half, check_model._SIDE / (2 * half)
+    for light in ((0.3, 0.2, 0.5), (-0.4, 0.3, 0.6)):
+        shown, normal = check_model.render(*dented, view, origin, k)
+        photo = np.full((check_model._SIDE, check_model._SIDE, 3), 150, np.uint8)
+        photo[shown >= 0] = np.clip(100 + 100 * normal[shown[shown >= 0]] @ light, 0, 255)[:, None]
+        same = check_model.shade(photo, shown, normal)[1]
+        other = check_model.shade(photo, *check_model.render(*plain, view, origin, k))[1]
+        assert np.abs(same).mean() < 0.005
+        assert np.abs(other).max() > 0.05 and np.abs(other).mean() > 2 * np.abs(same).mean()
+
+
+def _mesh(shape) -> tuple:
+    v, t = shape.val().tessellate(0.3)
+    return [p.toTuple() for p in v], t
+
+
+def test_a_dent_with_slopes_becomes_a_sloped_pocket():
+    slope = {"x": 1.0, "y": 70.0, "width": 50.0, "depth": 45.0}
+    m = _measured()
+    m["insets"][0] |= {"slope": slope, "sink": 4.0}
+    spec = create_cad.from_measurement(m)
+    pocket = spec["features"][0]
+    assert (pocket["width"], pocket["height"], pocket["floor_width"], pocket["floor_height"], pocket["depth"]) == (50.0, 45.0, 30, 25, 4.0)
+    with_slope = create_cad.build(spec)[0].val().Volume()
+    straight = create_cad.build(create_cad.from_measurement(_measured() | {"insets": [m["insets"][0] | {"slope": None}]}))[0].val().Volume()
+    assert with_slope < straight  # 斜面の分だけ多く削れる
+
+
+@pytest.mark.parametrize("heights", [{}, {"height_front": 50.0}])
+def test_a_model_without_the_slopes_seen_in_the_images_fails(heights):
+    m = _measured(**heights)
+    m["insets"][0] |= {"slope": {"x": 1.0, "y": 70.0, "width": 50.0, "depth": 45.0}, "sink": 4.0}
+    flat = m | {"insets": [m["insets"][0] | {"slope": None}]}
+    good, bad = ([np.array(q) for q in _mesh(create_cad.build(create_cad.from_measurement(q))[0])] for q in (m, flat))
+    assert check_model.slope_gaps(*good, m) == []
+    assert "slopes down" in check_model.slope_gaps(*bad, m)[0]
+    assert check_model.slope_gaps(*bad, flat) == []  # 画像に斜面が無ければ求めない
+
+
+@pytest.mark.parametrize(("seen", "found"), [((2, 3, 4), True), ((2,), False)])
+def test_slopes_need_more_than_half_of_the_images(monkeypatch, seen, found):
+    m = _measured()
+    images = {v["number"]: Image.new("RGB", _SIZE, (90, 90, 90)) for v in m["views"]}
+
+    def ask(shown, _what, _prompt, _schema, read, *_, **__):
+        out = {}
+        for i, im in shown.items():
+            bands = "dark" if i in seen else "none"
+            a = {"left": bands, "right": bands, "top": "none", "bottom": bands, "part": [300, 300, 700, 700], "all": [200, 300, 800, 800]}
+            out[i] = [read(a, [0, 0, *im.size])] * 3
+        return out, {}
+
+    monkeypatch.setattr(_recess, "ask_images", ask)
+    s = _recess.find_slope(m, images, m["insets"][0], "sensor", None, False)
+    assert (s is not None) == found
+    if found:
+        assert s["width"] > 30 and s["depth"] > 25
+
+
+@pytest.mark.parametrize("deep", [0.0, 6.0])
+def test_depth_of_a_dent_is_found_from_several_images(deep):
+    m = _measured(height_front=50.0)
+    part = m["insets"][0]
+    rng = np.random.default_rng(3)
+    texture = cv2.GaussianBlur(rng.uniform(0, 255, (300, 360)).astype(np.float32), (0, 0), 6)
+    texture = np.clip((texture - texture.mean()) * 6 + 120, 0, 255).astype(np.uint8)
+    x0, x1, y0, y1 = -25, 25, 45, 95
+    square = np.array([(x0, y0, 50 - deep), (x1, y0, 50 - deep), (x1, y1, 50 - deep), (x0, y1, 50 - deep)], float)
+    images = {}
+    for v in m["views"]:
+        matrix = cv2.getPerspectiveTransform(np.float32([[0, 0], [360, 0], [360, 300], [0, 300]]), np.float32(views_module.project(square, v)))
+        images[v["number"]] = Image.fromarray(cv2.warpPerspective(texture, matrix, _SIZE, borderValue=120)).convert("RGB")
+    got = _recess.find_sink(m, images, part)
+    assert got == pytest.approx(deep, abs=0.8) if deep else got is None
 
 
 @pytest.mark.parametrize(
@@ -581,3 +743,53 @@ def test_a_pocket_deeper_than_the_body_is_reported():
     pocket = {"type": "pocket", "x": 0, "y": 20, "width": 15, "height": 10, "depth": 25}
     _, warnings = create_cad.build({"body": {"type": "box", "width": 60, "depth": 40, "height": 20}, "features": [pocket]})
     assert "80%" in warnings[0]
+
+
+def test_a_poor_measurement_is_asked_again_once_and_the_better_one_is_used():
+    def result(good, error, name):
+        return {"good": good, "r": {"error": dict.fromkeys(range(4), error)}, "answers": {1: [name]}}
+
+    calls = []
+
+    def measure(results):
+        left = iter(results)
+
+        def run(again, earlier):
+            calls.append((again, earlier))
+            r = next(left)
+            if isinstance(r, Exception):
+                raise r
+            return r
+
+        return run
+
+    good, poor, worse = result(True, 0.3, "good"), result(False, 1.2, "poor"), result(False, 2.0, "worse")
+    assert measure_box._best_of_two(measure([good]), False) is good and calls == [(False, {})]
+    calls.clear()
+    assert measure_box._best_of_two(measure([poor, good]), False) is good
+    assert calls == [(False, {}), (True, {1: ["poor"]})]  # 前の答えも合わせて使う
+    assert measure_box._best_of_two(measure([poor, worse]), False) is poor
+    assert measure_box._best_of_two(measure([poor, ValueError("x")]), False) is poor
+    assert measure_box._best_of_two(measure([ValueError("x"), good]), False) is good
+    with pytest.raises(ValueError, match="second"):
+        measure_box._best_of_two(measure([ValueError("x"), ValueError("second")]), False)
+
+
+def test_cad_needs_to_know_where_the_sizes_come_from(tmp_path, monkeypatch, capsys):
+    """画像を見て推測しただけの寸法では作らせず、先に測るよう伝える。"""
+    spec = {"body": {"type": "box", "width": 33, "depth": 32, "height_rear": 10, "height_front": 7}}
+    path = tmp_path / "s.json"
+    argv = [str(path), "--output", str(tmp_path / "s.step")]
+    for extra in ({}, {"source": "estimated from images"}):
+        path.write_text(json.dumps(spec | extra), encoding="utf-8")
+        code, err = _run_cad_script(create_cad, argv, monkeypatch, capsys)
+        assert code != 0 and "measure_box.py" in err and not (tmp_path / "s.step").exists()
+    path.write_text(json.dumps(spec | {"source": "user"}), encoding="utf-8")
+    assert _run_cad_script(create_cad, argv, monkeypatch, capsys)[0] == 0
+
+
+def test_cad_from_a_poor_measurement_warns(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "m.json"
+    path.write_text(json.dumps(_measured() | {"match": "poor"}), encoding="utf-8")
+    code, r = _run_cad_script(create_cad, [str(path), "--output", str(tmp_path / "m.step")], monkeypatch, capsys)
+    assert code == 0 and "not reliable" in r["warnings"][0]

@@ -12,7 +12,7 @@ from pathlib import Path
 
 FACES = ("top", "bottom", "front", "rear", "left", "right")
 _KEYS = {
-    "box": ({"width", "depth"}, {"height", "height_rear", "height_front"}),
+    "box": ({"width", "depth"}, {"height", "height_rear", "height_front", "base"}),
     "cylinder": ({"diameter", "height"}, set()),
 }
 
@@ -52,17 +52,37 @@ def _pos(d: dict, key: str, where: str) -> float:
     return float(v)
 
 
+SOURCES = ("user", "drawing", "measurement")
+
+
+def check_source(spec: dict) -> None:
+    """手書きの寸法の出どころを確かめる。
+
+    小さいモデルは、手順書に「先に測る」とあっても、画像を見て推測した寸法をそのまま書くことがある。
+    """
+    if spec.get("source") not in SOURCES:
+        raise ValueError(
+            'the dimensions file has no "source". Where do the sizes come from? '
+            "If they were estimated by looking at images, they are wrong: do not use them. Run measure_box.py of the skill image-measure on the images, "
+            "and give its JSON file to create_cad.py as is. "
+            'Only if the user told you the sizes, add "source": "user" to the file; if they are written in a drawing, "source": "drawing"'
+        )
+
+
 def from_measurement(m: dict) -> dict:
     """image-measure の measure_box.py の結果を、このスキルの仕様にする。くぼみの深さは目安。"""
     dims = dict(m["dimensions"])
     w, low = dims["width"], min(dims["height_rear"], dims["height_front"])
     rounding = m.get("rounding") or {"side_edges": 0, "top_edges": 0}
-    features = [
-        {"type": "pocket", "name": p["name"], "face": "top", "x": p["x"], "y": p["y"], "width": p["width"], "height": p["depth"], "depth": round(min(0.03 * w, 0.3 * low), 2)}
-        for p in m.get("insets", [])
-    ]  # fmt: skip
+    features = []
+    for p in m.get("insets", []):
+        pocket = {"type": "pocket", "name": p["name"], "face": "top", "x": p["x"], "y": p["y"], "width": p["width"], "height": p["depth"]}
+        if s := p.get("slope"):  # まわりから斜めに下がっていて、部品はその底にある
+            pocket |= {"x": s["x"], "y": s["y"], "width": s["width"], "height": s["depth"], "floor_width": p["width"], "floor_height": p["depth"]}
+        features.append(pocket | {"depth": p.get("sink") or round(min(0.03 * w, 0.3 * low), 2)})
     return {
-        "body": {"type": "box", **dims},
+        "source": "measurement",
+        "body": {"type": "box", **dims, **({"base": m["base"]} if m.get("base") else {})},
         # 縦の角と同じ半径の丸みは CAD の丸み付けが失敗しやすいので、上の縁を少し小さくする。
         "side_edge_radius": rounding["side_edges"],
         "top_edge_radius": round(min(rounding["top_edges"], 0.9 * rounding["side_edges"]), 2),
@@ -96,7 +116,7 @@ def build(spec: dict):
     """仕様から CadQuery の形を作る。x=左右（中心 0）、y=後ろ 0 → 前、z=底 0 → 上。"""
     import cadquery as cq
 
-    _known(spec, {"body", "side_edge_radius", "top_edge_radius", "features"}, "the dimensions file")
+    _known(spec, {"source", "body", "side_edge_radius", "top_edge_radius", "features"}, "the dimensions file")
     body = spec.get("body")
     if not isinstance(body, dict) or body.get("type") not in _KEYS:
         raise ValueError(f"body.type must be one of {', '.join(_KEYS)}")
@@ -114,6 +134,13 @@ def build(spec: dict):
         hf = _size(body, "height_front", "body", body.get("height"))
         shape = cq.Workplane("YZ").polyline([(0, 0), (d, 0), (d, hf), (0, hr)]).close().extrude(w / 2, both=True)
         slope = cq.Vector(0, hr - hf, d)
+        if base := body.get("base"):  # 底の近くで一段細くなる台座
+            if not isinstance(base, dict):
+                raise ValueError('body.base must be like {"inset": 1, "height": 2}')
+            _known(base, {"inset", "height"}, "body.base")
+            inset, low = _size(base, "inset", "body.base"), _size(base, "height", "body.base")
+            if low >= min(hr, hf) or 2 * inset >= min(w, d):
+                raise ValueError("body.base: it is larger than the body")
         planes = {
             "top": lambda x, y: ((x, y, hr + (hf - hr) * y / d), (1, 0, 0), slope.toTuple()),
             "bottom": lambda x, y: ((x, y, 0), (1, 0, 0), (0, 0, -1)),
@@ -153,13 +180,19 @@ def build(spec: dict):
 
     if kind == "box":
         shape = fillet(shape, lambda s: s.edges("|Z"), "side_edge_radius")
+        if base:
+            r = max(0.0, (spec.get("side_edge_radius") or 0) - inset)
+            foot = cq.Workplane("XY").center(0, d / 2).rect(w - 2 * inset, d - 2 * inset).extrude(low)
+            if r > 0.01:
+                foot = foot.edges("|Z").fillet(min(r, 0.49 * (min(w, d) - 2 * inset)))
+            shape = shape.cut(cq.Workplane("XY").center(0, d / 2).rect(2 * w, 2 * d).extrude(low).cut(foot))
     shape = fillet(shape, lambda s: s.faces(cq.selectors.DirectionMinMaxSelector(slope, True)).edges(), "top_edge_radius")
 
     for n, f in enumerate(features, 1):
         where = f"features[{n}]"
         if not isinstance(f, dict) or f.get("type") not in ("pocket", "hole", "boss"):
             raise ValueError(f"{where}: type must be pocket, hole or boss")
-        _known(f, {"type", "name", "face", "x", "y", "width", "height", "diameter", "depth"}, where)
+        _known(f, {"type", "name", "face", "x", "y", "width", "height", "diameter", "depth", "floor_width", "floor_height"}, where)
         if f.get("face", "top") not in planes:
             raise ValueError(f"{where}: face must be one of {', '.join(planes)}")
         origin, xdir, normal = planes[f.get("face", "top")](_pos(f, "x", where), _pos(f, "y", where))
@@ -168,7 +201,15 @@ def build(spec: dict):
         through = f["type"] == "hole" and "depth" not in f
         depth = 2 * (w + d + shape.val().BoundingBox().zlen) if through else _size(f, "depth", where)
         outline = plane.circle(_size(f, "diameter", where) / 2) if "diameter" in f else plane.rect(_size(f, "width", where), _size(f, "height", where))
-        tool = outline.extrude(depth if f["type"] == "boss" else -depth)
+        if "floor_width" in f or "floor_height" in f:  # 縁から底へ斜めに下がるへこみ（底の方が小さい）
+            if f["type"] != "pocket" or "diameter" in f:
+                raise ValueError(f"{where}: floor_width and floor_height are only for a pocket with width and height")
+            floor = _size(f, "floor_width", where), _size(f, "floor_height", where)
+            if floor[0] > f["width"] or floor[1] > f["height"]:
+                raise ValueError(f"{where}: the floor must not be larger than the opening")
+            tool = outline.workplane(offset=-depth).rect(*floor).loft(combine=False)
+        else:
+            tool = outline.extrude(depth if f["type"] == "boss" else -depth)
         before = shape.val().Volume()
         if f["type"] == "boss":
             shape = shape.union(tool)
@@ -200,6 +241,7 @@ def run(args: argparse.Namespace) -> dict:
         raise ValueError("the dimensions file must be a JSON object")
     measured = data.get("shape") == "box" and "dimensions" in data
     spec = from_measurement(data) if measured else data
+    check_source(spec)
     if bool(args.details) != bool(args.feature):
         raise ValueError("give --details and --feature together")
     if args.details:
@@ -214,6 +256,8 @@ def run(args: argparse.Namespace) -> dict:
         spec_path = out.with_name(out.stem + "_spec.json")
         spec_path.write_text(json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8")
         files.append(spec_path)
+        if measured and data.get("match") != "good":
+            warnings.append("the measurement does not match the images well, so this model is not reliable. " + str(data.get("next_step") or "Measure again first"))
         if measured and data.get("scale") != "real":
             warnings.append(f"the size is not exact. scale: {data.get('scale')}")
     b = shape.val().BoundingBox()
@@ -221,7 +265,7 @@ def run(args: argparse.Namespace) -> dict:
     if len(files) > 1:
         result["spec_path"] = str(files[1])
     if measured:
-        result["estimated_only"] = [f"depth of {p['name']}" for p in data.get("insets", [])]
+        result["estimated_only"] = [f"depth of {p['name']} ({'calculated from the images, may be off by about 1 mm' if p.get('sink') else 'not measured'})" for p in data.get("insets", [])]
     if warnings:
         result["warnings"] = warnings
     memory: dict[str, str] = {}

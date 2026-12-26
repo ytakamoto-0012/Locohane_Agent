@@ -22,6 +22,9 @@ from _common import FOCAL, agree
 CORNERS = ("RL", "RR", "FR", "FL")
 POINT_LIMIT = 4.0  # 点のずれの上限（写っている物の大きさに対する %）
 IMAGE_LIMIT = 3.0  # 画像ごとのずれ（RMS）の上限（%）
+OUTER_PEAK = 0.6  # 外側の線とみなす強さ（いちばん強い線に対する比）
+LINE_LIMIT = 1.5  # 台座の線のずれの上限（%）。LLM の読みのばらつきはこれより小さい
+NO_BASE = np.zeros(2)
 NO_MARK = "the mark is not visible on the top face"
 
 
@@ -359,8 +362,8 @@ def snap(result: dict, images: dict[int, Image.Image], focal: float | None = Non
     return g
 
 
-def _rounded(g: np.ndarray, side: float, top: float) -> np.ndarray:
-    """縦の角を side、上の縁を top の半径で丸めた立体の表面の点（輪郭を求めるため）。"""
+def _rounded(g: np.ndarray, side: float, top: float, base: np.ndarray = NO_BASE) -> np.ndarray:
+    """縦の角を side、上の縁を top の半径で丸めた立体の表面の点（輪郭を求めるため）。base = 台座の (内側への引っ込み, 高さ)。"""
     d, hr, hf = g[:3]
     top = min(top, side)
     a = np.linspace(0, np.pi / 2, 6)
@@ -373,7 +376,8 @@ def _rounded(g: np.ndarray, side: float, top: float) -> np.ndarray:
         ])  # fmt: skip
 
     q = ring(0)
-    out = [np.c_[q, np.zeros(len(q))]]
+    foot = ring(base[0])
+    out = [np.c_[foot, np.zeros(len(foot))], np.c_[q, np.full(len(q), base[1])]]
     for t in a:
         q = ring(top * (1 - np.cos(t)))
         out.append(np.c_[q, hr + (hf - hr) * q[:, 1] / d - top * (1 - np.sin(t))])
@@ -393,8 +397,11 @@ def _hull_distance(p: np.ndarray, h: np.ndarray) -> np.ndarray:
     return near * np.where(inside, -1, 1)
 
 
-def _outline_points(gray: np.ndarray, k: float, scale: float, h: np.ndarray, half: float) -> np.ndarray:
-    """求めた輪郭 h の近くで、画像の明るさが最も急に変わる点。"""
+def _outline_points(gray: np.ndarray, k: float, scale: float, h: np.ndarray, half: float, outer: bool = False) -> np.ndarray:
+    """求めた輪郭 h の近くで、画像の明るさが最も急に変わる点。
+
+    outer: いちばん強い線ではなく、はっきりした線のうち外側のものを選ぶ（台座があると、輪郭のすぐ内側に壁の下端の強い線があるため）。
+    """
     c = np.vstack([h, h[:1]])
     length = np.r_[0, np.cumsum(np.linalg.norm(np.diff(c, axis=0), axis=1))]
     u = np.linspace(0, length[-1], 121)[:-1]
@@ -407,58 +414,126 @@ def _outline_points(gray: np.ndarray, k: float, scale: float, h: np.ndarray, hal
     slope = cv2.GaussianBlur(np.abs(np.gradient(v, axis=1)).astype(np.float32), (0, 0), sigmaX=1, sigmaY=1.5)
     slope *= np.exp(-((offsets / half) ** 2)).astype(np.float32)
     j = slope.argmax(1)
+    if outer:
+        peak = np.zeros(slope.shape, bool)
+        peak[:, 1:-1] = (slope[:, 1:-1] >= slope[:, :-2]) & (slope[:, 1:-1] >= slope[:, 2:])
+        peak &= slope >= OUTER_PEAK * slope.max(1, keepdims=True)
+        outward = ((p - h.mean(0)) * normal).sum(1) > 0
+        last = slope.shape[1] - 1 - peak[:, ::-1].argmax(1)
+        j = np.where(peak.any(1), np.where(outward, last, peak.argmax(1)), j)
     ok = (j > 0) & (j < 40) & (slope.max(1) / (np.median(slope, 1) + 0.004) > 1.8)
     return (p + offsets[j][:, None] * scale * normal)[ok]
 
 
-def fit_rounding(result: dict, images: dict[int, Image.Image]) -> tuple[float, float]:
-    """角の丸い立体の輪郭が画像に合うように、丸み・寸法・カメラを同時に動かす。result を更新し、(縦の角, 上の縁) の半径を返す。
+def _side_line(face: str, kind: str, g: np.ndarray, base: np.ndarray) -> np.ndarray:
+    """側面の下の線の両端。wall = 壁の下端、desk = 台座が机に接する線。"""
+    e, z = (0.0, base[1]) if kind == "wall" else (base[0], 0.0)
+    if face in ("front", "rear"):
+        y = g[0] - e if face == "front" else e
+        return np.array([(-0.4, y, z), (0.4, y, z)])
+    x = (e - 0.5) * (1 if face == "left" else -1)
+    return np.array([(x, 0.1 * g[0], z), (x, 0.9 * g[0], z)])
 
+
+def fit_rounding(result: dict, images: dict[int, Image.Image], lines: list[tuple] | None = None, without: int | None = None) -> tuple[float, float, np.ndarray]:
+    """角の丸い立体の輪郭が画像に合うように、丸み・台座・寸法・カメラを同時に動かす。
+
+    result を更新し、(縦の角の半径, 上の縁の半径, 台座の (引っ込み, 高さ)) を返す。
     角が丸いと「角の点」は画像に写っていないので、点ではなく輪郭（投影した表面の凸包）で合わせる。
+    lines は _base.find_base が読んだ線。1 枚ずつの読みは参考値なので、弱い重みで全画像の輪郭と一緒に合わせる。
+
+    Args:
+        lines: None なら台座の無い形として求める。
+        without: この画像を外して求める（ばらつきの見積もり用）。result は書き換えない。
     """
-    ids = list(result["cams"])
+    ids = [i for i in result["cams"] if i != without]
     view = _views(result, images, ids)
     focal = {i: float(result["focal"] * np.exp(result["cams"][i][6])) for i in ids}
     first = {i: result["cams"][i][:6].copy() for i in ids}
     g0 = result["shape"][:3].copy()
-    x = np.r_[g0, 0.08, 0.05, 0.0, np.concatenate([first[i] for i in ids])]
-    low = np.r_[[0.02] * 3, 0.005, 0.002, -0.2, np.full(6 * len(ids), -np.inf)]
-    high = np.r_[[50.0] * 3, min(0.4, 0.45 * g0[0]), min(0.25, 0.8 * g0[1:3].min()), 0.2, np.full(6 * len(ids), np.inf)]
+    m = 8 if lines else 6  # カメラより前にある変数の数
+    lines = [t for t in lines or [] if t[0] in ids]
+    # 台座があると、底まで真っすぐな箱として求めたここまでの形とカメラは偏っているので、大きく動けるようにする。
+    loose = 10.0 if m == 8 else 1.0
+    head = np.r_[g0, 0.08, 0.05, 0.0, [0.04, 0.04][: m - 6]]
+    corners = {i: {n: p for n, p in result.get("points", {}).get(i, {}).items() if n[0] == "t"} for i in ids}
+    x = np.r_[head, np.concatenate([first[i] for i in ids])]
+    low = np.r_[[0.02] * 3, 0.005, 0.002, -0.2, [0.0, 0.0][: m - 6], np.full(6 * len(ids), -np.inf)]
+    high = np.r_[[50.0] * 3, min(0.4, 0.45 * g0[0]), min(0.25, 0.8 * g0[1:3].min()), 0.2, [0.2, 0.5 * g0[1:3].min()][: m - 6], np.full(6 * len(ids), np.inf)]
+
+    def solid(x: np.ndarray) -> np.ndarray:
+        return _rounded(x[:3], x[3], x[4], x[6:8] if m == 8 else NO_BASE)
 
     def outline(x: np.ndarray, n: int, body: np.ndarray) -> np.ndarray:
         i = ids[n]
-        return _hull(project(body, x[6 + 6 * n :][:6], focal[i] * np.exp(x[5]), images[i].size))
+        return _hull(project(body, x[m + 6 * n :][:6], focal[i] * np.exp(x[5]), images[i].size))
 
-    for half in (0.03, 0.025, 0.02, 0.015):
-        body = _rounded(x[:3], x[3], x[4])
-        seen = [_outline_points(*view[i], outline(x, n, body), half) for n, i in enumerate(ids)]
+    def off_lines(x: np.ndarray, n: int) -> np.ndarray:
+        i, out = ids[n], []
+        for _, face, kind, seen in (t for t in lines if t[0] == i):
+            a, b = project(_side_line(face, kind, x[:3], x[6:8]), x[m + 6 * n :][:6], focal[i] * np.exp(x[5]), images[i].size)
+            d = (b - a) / max(float(np.linalg.norm(b - a)), 1e-6)
+            out.append(((seen - a) @ [-d[1], d[0]]) / view[i][2] * 50)
+        return np.concatenate(out) if out else np.zeros(0)
+
+    def off_corners(x: np.ndarray, n: int) -> np.ndarray:
+        """LLM が答えた上面の角とのずれ。弱い重みで残し、背景の線など別の輪郭に合うのを防ぐ。"""
+        i = ids[n]
+        if not corners[i]:
+            return np.zeros(0)
+        p = project(_xyz(list(corners[i]), np.r_[x[:3], 0, 0]), x[m + 6 * n :][:6], focal[i] * np.exp(x[5]), images[i].size)
+        return ((p - np.array(list(corners[i].values()))) / view[i][2] * 10).ravel()
+
+    if lines:
+        # 真っすぐな箱として合わせた形は、本体の下端を机との境目と取り違えていることがある。
+        # 輪郭を探す前に、LLM が面ごとに読んだ線と上面の角だけに合わせて、出発点を決め直す。
+        def start(x: np.ndarray) -> np.ndarray:
+            out = [(x[:3] - g0) / 0.5, (x[3:5] - head[3:5]) / 0.01, [x[5] / 0.02], (x[6:8] - 0.04) / 0.1]
+            for n, i in enumerate(ids):
+                out += [off_lines(x, n) * 2, off_corners(x, n), (x[m + 6 * n :][:6] - first[i]) / 0.1]
+            return np.concatenate(out)
+
+        x = least_squares(start, np.clip(x, low, high), bounds=(low, high), loss="soft_l1", x_scale="jac", max_nfev=30).x
+        g0, first = x[:3].copy(), {i: x[m + 6 * n :][:6].copy() for n, i in enumerate(ids)}
+    for half in (*((0.06, 0.045) if m == 8 else ()), 0.03, 0.025, 0.02, 0.015):
+        body = solid(x)
+        seen = [_outline_points(*view[i], outline(x, n, body), half, m == 8) for n, i in enumerate(ids)]
 
         def res(x: np.ndarray) -> np.ndarray:
-            body = _rounded(x[:3], x[3], x[4])
-            out = [(x[:3] - g0) / 0.03, (x[3:5] - [0.08, 0.05]) / 0.1, [x[5] / 0.02]]
+            body = solid(x)
+            out = [(x[:3] - g0) / (0.03 * loose), (x[3:5] - [0.08, 0.05]) / 0.1, [x[5] / 0.02], (x[6:m] - 0.04) / 0.1]
             for n, i in enumerate(ids):
-                c = x[6 + 6 * n :][:6]
+                c = x[m + 6 * n :][:6]
                 out.append(_hull_distance(seen[n], outline(x, n, body)) / view[i][2] * 50 if len(seen[n]) else np.zeros(0))
-                out.append((c - first[i]) / [0.02, 0.02, 0.02, 0.05, 0.05, 0.05])
+                out.append((c - first[i]) / (np.array([0.02, 0.02, 0.02, 0.05, 0.05, 0.05]) * loose))
+                out += [off_lines(x, n) * 2, off_corners(x, n)]
             return np.concatenate(out)
 
         # 画像ごとのカメラは他の画像の残差に効かないので、その分の計算を省く。
-        sparse = lil_matrix((6 + sum(len(s) + 6 for s in seen), len(x)), dtype=int)
-        sparse[:, :6] = 1
-        row = 6
-        for n, s in enumerate(seen):
-            sparse[row : row + len(s) + 6, 6 + 6 * n : 12 + 6 * n] = 1
-            row += len(s) + 6
+        rows = [len(s) + 6 + 3 * sum(t[0] == i for t in lines) + 2 * len(corners[i]) for i, s in zip(ids, seen)]
+        sparse = lil_matrix((m + sum(rows), len(x)), dtype=int)
+        sparse[:, :m] = 1
+        row = m
+        for n, size in enumerate(rows):
+            sparse[row : row + size, m + 6 * n : m + 6 + 6 * n] = 1
+            row += size
         x = least_squares(res, np.clip(x, low, high), bounds=(low, high), loss="soft_l1", f_scale=0.5, x_scale="jac", jac_sparsity=sparse, max_nfev=12).x
-    body = _rounded(x[:3], x[3], x[4])
+    found = float(x[3]), float(min(x[3], x[4])), x[6:8].copy() if m == 8 else NO_BASE
+    if without is not None:
+        return *found[:2], x[:3]
+    body = solid(x)
     for n, i in enumerate(ids):
-        p = _outline_points(*view[i], outline(x, n, body), 0.03)
+        # 合わせ込みより広い範囲で探す。狭いと、別の線に合ってしまった画像でもずれが小さく見える。
+        p = _outline_points(*view[i], outline(x, n, body), 0.05, m == 8)
         if len(p) >= 15:
             result["error"][i] = float(np.abs(_hull_distance(p, outline(x, n, body))).mean() / view[i][2] * 100)
-        result["cams"][i] = np.r_[x[6 + 6 * n :][:6], result["cams"][i][6]]
+        # 輪郭が本体の下端など別の線に合っていれば、LLM が面で読んだ線から離れるので、そのずれを使う。
+        if len(off := np.abs(off_lines(x, n)) * 2) and np.median(off) > LINE_LIMIT:
+            result["error"][i] = max(result["error"][i], float(np.median(off)))
+        result["cams"][i] = np.r_[x[m + 6 * n :][:6], result["cams"][i][6]]
     result["shape"] = np.r_[x[:3], result["shape"][3:]]
     result["focal"] = float(result["focal"] * np.exp(x[5]))
-    return float(x[3]), float(min(x[3], x[4]))
+    return found
 
 
 def add_by_shape(result: dict, answers: dict[int, list[dict]], sizes: dict[int, tuple[int, int]], zoom: dict[int, float] | None = None) -> None:

@@ -22,10 +22,12 @@ A video works too: its frames are turned into images. "3 or more" images below c
 | Lengths on a flat surface with an A4 sheet, card, etc. of known size on it | 1 | `measure_plane.py` |
 
 - On success: one line of JSON on stdout, exit code 0. On failure: the reason on stderr, non-zero exit code.
-- It takes about 30 seconds per image. The answers are saved, so running the same command again is quick
+- `measure_box.py` takes 5 to 10 minutes for 6 images. Start it with `run_script_background`: `run_script` stops it halfway.
+  The other scripts take about 30 seconds per image. The answers are saved, so running the same command again is quick
   and continues from where it stopped.
 - Write every description in English, short, and by what can be seen (color, position, printed text).
-- `--output` is an absolute path ending with `.json`.
+- `--output` is an absolute path ending with `.json`, in the folder `write_dir` that `check_work_dir_status` returns.
+  Other files are saved next to it. The folder of the images may not be writable.
 
 ## Step 1: look at the images
 
@@ -62,9 +64,17 @@ python measure_box.py "C:\work\1.jpg" "C:\work\2.jpg" "C:\work\3.jpg" --object "
 | `--ask-again` | No | Ignore the saved answers and ask the LLM again |
 
 Output: `dimensions` (`width`, `depth`, `height_rear`, `height_front`), `rounding` (radius of the vertical edges and
-of the edges around the top), `insets` (`x` from the center line,
-`y` from the rear edge, `width`, `depth`), `plus_minus` (how far the values may be off), `match`,
-`error_percent`, `images_not_used`, `overlay_path`.
+of the edges around the top), `base` (only when the object stands on a narrower base: `inset` = how far it is set back
+on each side, `height`), `insets` (`x` from the center line, `y` from the rear edge, `width`, `depth`),
+`plus_minus` (how far the values may be off), `match`, `error_percent`, `images_not_used`, `overlay_path`,
+`grid_paths` (each face seen from the front with a grid in mm).
+
+An inset may also have:
+- `slope`: the surface around it slopes down to it. `x`, `y`, `width`, `depth` are the outer edge of the slope.
+- `sink`: how deep it lies below the top face, in mm. It may be off by about 1 mm, and the size of `slope` by about 3 mm. Without `sink`, no depth was found.
+
+To find small steps, slopes and other details, look at the images in `grid_paths` with `analyze_image`, one at a time.
+Ask what is there ("Is there a bright or dark band along an edge?") and read the position from the grid.
 
 ### measure_details.py
 
@@ -81,7 +91,8 @@ python measure_details.py "C:\work\adapter.json" --face top --part "logo: white 
 - Output: `parts` (center `x`, `y` or `z`, then `width`, `depth` or `height`, in mm), `points` (`x`, `y`, `z`),
   `not_found` with the reason, `overlay_path` (the face seen from the front with a mm grid and the measured boxes).
   `x` is from the center line, `y` from the rear edge, `z` from the desk.
-- Depths of recesses and heights of raised parts are not in the output. Ask the user for them, or say they are estimates.
+- Depths of recesses and heights of raised parts are not in this output. For a square part on the top face, `measure_box.py`
+  with `--inset` gives an estimate (`sink`). Otherwise ask the user for them, or say they are estimates.
 - To put the parts into a CAD model, give this JSON to `create_cad.py` of `cad-create` with `--details`.
 
 ### measure_points.py
@@ -109,7 +120,7 @@ python measure_plane.py "C:\work\desk.jpg" --reference "white A4 paper" --refere
 ## Step 3: check the result
 
 1. If `overlay_path` is in the output, look at it with `analyze_image`. The lines must lie on the edges of the object.
-2. If `match` is `poor`, or the lines are off, run it again with a clearer `--object` / `--mark` and `--ask-again`.
+2. If `match` is `poor` (the script has already asked twice by itself; follow `next_step`), or the lines are off, run it again with a clearer `--object` / `--mark` and `--ask-again`.
    If it is still poor, show the user the overlay and `images_not_used`, and ask for more images
    (from diagonally above, the whole object in the image, bright, not blurred).
 3. If `scale` starts with `unknown`, the ratios are right but the size is not. Ask the user for ONE real length,
@@ -127,8 +138,8 @@ python grid_image.py 2 --measurement "C:\work\adapter.json" --face top --output 
 - `2` is the image number. With `--face`, the face is shown from the front with a grid in mm. Without `--face`, the image is
   shown with a grid in image pixels. A plain image path works too: `python grid_image.py "C:\work\1.jpg" --output "C:\work\grid.png"`
   (`--region LEFT TOP RIGHT BOTTOM` enlarges a part).
-- Use it to see what is there and where, and to show the user. Numbers read from the grid by eye are rough:
-  call them estimates.
+- Use it to see what is there and where, and to show the user. The numbers are in the white margin; `step` in the output is
+  the distance between two lines. Values read from the grid are estimates: read them in 2 or more images and compare.
 - Image pixels become mm with `locate_points.py`. Give the same point in 2 or more images, or 1 image and the plane it is on
   (`top`, `front`, `rear`, `left`, `right`, `desk`, `center`, or like `z=5`):
 

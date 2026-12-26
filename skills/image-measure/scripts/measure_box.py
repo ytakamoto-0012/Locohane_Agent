@@ -10,16 +10,22 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from typing import Callable
 
 import cv2
 import numpy as np
 from PIL import Image
 
+import _base
 import _box_solver
+import _recess
 from _common import MAYBE_POINT, QUAD, agree, ask_images, finish, load_images, main, named, quad_to_pixels, split_focal, tmp_dir, to_pixels
+from grid_image import draw_grid, flatten
 
 
-EDGE_LIMIT = 1.5  # 画像の稜線とのずれの上限（物の大きさに対する %）。形が違うと 2 % を超える
+BASE_ERROR = 0.03  # 台座がある物の高さの誤差の見込み（幅に対する比）
+NEXT_STEP = "The dimensions are not reliable yet. Do not make a CAD model from them. Run the same command again with a clearer --object and --mark and with --ask-again. If it is still poor, tell the user and ask for more images"
+EDGE_LIMIT = 0.85  # 画像の輪郭とのずれの上限（物の大きさに対する %）。1 枚でも超えたら、形かカメラの位置が違う
 
 
 def _point_question(obj: str, mark: str, insets: list[str]) -> tuple[str, dict]:
@@ -48,25 +54,51 @@ def _point_question(obj: str, mark: str, insets: list[str]) -> tuple[str, dict]:
     return "\n".join(lines), {"type": "object", "properties": props, "required": list(props)}
 
 
+def _corner(name: str, g: np.ndarray, base: np.ndarray) -> np.ndarray:
+    """角の座標。b = 壁の下端、f = 台座の底。"""
+    p = _box_solver._xyz(["b" + name[1:] if name[0] == "f" else name], g)
+    if name[0] == "b":
+        p[0, 2] = base[1]
+    elif name[0] == "f":
+        p[0, :2] -= base[0] * np.array([np.sign(p[0, 0]), 1.0 if p[0, 1] > 0 else -1.0])
+    return p
+
+
+def write_grids(images: dict[int, Image.Image], m: dict, out: Path) -> dict[str, str]:
+    """面ごとに、いちばんよく見える画像を真正面から見た向きに直し、mm の目盛りを付けて保存する。{面: パス}"""
+    files = {}
+    for face in ("top", "front", "rear", "left", "right"):
+        flat, box, seen = max((flatten(m, images[v["number"]], v, face) for v in m["views"]), key=lambda t: t[2])
+        if seen < 0.3:
+            continue
+        path = out.with_name(f"{out.stem}_grid_{face}.png")
+        draw_grid(flat, *box)[0].save(path)
+        files[face] = str(path)
+    return files
+
+
 def write_overlay(images: dict[int, Image.Image], r: dict, path: Path) -> None:
     """求めた形の線を画像に重ねた一覧画像（緑=外形、黄=くぼみ、赤=後ろの上の辺）。"""
     g = r["shape"]
     c = _box_solver.CORNERS
     edges = [("t" + c[k], "t" + c[(k + 1) % 4]) for k in range(4)] + [("b" + c[k], "b" + c[(k + 1) % 4]) for k in range(4)]
     edges += [("t" + n, "b" + n) for n in c]
+    base = r["base"]
+    if base.any():
+        edges += [("f" + c[k], "f" + c[(k + 1) % 4]) for k in range(4)]
     for n in range((len(g) - 5) // 4):
         edges += [(f"i{n}{c[k]}", f"i{n}{c[(k + 1) % 4]}") for k in range(4)]
     tiles = []
     for i in sorted(r["cams"]):
         cam, size = r["cams"][i], images[i].size
-        ends = {n: _box_solver.project(_box_solver._xyz([n], g), cam, r["focal"] * np.exp(cam[6]), size)[0] for e in edges for n in e}
+        ends = {n: _box_solver.project(_corner(n, g, base), cam, r["focal"] * np.exp(cam[6]), size)[0] for e in edges for n in e}
         hidden = _box_solver._hidden_bottoms(g, cam)
         q = np.array(list(ends.values()))
         mid, half = (q.min(0) + q.max(0)) / 2, float(np.ptp(q, 0).max()) * 0.65
         box = [int(mid[0] - half), int(mid[1] - half), int(mid[0] + half), int(mid[1] + half)]
         a = np.array(images[i].crop(box).resize((640, 640), Image.LANCZOS))
         for p, s in edges:
-            if p in hidden or s in hidden:
+            if {"b" + p[1:], "b" + s[1:]} & hidden and "t" not in (p[0], s[0]) or p in hidden or s in hidden:
                 continue
             color = (255, 220, 0) if p[0] == "i" else (255, 60, 60) if {p, s} == {"tRL", "tRR"} else (0, 255, 90)
             u, v = (((ends[n] - box[:2]) * 640 / (2 * half)).round().astype(int).tolist() for n in (p, s))
@@ -129,6 +161,72 @@ def width_from_reference(images: dict, r: dict, reference: str, mm: float, tmp: 
     return mm / mid, float(np.ptp(lengths) / mid) if len(lengths) > 1 else float("nan")
 
 
+def _rank(m: dict) -> tuple:
+    """測定の良さ。合う画像の輪郭とのずれが小さいほど良い。"""
+    e = list(m["r"]["error"].values())
+    return m["good"], len(e) >= 3, -max(e, default=100.0)
+
+
+def _best_of_two(measure: Callable[[bool, dict], dict], again: bool) -> dict:
+    """measure(聞き直すか, 前の答え) の結果。画像に合わないときは 1 回だけ聞き直し、良い方を返す。
+
+    LLM の答えは聞くたびに少し違う。測り直すかどうかを小さいモデルに判断させると、合わないまま先へ進むことがある。
+    """
+    try:
+        first = measure(again, {})
+    except ValueError:
+        return measure(True, {})
+    if first["good"]:
+        return first
+    try:
+        second = measure(True, first["answers"])
+    except ValueError:
+        return first
+    return max(first, second, key=_rank)
+
+
+def _measure(args: argparse.Namespace, images: dict, sizes: dict, insets: list, focal: float | None, zoom: dict, question: tuple, again: bool, earlier: dict) -> dict:
+    """LLM に位置を聞き、全画像に合う形を求める。earlier は前に聞いた答え。"""
+    read, prompt, schema = question
+    answers, dropped = ask_images(images, args.object, prompt, schema, read, tmp_dir(), again)
+    for i, a in earlier.items():  # 前に聞いた答えも合わせて多数決を取る
+        answers[i] = answers.get(i, []) + a
+        dropped.pop(i, None)
+    points = {}
+    for i, a in answers.items():
+        pts, why = _box_solver.agreed_points(a)
+        if why:
+            dropped[i] = why
+        else:
+            points[i] = pts
+    if len(points) < 2:
+        raise ValueError("the shape could not be worked out. Images not used: " + json.dumps(dropped, ensure_ascii=False))
+    for n, (name, _) in enumerate(insets):
+        if sum(sum(q.startswith(f"i{n}") for q in p) >= 3 for p in points.values()) < 2:
+            raise ValueError(f"--inset {name!r} was found in fewer than 2 images. Describe it in other words, or leave it out")
+    r = _box_solver.solve(points, sizes, len(insets), focal, zoom)
+    r["dropped"] = {**dropped, **r["dropped"]}
+    solid = list(r["cams"])
+    _box_solver.add_by_shape(r, {i: a for i, a in answers.items() if i in r["dropped"]}, sizes, zoom)
+    g = _box_solver.snap(r, images, focal, zoom=zoom)
+    # ここまでの形は、底まで真っすぐな箱と仮定した参考値。面を真正面に直した画像で下の縁を LLM に見せ、台座があれば形に加える。
+    lines = _base.find_base(r, images, args.object, tmp_dir(), again)
+    # 画像を 1 枚ずつ外しても同じ寸法になるかで、信頼できる幅を見積もる。
+    others = []
+    if len(r["cams"]) >= 3:
+        others = [_box_solver.fit_rounding(r, images, lines, i)[2] if lines else _box_solver.snap(r, images, focal, without=i, zoom=zoom)[:3] for i in solid]
+
+    side, top, r["base"] = _box_solver.fit_rounding(r, images, lines)
+    spread = np.abs(np.array(others) - (r["shape"] if lines else g)[:3]).max(0) if others else None
+
+    if spread is not None and lines:
+        # 台座の高さは、せり出した壁に隠れて見えにくく、画像を 1 枚外したときの差より大きくずれることがある。
+        spread[1:] = np.maximum(spread[1:], BASE_ERROR)
+    worst = float(spread.max()) if spread is not None else 1.0
+    good = len(r["error"]) >= 3 and max(r["error"].values()) <= EDGE_LIMIT and worst <= 0.06
+    return {"r": r, "side": side, "top": top, "lines": lines, "spread": spread, "good": good, "answers": answers}
+
+
 def run(args: argparse.Namespace) -> dict:
     out = Path(args.output).resolve()
     if out.suffix.lower() != ".json":
@@ -157,29 +255,8 @@ def run(args: argparse.Namespace) -> dict:
         }
 
     prompt, schema = _point_question(args.object, args.mark, [t for _, t in insets])
-    answers, dropped = ask_images(images, args.object, prompt, schema, read, tmp_dir(), args.ask_again)
-    points = {}
-    for i, a in answers.items():
-        pts, why = _box_solver.agreed_points(a)
-        if why:
-            dropped[i] = why
-        else:
-            points[i] = pts
-    if len(points) < 2:
-        raise ValueError("the shape could not be worked out. Images not used: " + json.dumps(dropped, ensure_ascii=False))
-    for n, (name, _) in enumerate(insets):
-        if sum(sum(q.startswith(f"i{n}") for q in p) >= 3 for p in points.values()) < 2:
-            raise ValueError(f"--inset {name!r} was found in fewer than 2 images. Describe it in other words, or leave it out")
-    r = _box_solver.solve(points, sizes, len(insets), focal, zoom)
-    r["dropped"] = {**dropped, **r["dropped"]}
-    solid = list(r["cams"])
-    _box_solver.add_by_shape(r, {i: a for i, a in answers.items() if i in r["dropped"]}, sizes, zoom)
-    g = _box_solver.snap(r, images, focal, zoom=zoom)
-    # 画像を 1 枚ずつ外しても同じ寸法になるかで、信頼できる幅を見積もる。
-    others = [_box_solver.snap(r, images, focal, without=i, zoom=zoom) for i in solid] if len(r["cams"]) >= 3 else []
-    spread = np.abs(np.array(others) - g).max(0) if others else None
-
-    side, top = _box_solver.fit_rounding(r, images)
+    best = _best_of_two(lambda again, earlier: _measure(args, images, sizes, insets, focal, zoom, (read, prompt, schema), again, earlier), args.ask_again)
+    r, side, top, lines, spread = (best[k] for k in ("r", "side", "top", "lines", "spread"))
     g = r["shape"]
 
     width, scale = args.width_mm, "real"
@@ -196,8 +273,6 @@ def run(args: argparse.Namespace) -> dict:
         for n, (name, _) in enumerate(insets)
     ]
     mean = float(np.mean(list(r["error"].values())))
-    worst = float(spread[:3].max()) if spread is not None else 1.0
-    good = len(r["error"]) >= 3 and mean <= EDGE_LIMIT and worst <= 0.06
     out.parent.mkdir(parents=True, exist_ok=True)
     overlay = out.with_name(out.stem + "_overlay.png")
     write_overlay(images, r, overlay)
@@ -208,9 +283,11 @@ def run(args: argparse.Namespace) -> dict:
         "scale": scale,
         "dimensions": dims,
         "rounding": {"side_edges": round(side * width, 2), "top_edges": round(top * width, 2)},
+        **({"base": {"inset": round(float(r["base"][0]) * width, 2), "height": round(float(r["base"][1]) * width, 2)}} if lines else {}),
         "insets": parts,
         "plus_minus": {k: round(float(spread[n]) * width, 2) for k, n in keys.items()} if spread is not None else None,
-        "match": "good" if good else "poor",
+        "match": "good" if best["good"] else "poor",
+        **({} if best["good"] else {"next_step": NEXT_STEP}),
         "error_percent": {"all": round(mean, 1), **{f"image {i}": round(e, 1) for i, e in sorted(r["error"].items())}},
         "images_not_used": {f"image {i}": why for i, why in sorted(r["dropped"].items())},
     }
@@ -226,8 +303,16 @@ def run(args: argparse.Namespace) -> dict:
         }
         for i, cam in sorted(r["cams"].items())
     ]
-    out.write_text(json.dumps({**result, "views": views}, ensure_ascii=False, indent=2), encoding="utf-8")
-    return finish({"output_paths": [str(out), str(overlay)], "overlay_path": str(overlay), **result}, [out, overlay])
+    saved = {**result, "views": views}
+    for part, (_, what) in zip(parts, insets):
+        if sink := _recess.find_sink(saved, images, part):
+            part["sink"] = sink
+        if slope := _recess.find_slope(saved, images, part, what, tmp_dir(), args.ask_again):
+            part["slope"] = slope
+    out.write_text(json.dumps(saved, ensure_ascii=False, indent=2), encoding="utf-8")
+    grids = write_grids(images, saved, out)
+    paths = [out, overlay, *map(Path, grids.values())]
+    return finish({"output_paths": [str(p) for p in paths], "overlay_path": str(overlay), "grid_paths": grids, **result}, paths)
 
 
 if __name__ == "__main__":

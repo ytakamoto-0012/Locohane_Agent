@@ -101,10 +101,10 @@ def measure_parts(m: dict, images: dict[int, Image.Image], face: str, parts: dic
         }
         if best.sum() < 2:
             found[name]["warning"] = "only 1 image gives this position. Check it in the overlay"
-    picture = flat[order[0]][0]
-    draw_grid(picture, x0, y0, x1, y1)
+    picture, _, edge = draw_grid(flat[order[0]][0], x0, y0, x1, y1)
     d = ImageDraw.Draw(picture)
     for name, b in boxes.items():
+        b = b + edge
         d.rectangle(b.tolist(), outline=(255, 40, 40), width=4)
         d.text((b[0] + 6, b[1] + 6), name, (255, 40, 40), stroke_width=2, stroke_fill=(255, 255, 255))
     return found, missing, picture

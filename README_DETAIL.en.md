@@ -514,7 +514,7 @@ Locohane/
 │   ├── excel-render/        # rendering Excel sheets as images
 │   ├── image-measure/       # measuring dimensions from images and videos (boxes, any points, flat surfaces; independent of CAD)
 │   ├── cad-create/          # STEP/STL from a dimensions JSON
-│   ├── image-model-check/   # pass/fail check of a 3D model overlaid on the images
+│   ├── image-model-check/   # pass/fail check of a 3D model drawn like the images and compared with them
 │   ├── pdf-tools/           # reading PDFs, rendering pages as images, generating PDFs
 │   ├── pptx-read/           # pptx read-only (extracting text, tables, speaker notes)
 │   ├── pptx-create/         # generating new pptx (16:9 template method)
@@ -991,9 +991,9 @@ The SKILL.md files, references and script messages of the bundled skills are wri
 | `pptx-create` | `skills/` | Runs scripts | Generating new pptx (16:9 template method). |
 | `pptx-inspect` | `skills/` | Runs scripts | Reading the structure of existing pptx templates only (finding `shape_index` before `pptx-edit`). |
 | `pptx-edit` | `skills/` | Runs scripts | Partially editing existing pptx templates (replacing, duplicating, deleting and reordering while keeping the design, adding new images/charts, cropping images). |
-| `image-measure` | `skills/` | Runs scripts | Measures dimensions from images (photos, screenshots, etc.) or a video, whose sharpest frames are picked along the camera movement: box or wedge shapes (3 or more images), distances between any points of any shape (3 or more), and lengths on a flat surface with a reference of known size (1 image). For boxes it also measures details on a face (logo, window, recess) and can show the face from the front with a mm grid. The LLM is only asked, several times, where points are; the dimensions are calculated to fit all the images (uses the same `[llm]` endpoint as the chat; the model must accept images). |
+| `image-measure` | `skills/` | Runs scripts | Measures dimensions from images (photos, screenshots, etc.) or a video, whose sharpest frames are picked along the camera movement: box or wedge shapes (3 or more images), distances between any points of any shape (3 or more), and lengths on a flat surface with a reference of known size (1 image). For boxes it also measures details on a face (logo, window, recess) and can show the face from the front with a mm grid. It also looks for a narrower base, slopes around a recess, and the depth of the recess (an estimate). The LLM is only asked, several times, where points are; the dimensions are calculated to fit all the images (uses the same `[llm]` endpoint as the chat; the model must accept images). |
 | `cad-create` | `skills/` | Runs scripts | Creates STEP/STL from a dimensions JSON (from `image-measure` or written by hand). |
-| `image-model-check` | `skills/` | Runs scripts | Overlays a 3D model (STEP/STL, made in any way) on the images and judges pass or fail by the outline gap (px and %). Uses the camera positions found by `image-measure` (`measure_box.py`). |
+| `image-model-check` | `skills/` | Runs scripts | Draws a 3D model (STEP/STL, made in any way) with the direction, color and light of each image, and judges pass or fail by the gap to the outline in the image itself (%) and by whether the narrower base and the slopes around recesses are there. Also saves the photo and the model side by side. Uses the camera positions found by `image-measure` (`measure_box.py`). |
 | `pptx-render` | `skills/` | Runs scripts | Rendering PowerPoint slides as images (visually grasping layout, figures, image placement and emphasis). |
 | `web-search` | `skills/` | Runs scripts | Web search with the Tavily API. Works only when TAVILY_API_KEY is set in the skill's own `scripts/.env` (no communication by default). |
 

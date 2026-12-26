@@ -15,6 +15,8 @@ On success: one line of JSON on stdout, exit code 0. On failure: the reason on s
 
 ## From images
 
+Sizes estimated by looking at images are always wrong, even when only one size is known. Always measure first.
+
 1. Get the dimensions with `measure_box.py` of `image-measure`.
 2. Pass its JSON file as is. Do not copy the numbers by hand:
    ```bash
@@ -22,7 +24,7 @@ On success: one line of JSON on stdout, exit code 0. On failure: the reason on s
    ```
 3. Check the model against the images with `image-model-check`. It must be `pass`.
 4. Show the STEP file to the user with the 3D viewer, and tell them what is in `estimated_only`
-   (pocket depths are not measured from the images).
+   (depths are rough or not measured).
 
 To add details measured with `measure_details.py` (logo, button, window, recess), give its JSON and, for each part,
 its name, `pocket` / `hole` / `boss`, and the depth (or the height of a boss) in mm. The position and size are taken from the JSON:
@@ -31,7 +33,7 @@ its name, `pocket` / `hole` / `boss`, and the depth (or the height of a boss) in
 python create_cad.py "C:\work\adapter.json" --details "C:\work\adapter_details.json" --feature window pocket 1.5 --feature button boss 1 --output "C:\work\adapter.step"
 ```
 
-The depth cannot be measured from images. Ask the user for it, or tell them it is your estimate.
+`measure_details.py` does not measure depths. Ask the user for it, or tell them it is your estimate.
 Do not add a part that was already given as `--inset` to `measure_box.py`: it is already a pocket.
 
 To change the rounding or a pocket depth, or to add features, edit the file at `spec_path` and run
@@ -42,7 +44,8 @@ To change the rounding or a pocket depth, or to add features, edit the file at `
 Write a JSON file like this and pass it to `create_cad.py`:
 
 ```json
-{"body": {"type": "box", "width": 60, "depth": 40, "height_rear": 20, "height_front": 12},
+{"source": "user",
+ "body": {"type": "box", "width": 60, "depth": 40, "height_rear": 20, "height_front": 12},
  "side_edge_radius": 4, "top_edge_radius": 2,
  "features": [
    {"type": "pocket", "face": "top", "x": 0, "y": 20, "width": 15, "height": 10, "depth": 1.5},
@@ -50,10 +53,14 @@ Write a JSON file like this and pass it to `create_cad.py`:
  ]}
 ```
 
+- `source` (required): `"user"` if the user told you the sizes, `"drawing"` if they are written in a drawing.
+  If you estimated them from images, do not write this file: go to "From images".
 - Unit: mm. `x` = left/right (0 = center), `y` = from the rear edge to the front, `z` = up from the bottom.
 - `body`: `box` with `width`, `depth` and `height` (or `height_rear` and `height_front` for a sloped top),
   or `cylinder` with `diameter` and `height`.
+- `base` in `body` (optional, box only): `{"inset": 1.2, "height": 2}` makes the lowest 2 mm narrower by 1.2 mm on each side.
 - `features`: `pocket`, `hole` or `boss`. Give `width` and `height`, or `diameter`. A `hole` without `depth` goes through.
+- A `pocket` with sloped walls: `width` and `height` are the opening, `floor_width` and `floor_height` the smaller flat floor.
 - Position on each face (center of the feature):
 
 | `face` | `x` | `y` |
