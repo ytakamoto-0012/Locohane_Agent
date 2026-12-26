@@ -898,7 +898,13 @@ function CadViewerPanel({
   const baseSelection = useMemo(() => selection.filter((s) => !s.model), [selection]);
   const [hover, setHover] = useState<CadSelection | null>(null);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
-  const [expanded, setExpanded] = useState(false);
+  // 拡大表示（既定）か、チャットの中に収める縮小表示か。前回の状態（cad/viewerMemory.ts）で始める。描けてから戻すと
+  // 途中で大きさが変わるので、ほかの状態と違って最初から読む。開き直したときは直前の大きさのまま。
+  const [expanded, setExpanded] = useState(
+    () => getAiCarry(aiCarryId)?.expanded ?? sameKind(loadViewerMemory(viewerMemoryKey(initialData))?.ui.expanded, true)
+  );
+  const expandedRef = useRef(expanded);
+  expandedRef.current = expanded;
   // スマホ（縦向き・横向き）では、チャットの中に収めると 3D 表示が小さすぎるので常に全画面にする。
   // 画面を回すと当てはまるかが変わるので、matchMedia の変化を追う。
   const narrow = useNarrowScreen();
@@ -2644,6 +2650,7 @@ function CadViewerPanel({
       returnResult,
       resume: !!task,
       autoHandoff: autoHandoffRef.current,
+      expanded: expandedRef.current,
       memoryKey: keepView ? memoryKey : null
     });
   const swap = (model: number | number[], task: { round: number; from?: 'agent' } | null = null): boolean => {
@@ -2997,6 +3004,7 @@ function CadViewerPanel({
   // 戻すのを試したか（試す前に覚えると、初めの既定値で前の状態を上書きしてしまう）。
   const memoryRestored = useRef(false);
   const memoryUi = {
+    expanded,
     analysisMode,
     zebra,
     curvatureKind,

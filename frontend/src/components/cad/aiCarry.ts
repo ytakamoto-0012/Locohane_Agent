@@ -19,6 +19,8 @@ export interface AiCarry {
   resume: boolean;
   /** 「確認せずに引き継ぐ」。 */
   autoHandoff: boolean;
+  /** 拡大表示にしていたか（開き直しても表示の大きさを変えない）。 */
+  expanded: boolean;
   /** 表示の状態（視点・解析の設定等）を引き継ぐ、前のモデルの記憶のキー（viewerMemory.ts）。別のモデルなら null。 */
   memoryKey: string | null;
 }
