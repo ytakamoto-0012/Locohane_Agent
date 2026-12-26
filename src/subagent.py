@@ -57,6 +57,7 @@ from .llm import (
     build_model,
     describe_current_task,
     enable_thinking_control,
+    limit_slot_wait,
     mark_last_endpoint_failed,
     pick_loop_nudge_message,
     reset_llm_wait_listener,
@@ -447,7 +448,9 @@ async def _invoke_with_timeout_retry(
             LLM_CONNECTION_ERRORS（src/llm.py）を合わせて捕捉する
             （本番incident・2026-08-21: このラップにより本リトライが
             一度も発動せず、dispatch_agent が生のトレースバックで
-            即失敗した）。
+            即失敗した）。再試行前の空きスロット待ちが
+            [llm].retry_slot_wait_max_seconds を超えた場合も TimeoutError
+            （RetrySlotWaitTimeout）を送出する。
     """
     current_model = model
     for attempt in range(max_retries + 1):
@@ -468,7 +471,11 @@ async def _invoke_with_timeout_retry(
             # except LLM_CONNECTION_ERRORS と同じフック。他戦略では実質
             # 無視される。src/llm.py の mark_last_endpoint_failed 参照）。
             mark_last_endpoint_failed("sub")
-            current_model = enable_thinking_control(await build_model(config, role="sub"), config, "sub").bind_tools(tools)
+            # 切ったはずのリクエストが推論サーバーに残ってスロットを使い続けていることがあるため、空き待ちに
+            # 上限を付ける。超えたら RetrySlotWaitTimeout（TimeoutError）が呼び出し元へ伝わり、打ち切りになる。
+            with limit_slot_wait(config.retry_slot_wait_max_seconds):
+                rebuilt = await build_model(config, role="sub")
+            current_model = enable_thinking_control(rebuilt, config, "sub").bind_tools(tools)
     raise AssertionError("unreachable")  # pragma: no cover
 
 

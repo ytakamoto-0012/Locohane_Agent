@@ -8,13 +8,14 @@ httpx.AsyncClient のセッション別ブックキーピングをまとめる�
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import itertools
 import logging
 import random
 import time
 import weakref
-from typing import Callable, NamedTuple
+from typing import Callable, Iterator, NamedTuple
 from urllib.parse import urlsplit
 
 import httpx
@@ -118,6 +119,38 @@ def set_llm_wait_listener(listener: Callable[[bool], None] | None) -> contextvar
 def reset_llm_wait_listener(token: contextvars.Token) -> None:
     """set_llm_wait_listener() の設定を元に戻す。"""
     _LLM_WAIT_LISTENER.reset(token)
+
+
+class RetrySlotWaitTimeout(TimeoutError):
+    """通信エラー後の再試行で、接続先の空きスロットを待つ上限（limit_slot_wait）を超えた。"""
+
+
+# 接続先の空きスロットを待つ上限秒数。None なら無期限（通常の順番待ち）。
+# 通信エラー・タイムアウト後の再試行のときだけ limit_slot_wait() で設定する。
+_SLOT_WAIT_MAX_SECONDS: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "_slot_wait_max_seconds", default=None
+)
+
+
+@contextlib.contextmanager
+def limit_slot_wait(max_seconds: float) -> Iterator[None]:
+    """このブロック内の build_model() が空きスロットを待つ時間に上限を付ける。
+
+    タイムアウトで接続を切っても、推論サーバーが元のリクエストの処理を続けてスロットを使い続けることがある
+    （画像のエンコード中など）。再試行がそれを無期限に待つと、エラーも出ないまま止まって見えるため、
+    通信エラー後の再試行だけに使う。
+
+    Args:
+        max_seconds: [llm].retry_slot_wait_max_seconds。0以下なら無期限。
+
+    Raises:
+        RetrySlotWaitTimeout: ブロック内の build_model() が、上限まで待っても空きを見つけられなかった場合。
+    """
+    token = _SLOT_WAIT_MAX_SECONDS.set(max_seconds if max_seconds > 0 else None)
+    try:
+        yield
+    finally:
+        _SLOT_WAIT_MAX_SECONDS.reset(token)
 
 
 def notify_llm_wait(waiting: bool) -> None:
@@ -581,8 +614,13 @@ async def _select_endpoint_with_slots_probe(
 
     Returns:
         選ばれた接続先の index（endpoints に対する）。
+
+    Raises:
+        RetrySlotWaitTimeout: limit_slot_wait() の上限まで待っても空きが無かった場合。
     """
     attempt = 0
+    max_wait_seconds = _SLOT_WAIT_MAX_SECONDS.get()
+    started = time.monotonic()
     while True:
         eligible_indices, position = _narrow_to_model(_compute_eligible_indices(endpoints), model_candidates or [])
         if strategy == "priority_failover":
@@ -622,16 +660,26 @@ async def _select_endpoint_with_slots_probe(
                 index,
             )
             return index
+        sleep_seconds = busy_poll_interval_seconds
+        if max_wait_seconds is not None:
+            remaining = max_wait_seconds - (time.monotonic() - started)
+            if remaining <= 0:
+                notify_llm_wait(False)
+                raise RetrySlotWaitTimeout(
+                    f"no free slot on the inference server for {max_wait_seconds:g} seconds while retrying after a "
+                    "communication error; it may still be processing the previous request"
+                )
+            sleep_seconds = min(sleep_seconds, remaining)
         logger.warning(
             "Endpoint selection [%s]: role=%s no free slot on any candidate %s, waiting %.1f seconds (attempt %d; the available time windows are checked again next time)",
             strategy,
             role,
             order,
-            busy_poll_interval_seconds,
+            sleep_seconds,
             attempt,
         )
         notify_llm_wait(True)
-        await asyncio.sleep(busy_poll_interval_seconds)
+        await asyncio.sleep(sleep_seconds)
 
 
 async def _choose_from_probes(

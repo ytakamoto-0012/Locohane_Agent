@@ -241,6 +241,10 @@ MESSAGES: dict[str, dict[str, str]] = {
         "ja": "通信エラーのため中断しました。 少し待って「続けて」と送信してください。",
         "en": "Stopped because of a connection error. Wait a moment and send \"continue\".",
     },
+    "notice.retry_slot_wait_timeout": {
+        "ja": "推論サーバーとの通信に失敗し、その後も空きが出ないため中断しました。サーバーが前の処理を続けている可能性があります。しばらく待って「続けて」と送信してください。続く場合は、推論サーバーの再起動を管理者に依頼してください。",
+        "en": "Stopped because communication with the inference server failed and no slot became free afterwards. The server may still be processing the previous request. Wait a while and send \"continue\". If this keeps happening, ask the administrator to restart the inference server.",
+    },
     "notice.other_thread_busy": {
         "ja": "他の会話が処理中です。完了してから送信してください。",
         "en": "Another conversation is being processed. Please send after it finishes.",

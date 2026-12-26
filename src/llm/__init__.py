@@ -39,6 +39,7 @@ from .loop_guard import (
     pick_loop_nudge_message,
 )
 from .routing import (
+    RetrySlotWaitTimeout,
     _active_async_clients,
     _select_endpoint,
     aclose_active_llm_clients,
@@ -46,6 +47,7 @@ from .routing import (
     forget_session,
     get_current_session,
     get_preferred_sub_model,
+    limit_slot_wait,
     mark_last_endpoint_failed,
     reset_llm_wait_listener,
     reset_preferred_sub_model,
@@ -57,6 +59,7 @@ from .routing import (
 __all__ = [
     "LLM_CONNECTION_ERRORS",
     "ChatLlamaCpp",
+    "RetrySlotWaitTimeout",
     "ThinkingLoopDetected",
     "ToolCallLoopDetected",
     "aclose_active_llm_clients",
@@ -68,6 +71,7 @@ __all__ = [
     "get_current_session",
     "get_preferred_sub_model",
     "init_llm_concurrency",
+    "limit_slot_wait",
     "tool_loop_nudge_text",
     "mark_last_endpoint_failed",
     "mark_user_turn",

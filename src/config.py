@@ -427,6 +427,9 @@ class Config:
             制約の対象となっている全接続先のスロットが埋まっていた場合に、
             再度空き状況を確認するまで待機する秒数
             （src/llm/routing.py の _select_endpoint_with_slots_probe() 参照）。
+        retry_slot_wait_max_seconds: 通信エラー・タイムアウト後の再試行で、接続先の
+            空きスロットを待つ上限秒数（0以下なら無期限）。通常の順番待ちには効かない
+            （src/llm/routing.py の limit_slot_wait() 参照）。
         skills_dir: スキル群を格納するディレクトリの絶対パス。
         agents_dir: エージェント種別定義（dispatch_agent の agent_type、
             ClaudeCode の .claude/agents/*.md 相当）を格納するディレクトリの
@@ -1203,6 +1206,7 @@ class Config:
     llm_max_concurrent_requests: int
     round_robin_slots_probe_timeout_seconds: float
     round_robin_busy_poll_interval_seconds: float
+    retry_slot_wait_max_seconds: float
 
     # --- 保存先パス（すべて絶対パス） ---
     skills_dir: Path
@@ -3932,6 +3936,9 @@ def load_config(
                 "LLM_ROUND_ROBIN_BUSY_POLL_INTERVAL_SECONDS",
                 llm.get("round_robin_busy_poll_interval_seconds", 2),
             )
+        ),
+        retry_slot_wait_max_seconds=float(
+            os.getenv("LLM_RETRY_SLOT_WAIT_MAX_SECONDS", llm.get("retry_slot_wait_max_seconds", 300))
         ),
         skills_dir=_resolve(PROJECT_ROOT, os.getenv("SKILLS_DIR", paths.get("skills_dir", "./skills"))),
         agents_dir=_resolve(PROJECT_ROOT, os.getenv("AGENTS_DIR", paths.get("agents_dir", "./agents"))),

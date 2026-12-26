@@ -32,9 +32,11 @@ from .media import is_media_block
 from .skills import skill_content_name
 from .llm import (
     LLM_CONNECTION_ERRORS,
+    RetrySlotWaitTimeout,
     ThinkingLoopDetected,
     aclose_model_client,
     build_model,
+    limit_slot_wait,
     mark_last_endpoint_failed,
 )
 
@@ -763,7 +765,12 @@ async def maybe_compact(
             # 場合のみ次点の接続先へ切り替わる（他戦略では実質無視される。
             # app.py の except LLM_CONNECTION_ERRORS と同じフック）。
             mark_last_endpoint_failed(role)
-            current_model = await build_model(config, role=role)
+            try:
+                with limit_slot_wait(config.retry_slot_wait_max_seconds):
+                    current_model = await build_model(config, role=role)
+            except RetrySlotWaitTimeout as wait_exc:
+                logger.warning("Skipping compaction this time: %s", wait_exc)
+                return None
         except ThinkingLoopDetected as exc:
             # このモデルインスタンス専用のクライアントだけを、リトライするか
             # 諦めるかに関わらず無条件で強制クローズする（client_broken の
