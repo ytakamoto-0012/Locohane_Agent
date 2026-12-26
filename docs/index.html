@@ -19,6 +19,7 @@
   <div class="wrap">
     <a class="brand" href="#top"><img src="assets/favicon.png" alt="">Locohane Agent</a>
     <nav class="nav">
+      <a href="#photo-to-3d">写真から 3D</a>
       <a href="#features">特長</a>
       <a href="#screens">画面</a>
       <a href="#cad">3D CAD</a>
@@ -35,6 +36,7 @@
   <section class="hero">
     <div class="wrap">
       <div>
+        <a class="p3-pill" href="#photo-to-3d">写真や動画から、3D CAD モデルを作れるようになりました →</a>
         <h1>手元の PC やサーバーで動く、<br><span class="accent">仕事を任せられる</span> AI エージェント</h1>
         <p class="lead">
           ブラウザのチャットで話しかけるだけで、Excel・Word・PowerPoint・PDF の読み取りや作成、
@@ -58,7 +60,58 @@
     </div>
   </section>
 
-  <section id="poc">
+  <section id="photo-to-3d" class="p3">
+    <div class="wrap">
+      <p class="p3-eyebrow">写真・動画 → 3D CAD <span class="tag">機能検証中</span></p>
+      <h2>スマホの写真が、<br>そのまま編集できる 3D CAD モデルに。</h2>
+      <p class="section-lead">専用の 3D スキャナーも、CAD の操作も要りません。手元の物を撮った写真や動画を渡して「3D モデルを作って」と頼むだけ。ローカルの AI が寸法を割り出し、CAD モデルを作り、写真と重ねて確かめるところまで進めます。写真も外部へ送りません。</p>
+
+      <div class="p3-main">
+        <figure class="shot"><img src="assets/photo3d-photos.jpg" alt="いろいろな向きから撮った USB 指紋リーダーの写真 4 枚" loading="lazy"><figcaption>渡したのは、普通に撮った写真と「幅 25mm」だけ</figcaption></figure>
+        <div class="p3-arrow" aria-hidden="true">➜</div>
+        <figure class="shot"><img src="assets/photo3d-model.jpg" alt="写真から作った USB 指紋リーダーの 3D モデル。傾いた上面、くぼみ、台座の段、プラグとケーブルもある" loading="lazy"><figcaption>できた STEP モデル。傾いた上面・くぼみの斜面・台座の段・ケーブルまで再現</figcaption></figure>
+      </div>
+      <ul class="p3-stats"><li><b>6 枚</b><span>渡した写真</span></li><li><b>約 12 分</b><span>渡してから照合が終わるまで</span></li><li><b>0.5%</b><span>写真との輪郭のずれ（平均）</span></li><li><b>STEP / STL</b><span>CAD でそのまま使える形式</span></li></ul>
+      <p class="p3-note">数値はこの例での結果です。ずれは物の大きさに対する割合で、写真 6 枚のうち 5 枚で照合しました。かかる時間は PC・モデル・写真によって変わります。掲載した写真は、製品のロゴを消してあります。</p>
+
+      <h3 class="p3-sub">AI がしていること</h3>
+      <div class="p3-steps">
+        <div class="p3-step">
+          <h3><span class="num">1</span>測る</h3>
+          <p>写真どうしのつじつまが合うように寸法を計算し、真正面から見た向きに直して mm の目盛りを重ねます。ロゴ・窓・くぼみ・プラグの位置と大きさも読み取ります。</p>
+          <figure class="shot"><img src="assets/photo3d-measure.jpg" alt="真正面に直した写真に 5mm ごとの目盛りを重ねた画像" loading="lazy"><figcaption>写真を真正面に直し、5mm ごとの目盛りを重ねた画像</figcaption></figure>
+        </div>
+        <div class="p3-step">
+          <h3><span class="num">2</span>作って、確かめる</h3>
+          <p>できたモデルを写真と同じ向きで描いて重ね、合っているかを自動で判定します。合わなければ不合格とはっきり伝えます。</p>
+          <figure class="shot"><img src="assets/photo3d-check.jpg" alt="上は写真に赤い線でモデルの輪郭を重ねた画像、下は同じ向きで描いたモデル" loading="lazy"><figcaption>上：写真に重ねたモデルの輪郭（赤線）　下：同じ向きで描いたモデル</figcaption></figure>
+        </div>
+      </div>
+
+      <h3 class="p3-sub">できたモデルは、指さして直せる</h3>
+      <p class="section-lead">見た目だけのデータではなく、面やエッジのある CAD モデルです。直したいエッジをクリックして「選択したエッジに R3 をかけて」と頼めば、AI が形を変えて結果まで確かめます。</p>
+      <div class="p3-main p3-edit">
+        <figure class="shot"><img src="assets/photo3d-edit-before.jpg" alt="くぼみのエッジ 8 本をオレンジ色で選び、AI に R3 を頼んでいる 3D ビューア" loading="lazy"><figcaption>くぼみのエッジ 8 本を選んで「R3 をかけて」</figcaption></figure>
+        <div class="p3-arrow" aria-hidden="true">➜</div>
+        <figure class="shot"><img src="assets/photo3d-edit-after.jpg" alt="くぼみのエッジに丸みが付いた 3D モデルと AI の報告" loading="lazy"><figcaption>AI が 8 本すべてに R3 のフィレットを付けて報告</figcaption></figure>
+      </div>
+
+      <h3 class="p3-sub">うまくいく撮り方</h3>
+      <div class="table-wrap">
+        <table>
+          <tbody>
+            <tr><td>対象</td><td>箱形・くさび形の製品（充電器・リーダーなど）が得意です。複雑な曲面の物には向きません</td></tr>
+            <tr><td>写真</td><td>違う向きから 3 枚以上（6 枚ほどがおすすめ）</td></tr>
+            <tr><td>動画</td><td>1080p 以上で、物のまわりをゆっくり回って撮影。ぶれの少ないコマを自動で選びます</td></tr>
+            <tr><td>写し方</td><td>物を画面の半分以上に大きく、ピントを合わせて写す。画質が足りないときは、合わないモデルを作らずに止まり、撮り直し方を伝えます</td></tr>
+            <tr><td>実寸</td><td>幅など、分かっている長さを 1 つ伝える（分からないと、実際の大きさは決まりません）</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section id="poc" class="alt">
     <div class="wrap">
       <h2>まずは手元で試してみる</h2>
       <p class="section-lead">
@@ -90,7 +143,7 @@
     </div>
   </section>
 
-  <section id="features" class="alt">
+  <section id="features">
     <div class="wrap">
       <h2>特長</h2>
       <p class="section-lead">設計業務のように<strong>ミスが許されない専門業務</strong>での利用を想定し、AI の性能の高さよりも「何度やっても同じ結果になること（再現性）」を優先しています。</p>
@@ -129,7 +182,7 @@
     </div>
   </section>
 
-  <section id="screens">
+  <section id="screens" class="alt">
     <div class="wrap">
       <h2>画面</h2>
       <p class="section-lead">AI がどのスキルを読み、どのツールを使っているかは画面上にステップとして表示されるので、作業の進み具合を確認できます。</p>
@@ -198,32 +251,6 @@
             <tr><td>AI が作った形</td><td>CadQuery のコード</td><td>AI が作った形をそのまま 3D 表示</td></tr>
           </tbody>
         </table>
-      </div>
-
-      <div class="feature-row" id="photo-to-3d">
-        <div class="text">
-          <h3>写真や動画から 3D モデルを作る <span class="tag">機能検証中</span></h3>
-          <p>手元の物を写した写真か動画を添付して「3D モデルを作って」と頼むと、寸法の割り出しからモデル作り、画像との照合までを続けて行います。</p>
-          <ul>
-            <li><strong>測る</strong>：写っている物の寸法を、写真どうしのつじつまが合うように計算で割り出します。ロゴ・窓・くぼみ・ケーブルなどの位置と大きさも測れます</li>
-            <li><strong>作る</strong>：測った寸法から CAD データ（STEP・STL）を作ります</li>
-            <li><strong>確かめる</strong>：できたモデルを写真と同じ向きで描いて重ね、合格・不合格と重ねた画像をチャットに表示します</li>
-            <li><strong>直す</strong>：3D ビューアで開き、直したい所を指さして AI に頼めます</li>
-            <li>画質が足りないときは、合わないモデルを作らずに止まり、撮り直し方を伝えます</li>
-          </ul>
-        </div>
-        <div class="table-wrap">
-          <table>
-            <thead><tr><th colspan="2">うまくいく撮り方</th></tr></thead>
-            <tbody>
-              <tr><td>対象</td><td>箱形・くさび形の製品（充電器・リーダーなど）が得意です。複雑な曲面の物には向きません</td></tr>
-              <tr><td>写真</td><td>違う向きから 3 枚以上（6 枚ほどがおすすめ）</td></tr>
-              <tr><td>動画</td><td>1080p 以上で、物のまわりをゆっくり回って撮影。ぶれの少ないコマを自動で選びます</td></tr>
-              <tr><td>写し方</td><td>物を画面の半分以上に大きく、ピントを合わせて写す</td></tr>
-              <tr><td>実寸</td><td>幅など、分かっている長さを 1 つ伝える（分からないと、実際の大きさは決まりません）</td></tr>
-            </tbody>
-          </table>
-        </div>
       </div>
 
       <div class="feature-row reverse">
@@ -345,14 +372,14 @@
           <thead><tr><th>構成</th><th>RAM</th><th>VRAM（GPU の専用メモリ）</th><th>推論サーバー</th><th>モデル</th></tr></thead>
           <tbody>
             <tr><td>最低</td><td>32GB</td><td>16GB</td><td>llama.cpp</td><td>Qwen3.6-35B-A3B-UD-IQ2_XXS</td></tr>
-            <tr><td>推奨</td><td>48GB</td><td>16GB</td><td>llama.cpp</td><td>Qwen4-35B-A3B-UD-IQ3_XXS</td></tr>
-            <tr><td>推奨</td><td>64GB</td><td>8GB</td><td>llama.cpp</td><td>Qwen4-35B-A3B-UD-IQ3_XXS</td></tr>
+            <tr><td>推奨</td><td>48GB</td><td>16GB</td><td>Strata</td><td>Qwen4-35B-A3B-UD-IQ3_XXS</td></tr>
+            <tr><td>推奨</td><td>64GB</td><td>8GB</td><td>Strata</td><td>Qwen4-35B-A3B-UD-IQ3_XXS</td></tr>
             <tr><td>推奨（ナレッジも使う）</td><td>64GB</td><td>16GB</td><td>Strata</td><td>Qwen4-35B-A3B-UD-IQ3_XXS</td></tr>
             <tr><td>推奨（Qwen3.8-Flash-Next を使う）</td><td>96GB</td><td>16GB</td><td>Strata</td><td>Qwen3.8-Flash-Next</td></tr>
           </tbody>
         </table>
       </div>
-      <p style="margin-bottom:36px">Strata を使う 2 つの構成では、埋め込みモデル Nemotron-3.5-Embed-1B-Q8_0（mmproj 付き）も llama-server ですべて CPU で動かせ、Vision 対応の高精度なナレッジを使えます。RAM 96GB の構成なら、CAD モデルも余裕をもって扱えます。</p>
+      <p style="margin-bottom:36px">「ナレッジも使う」「Qwen3.8-Flash-Next を使う」の 2 つの構成では、埋め込みモデル Nemotron-3.5-Embed-1B-Q8_0（mmproj 付き）も llama-server ですべて CPU で動かせ、Vision 対応の高精度なナレッジを使えます。RAM 96GB の構成なら、CAD モデルも余裕をもって扱えます。</p>
       <div class="steps">
         <div class="step">
           <h3>Python 環境を指定して依存パッケージを入れる</h3>

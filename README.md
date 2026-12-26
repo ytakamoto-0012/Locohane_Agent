@@ -95,12 +95,12 @@ AI の性能の高さよりも「**何度やっても同じ結果になること
   | 構成 | RAM | VRAM（GPU の専用メモリ） | 推論サーバー | モデル |
   |------|-----|-------------------------|--------------|--------|
   | 最低 | 32GB | 16GB | llama.cpp | Qwen3.6-35B-A3B-UD-IQ2_XXS |
-  | 推奨 | 48GB | 16GB | llama.cpp | Qwen4-35B-A3B-UD-IQ3_XXS |
-  | 推奨 | 64GB | 8GB | llama.cpp | Qwen4-35B-A3B-UD-IQ3_XXS |
+  | 推奨 | 48GB | 16GB | Strata | Qwen4-35B-A3B-UD-IQ3_XXS |
+  | 推奨 | 64GB | 8GB | Strata | Qwen4-35B-A3B-UD-IQ3_XXS |
   | 推奨（ナレッジも使う） | 64GB | 16GB | Strata | Qwen4-35B-A3B-UD-IQ3_XXS |
   | 推奨（Qwen3.8-Flash-Next を使う） | 96GB | 16GB | Strata | Qwen3.8-Flash-Next |
 
-  Strata を使う 2 つの構成では、埋め込みモデル Nemotron-3.5-Embed-1B-Q8_0（mmproj 付き）も llama-server ですべて CPU で動かせ、
+  「ナレッジも使う」「Qwen3.8-Flash-Next を使う」の 2 つの構成では、埋め込みモデル Nemotron-3.5-Embed-1B-Q8_0（mmproj 付き）も llama-server ですべて CPU で動かせ、
   Vision 対応の高精度なナレッジを使えます。RAM 96GB の構成なら、CAD モデルも余裕をもって扱えます。
   起動設定は [README_DETAIL.md「推奨スペックとモデルのお勧め設定」](README_DETAIL.md#推奨スペックとモデルのお勧め設定) を参照してください。
 

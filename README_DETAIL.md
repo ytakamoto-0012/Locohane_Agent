@@ -737,12 +737,12 @@ Locohane を動かす PC のスペックと、それに合うモデルの目安�
 | 構成 | RAM | VRAM（GPU の専用メモリ） | 推論サーバー | モデル |
 |------|-----|-------------------------|--------------|--------|
 | 最低 | 32GB | 16GB | llama.cpp | Qwen3.6-35B-A3B-UD-IQ2_XXS |
-| 推奨 | 48GB | 16GB | llama.cpp | Qwen4-35B-A3B-UD-IQ3_XXS |
-| 推奨 | 64GB | 8GB | llama.cpp | Qwen4-35B-A3B-UD-IQ3_XXS |
+| 推奨 | 48GB | 16GB | Strata | Qwen4-35B-A3B-UD-IQ3_XXS |
+| 推奨 | 64GB | 8GB | Strata | Qwen4-35B-A3B-UD-IQ3_XXS |
 | 推奨（ナレッジも使う） | 64GB | 16GB | Strata | Qwen4-35B-A3B-UD-IQ3_XXS |
 | 推奨（Qwen3.8-Flash-Next を使う） | 96GB | 16GB | Strata | Qwen3.8-Flash-Next |
 
-Strata を使う 2 つの構成では、チャット用のモデルに加えて、埋め込みモデル Nemotron-3.5-Embed-1B-Q8_0（mmproj 付き）を
+「ナレッジも使う」「Qwen3.8-Flash-Next を使う」の 2 つの構成では、チャット用のモデルに加えて、埋め込みモデル Nemotron-3.5-Embed-1B-Q8_0（mmproj 付き）を
 llama-server ですべて CPU で動かせる。文書のページを画像としても検索できる（Vision 対応の）高精度なナレッジを使える。
 RAM 96GB の構成なら、3D ビューアで CAD モデルも余裕をもって扱える。
 

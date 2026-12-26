@@ -19,6 +19,7 @@
   <div class="wrap">
     <a class="brand" href="#top"><img src="../assets/favicon.png" alt="">Locohane Agent</a>
     <nav class="nav">
+      <a href="#photo-to-3d">Photo to 3D</a>
       <a href="#features">Features</a>
       <a href="#screens">Screens</a>
       <a href="#cad">3D CAD</a>
@@ -35,6 +36,7 @@
   <section class="hero">
     <div class="wrap">
       <div>
+        <a class="p3-pill" href="#photo-to-3d">New: make 3D CAD models from photos or video →</a>
         <h1>An AI agent you can <span class="accent">hand work to</span>,<br>running on your own PC or server</h1>
         <p class="lead">
           Just talk to it in the browser chat, and the AI plans and carries out tasks such as reading and creating
@@ -58,7 +60,58 @@
     </div>
   </section>
 
-  <section id="poc">
+  <section id="photo-to-3d" class="p3">
+    <div class="wrap">
+      <p class="p3-eyebrow">Photos or video → 3D CAD <span class="tag">Experimental</span></p>
+      <h2>Phone photos become<br>a 3D CAD model you can edit.</h2>
+      <p class="section-lead">No 3D scanner and no CAD skills needed. Give it photos or a video of an object and ask "make a 3D model of this". The AI on your own machine works out the dimensions, builds the CAD model and lays it over the photos to check it. Your photos are never sent outside.</p>
+
+      <div class="p3-main">
+        <figure class="shot"><img src="../assets/photo3d-photos.jpg" alt="Four photos of a USB fingerprint reader taken from different directions" loading="lazy"><figcaption>All it was given: ordinary photos and "25 mm wide"</figcaption></figure>
+        <div class="p3-arrow" aria-hidden="true">➜</div>
+        <figure class="shot"><img src="../assets/photo3d-model.jpg" alt="3D model of the USB fingerprint reader made from the photos, with the sloped top, recess, stepped base, plug and cable" loading="lazy"><figcaption>The resulting STEP model, with the sloped top, the slopes of the recess, the stepped base and the cable</figcaption></figure>
+      </div>
+      <ul class="p3-stats"><li><b>6</b><span>photos given</span></li><li><b>About 12 min</b><span>from the photos to the finished check</span></li><li><b>0.5%</b><span>average outline gap to the photos</span></li><li><b>STEP / STL</b><span>formats you can use in CAD</span></li></ul>
+      <p class="p3-note">These are the results of this one example. The gap is relative to the size of the object, and 5 of the 6 photos were used for the check. The time depends on your PC, model and photos. The product logo has been removed from the photos shown here.</p>
+
+      <h3 class="p3-sub">What the AI does</h3>
+      <div class="p3-steps">
+        <div class="p3-step">
+          <h3><span class="num">1</span>Measure</h3>
+          <p>It calculates dimensions that fit all the photos, then straightens a photo to a head-on view and lays a millimeter grid over it. It also reads the position and size of logos, windows, recesses and plugs.</p>
+          <figure class="shot"><img src="../assets/photo3d-measure.jpg" alt="Photo straightened to a head-on view with a grid line every 5 mm" loading="lazy"><figcaption>A photo straightened to a head-on view, with a grid line every 5 mm</figcaption></figure>
+        </div>
+        <div class="p3-step">
+          <h3><span class="num">2</span>Build and check</h3>
+          <p>It draws the finished model from the same direction as each photo, lays it over the photo and judges whether it fits. If it does not, it clearly says it failed.</p>
+          <figure class="shot"><img src="../assets/photo3d-check.jpg" alt="Top: photos with the outline of the model in red. Bottom: the model drawn from the same directions" loading="lazy"><figcaption>Top: outline of the model (red) over the photos. Bottom: the model drawn from the same directions</figcaption></figure>
+        </div>
+      </div>
+
+      <h3 class="p3-sub">Point at the model to change it</h3>
+      <p class="section-lead">This is not just something to look at: it is a CAD model with faces and edges. Click the edges you want to change and ask "add R3 to the selected edges", and the AI changes the shape and checks the result. (The screenshots show the Japanese UI.)</p>
+      <div class="p3-main p3-edit">
+        <figure class="shot"><img src="../assets/photo3d-edit-before.jpg" alt="3D viewer with eight edges of the recess selected in orange, and the AI asked to add R3" loading="lazy"><figcaption>Select eight edges of the recess and ask for R3</figcaption></figure>
+        <div class="p3-arrow" aria-hidden="true">➜</div>
+        <figure class="shot"><img src="../assets/photo3d-edit-after.jpg" alt="3D model with rounded edges on the recess, and the report from the AI" loading="lazy"><figcaption>The AI adds an R3 fillet to all eight edges and reports back</figcaption></figure>
+      </div>
+
+      <h3 class="p3-sub">How to get good results</h3>
+      <div class="table-wrap">
+        <table>
+          <tbody>
+            <tr><td>Objects</td><td>Works best with box-shaped or wedge-shaped products (chargers, card readers, etc.). Not suited to complex curved shapes</td></tr>
+            <tr><td>Photos</td><td>3 or more from different directions (about 6 recommended)</td></tr>
+            <tr><td>Video</td><td>1080p or higher, moving slowly around the object. Frames with little blur are chosen automatically</td></tr>
+            <tr><td>Framing</td><td>Keep the object in focus and filling at least half of the picture. If the images are not good enough, it stops instead of making a model that does not fit, and tells you how to retake them</td></tr>
+            <tr><td>Real size</td><td>Tell it one length you know, such as the width (without one, the real size cannot be determined)</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section id="poc" class="alt">
     <div class="wrap">
       <h2>Try it out on your own first</h2>
       <p class="section-lead">
@@ -90,7 +143,7 @@
     </div>
   </section>
 
-  <section id="features" class="alt">
+  <section id="features">
     <div class="wrap">
       <h2>Features</h2>
       <p class="section-lead">Designed for <strong>specialized work where mistakes are not acceptable</strong>, such as engineering design. Rather than raw AI capability, it puts getting the same result every time (reproducibility) first.</p>
@@ -129,7 +182,7 @@
     </div>
   </section>
 
-  <section id="screens">
+  <section id="screens" class="alt">
     <div class="wrap">
       <h2>Screens</h2>
       <p class="section-lead">Which skill the AI reads and which tool it uses are shown on screen as steps, so you can follow its progress. (Screenshots show the Japanese UI.)</p>
@@ -198,32 +251,6 @@
             <tr><td>Shapes made by the AI</td><td>CadQuery code</td><td>Shapes the AI made, shown in 3D as they are</td></tr>
           </tbody>
         </table>
-      </div>
-
-      <div class="feature-row" id="photo-to-3d">
-        <div class="text">
-          <h3>Make a 3D model from photos or a video <span class="tag">Experimental</span></h3>
-          <p>Attach photos or a video of an object and ask "make a 3D model of this". The AI works out the dimensions, builds the model and checks it against the images, one after another.</p>
-          <ul>
-            <li><strong>Measure</strong>: the dimensions are calculated so that they fit all the photos. The position and size of logos, windows, recesses and cables can be measured too</li>
-            <li><strong>Build</strong>: CAD data (STEP, STL) is made from the measured dimensions</li>
-            <li><strong>Check</strong>: the model is drawn from the same direction as each photo and laid over it, and the chat shows pass or fail with the overlaid image</li>
-            <li><strong>Fix</strong>: open it in the 3D viewer, point at what should change and ask the AI</li>
-            <li>If the images are not good enough, it stops instead of making a model that does not fit, and tells you how to retake them</li>
-          </ul>
-        </div>
-        <div class="table-wrap">
-          <table>
-            <thead><tr><th colspan="2">How to get good results</th></tr></thead>
-            <tbody>
-              <tr><td>Objects</td><td>Works best with box-shaped or wedge-shaped products (chargers, card readers, etc.). Not suited to complex curved shapes</td></tr>
-              <tr><td>Photos</td><td>3 or more from different directions (about 6 recommended)</td></tr>
-              <tr><td>Video</td><td>1080p or higher, moving slowly around the object. Frames with little blur are chosen automatically</td></tr>
-              <tr><td>Framing</td><td>Keep the object in focus and filling at least half of the picture</td></tr>
-              <tr><td>Real size</td><td>Tell it one length you know, such as the width (without one, the real size cannot be determined)</td></tr>
-            </tbody>
-          </table>
-        </div>
       </div>
 
       <div class="feature-row reverse">
@@ -345,14 +372,14 @@
           <thead><tr><th>Configuration</th><th>RAM</th><th>VRAM (dedicated GPU memory)</th><th>Inference server</th><th>Model</th></tr></thead>
           <tbody>
             <tr><td>Minimum</td><td>32GB</td><td>16GB</td><td>llama.cpp</td><td>Qwen3.6-35B-A3B-UD-IQ2_XXS</td></tr>
-            <tr><td>Recommended</td><td>48GB</td><td>16GB</td><td>llama.cpp</td><td>Qwen4-35B-A3B-UD-IQ3_XXS</td></tr>
-            <tr><td>Recommended</td><td>64GB</td><td>8GB</td><td>llama.cpp</td><td>Qwen4-35B-A3B-UD-IQ3_XXS</td></tr>
+            <tr><td>Recommended</td><td>48GB</td><td>16GB</td><td>Strata</td><td>Qwen4-35B-A3B-UD-IQ3_XXS</td></tr>
+            <tr><td>Recommended</td><td>64GB</td><td>8GB</td><td>Strata</td><td>Qwen4-35B-A3B-UD-IQ3_XXS</td></tr>
             <tr><td>Recommended (with knowledge search)</td><td>64GB</td><td>16GB</td><td>Strata</td><td>Qwen4-35B-A3B-UD-IQ3_XXS</td></tr>
             <tr><td>Recommended (for Qwen3.8-Flash-Next)</td><td>96GB</td><td>16GB</td><td>Strata</td><td>Qwen3.8-Flash-Next</td></tr>
           </tbody>
         </table>
       </div>
-      <p style="margin-bottom:36px">In the two configurations that use Strata, you can also run the embedding model Nemotron-3.5-Embed-1B-Q8_0 (with its mmproj) on llama-server, entirely on the CPU, for high-accuracy knowledge search with vision support. With 96GB of RAM, there is also ample room to work with CAD models.</p>
+      <p style="margin-bottom:36px">In the two configurations marked "with knowledge search" and "for Qwen3.8-Flash-Next", you can also run the embedding model Nemotron-3.5-Embed-1B-Q8_0 (with its mmproj) on llama-server, entirely on the CPU, for high-accuracy knowledge search with vision support. With 96GB of RAM, there is also ample room to work with CAD models.</p>
       <div class="steps">
         <div class="step">
           <h3>Set the Python environment and install dependencies</h3>
