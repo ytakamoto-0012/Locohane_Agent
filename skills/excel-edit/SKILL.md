@@ -1,10 +1,10 @@
 ---
 name: excel-edit
-description: A skill that creates new xlsx/xlsm files and edits existing ones by writing openpyxl code directly with execute_python_code, using the helper module xlkit for a consistent look (header colors, borders, banding, column widths, wrapping, merged group columns, font name, wrapped row heights) and for a check on save (backup, warnings, sheet summary). No Excel needed. Use it when the user wants to create or edit table data, schedules, reports or Excel files with charts. Use excel-read for read-only use, excel-recalc to calculate formulas, excel-render to check the look as images, and excel-vba-read/excel-vba-edit for VBA macros.
+description: A skill that creates new xlsx/xlsm files and edits existing ones by writing openpyxl code directly with execute_python_code, using the helper module xlkit for a consistent look (header colors, light borders, banding, alignment, total row, column widths, wrapping, merged group columns, chart style, font name, row heights) and for a check on save (backup, warnings, sheet summary). No Excel needed. Use it when the user wants to create or edit table data, schedules, reports or Excel files with charts. Use excel-read for read-only use, excel-recalc to calculate formulas, excel-render to check the look as images, and excel-vba-read/excel-vba-edit for VBA macros.
 license: MIT
 metadata:
   author: ytakamoto
-  version: "0.4"
+  version: "0.5"
 ---
 
 # excel-edit
@@ -16,7 +16,7 @@ Create and edit Excel files by writing openpyxl code with `execute_python_code`.
 ```python
 import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.environ["AGENT_SRC_DIR"]), "skills", "excel-edit", "scripts"))
-from xlkit import new_workbook, open_workbook, write_table, write_note, merge_same, save, fill
+from xlkit import new_workbook, open_workbook, write_table, write_note, merge_same, kind_colors, add_chart, save, fill
 from xlspec import records, check, run_checks
 ```
 
@@ -26,8 +26,10 @@ from xlspec import records, check, run_checks
 |---|---|
 | `new_workbook()` | A new workbook with no sheets. Create sheets with `wb.create_sheet("name")`. |
 | `open_workbook(path)` | Open an existing file. `.xlsm` keeps its macros. |
-| `write_table(ws, rows, "A1", title=None, header=True, theme=None, banded=True, row_fills=None, number_formats=None, freeze=True)` | Write a table: `rows[0]` is the header (bold, white on dark blue, centered), every cell gets a thin border, column widths fit the text (full-width characters count as 2, at most 60), long text wraps, the rows down to the header are frozen (only by the first table on the sheet). `title` puts a merged bold line above the table. `row_fills` is one color (`"RRGGBB"`) or `None` per body row (header not counted); banding (light gray every other row) is only added to rows without a color. `number_formats={3: "#,##0"}` formats the 4th column. `theme` is one of `charcoal`, `navy`, `forest`, `coral`, `terracotta`, `ocean`, `teal`, `berry`. Returns a `Table` with `title_row`, `header_row`, `first_row`, `last_row`, `first_col`, `last_col`. |
-| `merge_same(ws, "A", first_row, last_row)` | Merge the runs of the same value in one column (month, category) and center them vertically. Call it after writing the table instead of counting merge ranges yourself. |
+| `write_table(ws, rows, "A1", title=None, header=True, theme=None, banded=True, row_fills=None, number_formats=None, freeze=True, total_row=None)` | Write a table: `rows[0]` is the header (bold, white on dark blue, centered), every cell gets a thin light-gray border, numbers are right-aligned, dates and short words centered, text left-aligned with a small indent, column widths fit the text (full-width characters count as 2, at most 60), long text wraps, the rows down to the header are frozen (only by the first table on the sheet). `title` puts a merged large bold line in the header color above the table. `row_fills` is one color (`"RRGGBB"`) or `None` per body row (header not counted); banding (a very light tint every other row) is only added to rows without a color. A last row labeled 合計/総計/計/Total in its first two columns is styled as the total row (bold, tinted, a line above it); `total_row=True/False` decides it yourself. `number_formats={3: "#,##0"}` formats the 4th column; whole-number columns whose header is an amount or a quantity, or that the total row sums, get `#,##0` by themselves (pass `"General"` to turn it off). `theme` is one of `charcoal`, `navy`, `forest`, `coral`, `terracotta`, `ocean`, `teal`, `berry`. Returns a `Table` with `title_row`, `header_row`, `first_row`, `last_row`, `first_col`, `last_col`, `total_row`. |
+| `merge_same(ws, "A", first_row, last_row)` | Merge the runs of the same value in one column (month, category) and center them vertically. Call it after writing the table instead of counting merge ranges yourself. In a `write_table` table it also gives the group cells one neutral color and draws a darker line between the groups. |
+| `kind_colors(values)` | A dict of kind → soft row color, in order of appearance, for `row_fills`. Empty values, `"-"` and kinds after the 8th get `None`. Use it unless the task names the colors. |
+| `add_chart(ws, t, kind, x, y, title=None, anchor=None, stacked=False, to=None)` | A chart from a `write_table` table `t`. `kind` is `column`, `bar` (horizontal), `line`, `area` or `pie`; `x` is the category column and `y` one value column or a list of them, each by header text or position from 0. The total row is left out. Without `anchor` the chart goes to the right of the table and the next one below it, so charts do not overlap. `to=other_ws` puts it on another sheet. |
 | `write_note(ws, row, text, first_col=1, last_col=None)` | One line of text outside a table (premise, note, legend): merged across the table width (`last_col`, e.g. `t.last_col`), wrapped, and the row made tall enough to show it all. Use it for every such line instead of writing a single cell. |
 | `fill("RRGGBB")` | A solid fill for `cell.fill`. |
 | `save(wb, path, new=True/False)` | Save and print one line of JSON: path, `@N` reference, per-sheet summary (size, merged cells, column widths, print setup) and `warnings` (text cut off, mixed number formats, unmerged runs in a group column, a long note squeezed into one narrow cell). Before saving it fills in what the code did not set: font names, the height of wrapped rows, and the print setup (see below). `new=True` is for a file this conversation creates: it refuses to overwrite a file that was already there, but running the same build script again simply rebuilds the file it saved before. `new=False` is for editing an existing file: it copies the old file to `<name>.bak_<date-time>` first (not for a file this conversation saved; that one is just overwritten). |
@@ -38,7 +40,11 @@ What `save` fills in (only where the code set nothing; your own `cell.font`, `ws
 - Row height: every row with wrapped text gets enough height to show it. In an existing workbook only the rows you wrote or whose alignment you changed are adjusted (Excel keeps sizing the other rows itself).
 - Printing: a sheet with a `write_table` table prints one page wide (pages continue downward), in landscape when the table is too wide for portrait, and repeats the first table's header row on every page. Set `ws.page_setup.orientation` yourself only when the task asks for a layout.
 
-Anything else (single cells, charts, conditional formatting, data validation, images) is plain openpyxl on the sheet.
+- Charts: the title, axes, legend, colors and gridlines of every chart you add (with `add_chart` or plain openpyxl) are styled. Colors and axis settings you set yourself are kept, and so are the charts that were already in an opened file.
+- Gridlines of the sheet are hidden on new sheets that have a `write_table` table (set `ws.sheet_view.showGridLines = True` to keep them).
+- Table rows get a little more height than the Excel default.
+
+Anything else (single cells, conditional formatting, data validation, images) is plain openpyxl on the sheet.
 
 ## xlspec (records, rules, checks)
 
@@ -71,6 +77,7 @@ For a small edit of an existing file (change some cells, add a column), one scri
 One table with a group column and a note:
 
 ```python
+colors = kind_colors(r[2] for r in rows)           # kind -> soft color
 t = write_table(ws, [["月", "予定", "種別"]] + rows, "A1", title="2026年度 年間予定表", row_fills=[colors[r[2]] for r in rows])
 merge_same(ws, "A", t.first_row, t.last_row)
 write_note(ws, t.last_row + 2, "前提: 参加者30人・予算40,000円", last_col=t.last_col)
@@ -85,7 +92,9 @@ recs = records()                                   # from the ```records blocks,
 events = [rules.plan_event(r) for r in rules.selected(recs)]
 ```
 
-Per-row color by kind: pass `row_fills` (one entry per body row), not `banded=False` plus manual fills. `number_formats={col: "#,##0"}` for money and participant counts.
+A table with totals: make the total the last row of `rows` (`["合計", "=SUM(B3:B8)", ...]`), not cells written afterwards, so it gets the total style and stays out of the charts.
+
+Per-row color by kind: pass `row_fills` (one entry per body row) with colors from `kind_colors`, not `banded=False` plus manual fills. `number_formats={col: "#,##0"}` for money and participant counts.
 
 ## Rules
 
@@ -96,18 +105,15 @@ Per-row color by kind: pass `row_fills` (one entry per body row), not `banded=Fa
 - Every line of text outside a table (premise, note, legend, source) goes through `write_note(..., last_col=t.last_col)`, also on a second sheet. A note typed into one cell wraps inside that narrow column and becomes a tall block.
 - Editing an existing file: `open_workbook(path)`, change only what the task asks, `save(wb, path, new=False)`. To restructure a table (add or remove rows inside it), clear the old table area and write it again with `write_table` rather than `ws.insert_rows`/`ws.delete_rows` (openpyxl does not move merged cells, formulas or charts when rows move).
 - `.xlsm`: always open with `open_workbook` and save to `.xlsm` (saving it to `.xlsx` drops the macros, with a warning); never create one with `new_workbook()` (it would have no macros). A new macro workbook is created first with excel-vba-edit.
+- Do not restyle what `write_table` already styles (borders, header, alignment, fonts): black borders and strong fill colors make the table hard to read. Use one `theme` for the whole workbook.
 - Do not use `pandas.DataFrame.to_excel` (no formatting, overwrites the whole sheet).
 - After saving, check the look with the excel-render skill when the task cares about the look.
 
-## Charts (plain openpyxl)
+## Charts
 
 ```python
-from openpyxl.chart import BarChart, Reference
-chart = BarChart()
-chart.title = "Participants"
-data = Reference(ws, min_col=4, min_row=t.header_row, max_row=t.last_row)  # include the header for the series name
-cats = Reference(ws, min_col=2, min_row=t.first_row, max_row=t.last_row)
-chart.add_data(data, titles_from_data=True)
-chart.set_categories(cats)
-ws.add_chart(chart, "G2")
+add_chart(ws, t, "column", "月", ["売上", "原価"], title="月別の売上と原価")
+add_chart(ws, t, "line", "月", "利益", title="利益の推移")     # placed below the first one
 ```
+
+`column`/`bar` compares items, `line` shows a change over time, `pie` shows shares of one total (at most 6 or so items). Do not put values of very different size (amount and ratio) in one chart; make two. For other chart types use plain openpyxl (`from openpyxl.chart import ScatterChart, Reference`, then `ws.add_chart(chart, "G2")`); `save` styles them too.

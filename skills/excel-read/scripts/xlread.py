@@ -33,7 +33,8 @@ def read_table(path, sheet: str | int = 0, header_row: int | None = None, *, dat
         data_only: 数式セルを、Excel が最後に計算した値で返す。
 
     Returns:
-        本体の1行ごとに {見出し: 値, ..., "_row": 行番号, "_fill": 先頭セルの塗り "RRGGBB" か None}。
+        本体の1行ごとに {見出し: 値, ..., "_row": 行番号, "_fill": 行の塗り "RRGGBB" か None}。
+        行の塗りは、縦に結合されていない最初のセルの色（月などのグループ列は、行の色と別の色を持つため）。
         結合セルの値は、結合範囲に含まれるすべての行に入る（2行目以降も None にならない）。
         同じ見出しが2つあれば、2つ目以降は "見出し_2" のように番号を付ける。
         見出しの下で、表の列がすべて空の行か、表の幅で1つに結合された行（注記）に来たら終わる。
@@ -44,6 +45,7 @@ def read_table(path, sheet: str | int = 0, header_row: int | None = None, *, dat
     ws = wb[sheet] if isinstance(sheet, str) else wb.worksheets[sheet]
     merged_value: dict[tuple[int, int], object] = {}
     single_row_spans: dict[int, list[tuple[int, int]]] = {}
+    grouped: set[tuple[int, int]] = set()
     for rng in ws.merged_cells.ranges:
         value = ws.cell(row=rng.min_row, column=rng.min_col).value
         for r in range(rng.min_row, rng.max_row + 1):
@@ -51,6 +53,8 @@ def read_table(path, sheet: str | int = 0, header_row: int | None = None, *, dat
                 merged_value[(r, c)] = value
         if rng.min_row == rng.max_row:
             single_row_spans.setdefault(rng.min_row, []).append((rng.min_col, rng.max_col))
+        else:
+            grouped.update((r, c) for r in range(rng.min_row, rng.max_row + 1) for c in range(rng.min_col, rng.max_col + 1))
 
     # ws.cell() は無いセルを作り、疎なシート（A1 と XFD1048576 だけ等）で全行×全列を回すことになるため、実在するセルを引く
     cells = ws._cells
@@ -90,7 +94,8 @@ def read_table(path, sheet: str | int = 0, header_row: int | None = None, *, dat
             break  # 表の幅で結合された行 = 表の後の注記
         record = dict(zip(names, values))
         record["_row"] = r
-        record["_fill"] = _fill_rgb(ws.cell(row=r, column=first))
+        fill_col = next((c for c in columns if (r, c) not in grouped), first)
+        record["_fill"] = _fill_rgb(ws.cell(row=r, column=fill_col))
         records.append(record)
     return records
 
