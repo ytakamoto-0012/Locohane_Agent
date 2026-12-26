@@ -349,7 +349,7 @@ def snap(result: dict, images: dict[int, Image.Image], focal: float | None = Non
     if without is None:
         result.update(shape=g, focal=float(np.exp(f)), cams=cams)
         # 形の良し悪しは、LLM の点のばらつきではなく、画像の稜線とのずれで表す。
-        result["error"] = {}
+        result["error"], result["lost"] = {}, set()  # lost = 形の稜線が見つからなかった画像（ずれは探した幅より大きく、値は分からない）
         for i in ids:
             gray, k, scale = view[i]
             size = images[i].size
@@ -359,6 +359,8 @@ def snap(result: dict, images: dict[int, Image.Image], focal: float | None = Non
                 uv = project(ends[:1] + (ends[1:] - ends[:1]) * t, cams[i], np.exp(f + cams[i][6]), size)[0]
                 off.append(abs(float((uv - seen) @ normal)) / scale * 100)
             result["error"][i] = float(np.mean(off)) if len(off) >= 10 else 100 * _ROUNDS[0]
+            if len(off) < 10:
+                result["lost"].add(i)
     return g
 
 
@@ -527,6 +529,7 @@ def fit_rounding(result: dict, images: dict[int, Image.Image], lines: list[tuple
         p = _outline_points(*view[i], outline(x, n, body), 0.05, m == 8)
         if len(p) >= 15:
             result["error"][i] = float(np.abs(_hull_distance(p, outline(x, n, body))).mean() / view[i][2] * 100)
+            result.get("lost", set()).discard(i)
         # 輪郭が本体の下端など別の線に合っていれば、LLM が面で読んだ線から離れるので、そのずれを使う。
         if len(off := np.abs(off_lines(x, n)) * 2) and np.median(off) > LINE_LIMIT:
             result["error"][i] = max(result["error"][i], float(np.median(off)))

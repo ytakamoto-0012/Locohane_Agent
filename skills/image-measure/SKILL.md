@@ -1,6 +1,6 @@
 ---
 name: image-measure
-description: Measures the real dimensions and proportions of objects from images (photos, screenshots, scans) or a video, with no ruler in the picture. Works out width, depth and heights of box-shaped or wedge-shaped products from 3 or more images, the position and size of details on it (logo, button, window, recess, plug), distances between any named points of an object of any shape from 3 or more images, and lengths on a flat surface from 1 image with a reference of known size (A4 paper, card). Use it whenever the user gives images or a video and wants sizes, dimensions, ratios, a drawing, or a 3D/CAD model of what is in them. Always use it instead of guessing sizes from looking at an image. To turn the result into a CAD model (STEP), use `cad-create` next; to check a model against the images, use `image-model-check`.
+description: Measures the real dimensions and proportions of objects from images (photos, screenshots, scans) or a video with no ruler in the picture; always the first step before making a 3D/CAD model of what is in them. Works out width, depth and heights of box-shaped or wedge-shaped products from 3 or more images, the position and size of details on it (logo, button, window, recess, plug), distances between any named points of an object of any shape from 3 or more images, and lengths on a flat surface from 1 image with a reference of known size (A4 paper, card). Use it whenever the user gives images or a video and wants sizes, dimensions, ratios, a drawing, or a 3D/CAD model of what is in them. Always use it instead of guessing sizes from looking at an image. To turn the result into a CAD model (STEP), use `cad-create` next; to check a model against the images, use `image-model-check`.
 license: MIT
 metadata:
   author: ytakamoto
@@ -26,6 +26,8 @@ A video works too: its frames are turned into images. "3 or more" images below c
   The other scripts take about 30 seconds per image. The answers are saved, so running the same command again is quick
   and continues from where it stopped.
 - Write every description in English, short, and by what can be seen (color, position, printed text).
+- If a script says the images are not good enough, stop. Do not try again with the same images or other frames of the same video, and do not
+  take the sizes from memory, another chat or your own estimate. Tell the user what was wrong and how to take new ones (it is in the message).
 - `--output` is an absolute path ending with `.json`, in the folder `write_dir` that `check_work_dir_status` returns.
   Other files are saved next to it. The folder of the images may not be writable.
 
@@ -41,6 +43,7 @@ python extract_frames.py "C:\work\orbit.mp4" --output-dir "C:\work\frames"
 
 - It chooses the sharpest frames, spread over the movement of the camera. Look at `overview_path` with `analyze_image`,
   then give the files in `output_paths` to the scripts below. Leave out frames where the object is cut off.
+- If `warning` says the video is small, tell the user now that measuring may fail and how to record it better.
 - `--count` (default 8), `--start` / `--end` (seconds) when only a part of the video shows the object.
 - If you give the video itself to a script below, it takes the frames out by itself.
 
@@ -130,8 +133,8 @@ python measure_plane.py "C:\work\desk.jpg" --reference "white A4 paper" --refere
 
 1. If `overlay_path` is in the output, look at it with `analyze_image`. The lines must lie on the edges of the object.
 2. If `match` is `poor` (the script has already asked twice by itself; follow `next_step`), or the lines are off, run it again with a clearer `--object` / `--mark` and `--ask-again`.
-   If it is still poor, show the user the overlay and `images_not_used`, and ask for more images
-   (from diagonally above, the whole object in the image, bright, not blurred).
+   If it is still poor, stop: show the user the overlay and `images_not_used`, and ask for new images as `next_step` says.
+   No CAD model can be made from a `poor` result. "does not fit" in `error_percent` means that the shape was not found in that image.
 3. If `scale` starts with `unknown`, the ratios are right but the size is not. Ask the user for ONE real length,
    then run the same command again with `--width-mm` or `--known` (quick, the LLM is not asked again).
    If the user cannot measure it and something of known length is on the desk, use `--reference`.

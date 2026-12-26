@@ -17,6 +17,7 @@ from .. import ui as cl
 
 from . import _state
 from ._proc_tree import kill_process_tree, run_with_timeout_async
+from ._chat_facts import user_numbers_env
 from ._duplicate_guard import _track_failure_streak
 from ._path_memory_helpers import _resolve_path_memory_token
 from ._python_fs_guard import _register_exec_output_files
@@ -163,13 +164,14 @@ async def _run_script_impl(skill_name: str, script_filename: str, script_args: l
         return prepared
     cmd, workdir = prepared
     env, guard_dir = _run_script_guard_env(workdir, skill_name, script_filename)
+    env.update(await user_numbers_env())
 
     logger.info("run_script: %s %s cwd=%s", skill_name, script_filename, workdir)
     try:
         # ブロッキング呼び出しなので別スレッドで動かす。停止ボタン等で取り消されたらプロセスも止める。
         proc = await run_with_timeout_async(cmd, cwd=str(workdir), env=env, timeout=_state._SCRIPT_TIMEOUT)
     except subprocess.TimeoutExpired:
-        return f"Error: the script timed out after {_state._SCRIPT_TIMEOUT} seconds."
+        return f"Error: the script timed out after {_state._SCRIPT_TIMEOUT} seconds. Run it with run_script_background, which has no such short limit."
     except OSError as e:
         return f"Error: could not run the script: {e}"
     finally:
@@ -228,6 +230,8 @@ class _BackgroundJob:
     last_polled_at: float | None = None
     # 終わった時刻（time.monotonic()）。受け取られていない結果を残す秒数は、ここから数える。
     finished_at: float | None = None
+    # 始めた側の重複ガードの範囲（_state._GUARD_SCOPE）。3D ビューアの AI が始めたジョブだけを止めるのに使う。
+    owner: str | None = None
 
 
 # run_script_background のジョブレジストリ。プロセス内メモリのみで永続化は
@@ -464,7 +468,7 @@ def _resolve_job(job_id: str) -> "_BackgroundJob | str":
     return job
 
 
-async def cancel_background_script_jobs_for_thread(thread_id: str) -> bool:
+async def cancel_background_script_jobs_for_thread(thread_id: str, owner: str | None = None) -> bool:
     """指定スレッドで実行中の run_script_background/execute_python_code_background
     ジョブを全て強制終了する。
 
@@ -481,18 +485,21 @@ async def cancel_background_script_jobs_for_thread(thread_id: str) -> bool:
     cancel() すると読み取り途中の出力が失われるうえプロセス自体が孤児
     として残ってしまうため。stop_script_job参照）。
 
+    Args:
+        owner: 指定すると、その範囲（_BackgroundJob.owner）が始めたジョブだけを止める。
+
     Returns:
         1件以上のジョブを強制終了した場合 True。
     """
     targets = [
         (job_id, job)
         for job_id, job in _BACKGROUND_JOBS.items()
-        if job.thread_id == thread_id and job.status == "running"
+        if job.thread_id == thread_id and job.status == "running" and (owner is None or job.owner == owner)
     ]
     for job_id, job in targets:
         job.status = "killed"
         logger.warning(
-            "run_script_background: force-stopping because of the stop button (job_id=%s, skill=%s, script=%s)",
+            "run_script_background: force-stopping (job_id=%s, skill=%s, script=%s)",
             job_id,
             job.skill_name,
             job.script_filename,

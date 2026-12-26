@@ -716,6 +716,7 @@ async def _run(
         # 実行で同じフォルダが使い回されていた（前回の実行の thread note を読んで
         # 委譲を省いた実例: 2026-11-03 の system_prompt_scale/011 の再実行）。
         from src import ui as cl
+        from src.tools._chat_facts import USER_TEXTS_KEY
 
         cl.user_session.set("thread_id", thread_id)
         # recursion_limit を明示指定する。省略すると LangGraph のデフォルト（25）が
@@ -758,6 +759,7 @@ async def _run(
                 async with time_box:
                     for turn_index, turn in enumerate(case.turns):
                         timing_handler.reset()
+                        cl.user_session.set(USER_TEXTS_KEY, case.turns[: turn_index + 1])
                         # 本番（app.py の _memory_recall_messages）と同じく、会話の最初の発言だけメモリーを自動検索して入れる。
                         recall_messages: list = []
                         if turn_index == 0:

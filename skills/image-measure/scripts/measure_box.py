@@ -7,6 +7,7 @@ LLM には「角がどこに写っているか」だけを答えさせ、寸法�
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -20,13 +21,14 @@ import _attached
 import _base
 import _box_solver
 import _recess
-from _common import MAYBE_POINT, QUAD, agree, ask_images, finish, load_images, main, named, quad_to_pixels, open_image, split_focal, tmp_dir, to_pixels, upright
+from _common import MAYBE_POINT, QUAD, RETAKE, PoorImages, agree, ask_images, finish, load_images, main, named, quad_to_pixels, open_image, split_focal, tmp_dir, to_pixels, upright, write_measurement
 from _views import load_measurement
 from grid_image import draw_grid, flatten
 
 
 BASE_ERROR = 0.03  # 台座がある物の高さの誤差の見込み（幅に対する比）
 NEXT_STEP = "The dimensions are not reliable yet. Do not make a CAD model from them. Run the same command again with a clearer --object and --mark and with --ask-again. If it is still poor, tell the user and ask for more images"
+STOP = "Stop measuring: this is poor measurement number {n}, and more tries with these images will not help. Do not make a CAD model, and do not use sizes from a memory or another chat instead. Tell the user that it could not be measured, and show overlay_path. " + RETAKE
 EDGE_LIMIT = 0.85  # 画像の輪郭とのずれの上限（物の大きさに対する %）。1 枚でも超えたら、形かカメラの位置が違う
 
 
@@ -105,7 +107,7 @@ def write_overlay(images: dict[int, Image.Image], r: dict, path: Path) -> None:
             color = (255, 220, 0) if p[0] == "i" else (255, 60, 60) if {p, s} == {"tRL", "tRR"} else (0, 255, 90)
             u, v = (((ends[n] - box[:2]) * 640 / (2 * half)).round().astype(int).tolist() for n in (p, s))
             cv2.line(a, u, v, color, 2, cv2.LINE_AA)
-        cv2.putText(a, f"image {i}  error {r['error'][i]:.1f}%", (12, 32), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (255, 255, 255), 2, cv2.LINE_AA)
+        cv2.putText(a, f"image {i}  " + ("DOES NOT FIT" if i in r["lost"] else f"error {r['error'][i]:.1f}%"), (12, 32), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (255, 255, 255), 2, cv2.LINE_AA)
         tiles.append(a)
     cols = min(3, len(tiles))
     tiles += [np.zeros_like(tiles[0])] * (-len(tiles) % cols)
@@ -176,6 +178,8 @@ def _best_of_two(measure: Callable[[bool, dict], dict], again: bool) -> dict:
     """
     try:
         first = measure(again, {})
+    except PoorImages:
+        raise
     except ValueError:
         return measure(True, {})
     if first["good"]:
@@ -190,7 +194,7 @@ def _best_of_two(measure: Callable[[bool, dict], dict], again: bool) -> dict:
 def _measure(args: argparse.Namespace, images: dict, sizes: dict, insets: list, focal: float | None, zoom: dict, question: tuple, again: bool, earlier: dict) -> dict:
     """LLM に位置を聞き、全画像に合う形を求める。earlier は前に聞いた答え。"""
     read, prompt, schema = question
-    answers, dropped = ask_images(images, args.object, prompt, schema, read, tmp_dir(), again)
+    answers, dropped = ask_images(images, args.object, prompt, schema, read, tmp_dir(), again, need_clear=3)
     for i, a in earlier.items():  # 前に聞いた答えも合わせて多数決を取る
         answers[i] = answers.get(i, []) + a
         dropped.pop(i, None)
@@ -249,10 +253,22 @@ def rescale(path: str, width: float, out: Path) -> dict:
             raise ValueError(f"image not found: {v['image']}")
         images[v["number"]] = upright(open_image(Path(v["image"])))
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(m, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_measurement(m, out)
     grids = write_grids(images, m, out)
     paths = [out, *map(Path, grids.values())]
     return finish({"output_paths": [str(p) for p in paths], "grid_paths": grids, **{a: b for a, b in m.items() if a != "views"}}, paths)
+
+
+def _poor_count() -> int:
+    """この会話で、画像に合わない測定になった回数（今回を含む）。同じ画像で測り直し続けるのを止めるため。新しい添付があれば数え直す。"""
+    uploads = sorted(p.name for p in (tmp_dir().parent / "uploads").glob("*"))
+    path = tmp_dir() / f"poor_count_{hashlib.sha256(json.dumps(uploads).encode()).hexdigest()[:12]}.txt"
+    try:
+        n = int(path.read_text()) + 1
+    except (OSError, ValueError):
+        n = 1
+    path.write_text(str(n))
+    return n
 
 
 def run(args: argparse.Namespace) -> dict:
@@ -307,6 +323,8 @@ def run(args: argparse.Namespace) -> dict:
         for n, (name, _) in enumerate(insets)
     ]
     mean = float(np.mean(list(r["error"].values())))
+    lost = "does not fit: the edges of the shape were not found in the image"
+    poor = 0 if best["good"] else _poor_count()
     out.parent.mkdir(parents=True, exist_ok=True)
     overlay = out.with_name(out.stem + "_overlay.png")
     write_overlay(images, r, overlay)
@@ -321,8 +339,8 @@ def run(args: argparse.Namespace) -> dict:
         "insets": parts,
         "plus_minus": {k: round(float(spread[n]) * width, 2) for k, n in keys.items()} if spread is not None else None,
         "match": "good" if best["good"] else "poor",
-        **({} if best["good"] else {"next_step": NEXT_STEP}),
-        "error_percent": {"all": round(mean, 1), **{f"image {i}": round(e, 1) for i, e in sorted(r["error"].items())}},
+        **({} if best["good"] else {"next_step": NEXT_STEP if poor == 1 else STOP.format(n=poor)}),
+        "error_percent": {"all": lost if r["lost"] else round(mean, 1), **{f"image {i}": lost if i in r["lost"] else round(e, 1) for i, e in sorted(r["error"].items())}},
         "images_not_used": {f"image {i}": why for i, why in sorted(r["dropped"].items())},
     }
     # カメラの位置（mm）。CAD モデルを画像に重ねて確かめるのに使う。長いので画面には出さず、ファイルにだけ書く。
@@ -344,7 +362,7 @@ def run(args: argparse.Namespace) -> dict:
         if slope := _recess.find_slope(saved, images, part, what, tmp_dir(), args.ask_again):
             part["slope"] = slope
     saved["attached"] = result["attached"] = _attached.find_attached(saved, images, tmp_dir(), args.ask_again)
-    out.write_text(json.dumps(saved, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_measurement(saved, out)
     grids = write_grids(images, saved, out)
     paths = [out, overlay, *map(Path, grids.values())]
     return finish({"output_paths": [str(p) for p in paths], "overlay_path": str(overlay), "grid_paths": grids, **result}, paths)

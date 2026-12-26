@@ -1,6 +1,6 @@
 ---
 name: image-model-check
-description: Checks whether a 3D model (STEP or STL, made by any tool or person) matches images of the real object (photos, video frames). Draws the model from the same camera position with the color and light of each image, compares it with the image itself, and returns pass or fail with the reason, plus images of the photo and the model side by side. Use it after creating or editing a 3D/CAD model from images, when verifying someone's model against images, or when comparing several models to see which one matches the real object best. It needs the JSON made by `measure_box.py` of `image-measure` (it holds the camera positions).
+description: Checks whether a 3D model (STEP or STL, made by any tool or person) matches images of the real object (photos, video frames); use it instead of comparing them by eye. Draws the model from the same camera position with the color and light of each image, compares it with the image itself, and returns pass or fail with the reason, plus images of the photo and the model side by side. Use it after creating or editing a 3D/CAD model from images, when verifying someone's model against images, or when comparing several models to see which one matches the real object best. It needs the JSON made by `measure_box.py` of `image-measure` (it holds the camera positions).
 license: MIT
 metadata:
   author: ytakamoto
@@ -8,6 +8,9 @@ metadata:
 ---
 
 # image-model-check
+
+`create_cad.py` of `cad-create` already runs this check on the models it makes: do not run it again on the same file. Use it for
+models made or changed in another way (CadQuery code, the 3D viewer, a file from the user).
 
 Judge a model made from images by the images, not by whether it follows its spec or by how it looks alone.
 

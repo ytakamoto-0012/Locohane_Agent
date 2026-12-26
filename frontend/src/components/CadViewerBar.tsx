@@ -4583,13 +4583,20 @@ function CadViewerPanel({
     setHandoff(null);
     pushAi({ role: 'result', text: 'The user chose to keep the viewer open: nothing was passed to the main assistant. Do not propose it again unless the user asks.' });
   };
+  /** AI が裏で動かしている長いスクリプトがあれば止める（backend の _stop_viewer_ai_job）。止められなくても、閉じたときに止まる。 */
+  const stopAiJob = () => {
+    const action: IAction = { id: '', name: 'cad_viewer_ai', payload: { save_id: saveId, stop: true }, label: '', tooltip: '', forId: '' };
+    void chatApi.callAction(action, sessionId).catch(() => undefined);
+  };
   const stopAi = () => {
     aiRun.current++;
+    stopAiJob();
     setAiBusy(null);
     pushAi({ role: 'error', text: t('cad.ai.stopped') });
   };
   const clearAi = () => {
     aiRun.current++;
+    if (aiBusy) stopAiJob();
     aiLogRef.current = [];
     aiLogBase.current = 0;
     aiClears.current++;

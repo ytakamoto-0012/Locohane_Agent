@@ -14,6 +14,7 @@ import traceback
 from collections.abc import Callable
 from pathlib import Path
 
+import cv2
 import numpy as np
 from PIL import Image, ImageOps
 
@@ -33,6 +34,53 @@ POINT = {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems
 MAYBE_POINT = {"anyOf": [POINT, {"type": "null"}]}
 QUAD = {"type": "array", "items": POINT, "minItems": 4, "maxItems": 4}
 FOCAL = 0.75  # 焦点距離（画像の長辺に対する比）。EXIF に無いときの値（スマートフォンの標準カメラ）
+
+
+MIN_SIZE = 300  # 物の写っている大きさ（長辺、px）の下限。同じ写真を縮めて測ると、220 も 320 も合わず、420 以上は合った。境目のものは試す
+MAX_BLUR = 0.7  # ぼけの上限（blur() の値）。よく撮れた写真は 0.3〜0.5、低画質の動画は 0.8 以上
+RETAKE = (
+    "Ask the user for new images: the object as large as possible (at least half of the image), not blurred, bright, 5 to 8 photos from different "
+    "directions. For a video: record it first with the camera app of the phone in 4K or 1080p, move slowly, and then attach that file. "
+    "Recording from the attach button of the browser often gives a very small, low quality video"
+)
+
+
+class PoorImages(ValueError):
+    """画像の質が足りず、聞き直しても測れない。"""
+
+
+def seal(m: dict) -> str:
+    """測定スクリプトが書いた結果であることの印。手で書いた・書き換えた JSON を、測定結果として使わせないため（create_cad.py・check_model.py が同じ計算で確かめる）。"""
+    return hashlib.sha256(("image-measure:" + json.dumps({k: v for k, v in m.items() if k != "seal"}, sort_keys=True)).encode()).hexdigest()
+
+
+def write_measurement(m: dict, out: Path) -> None:
+    m = json.loads(json.dumps(m))
+    out.write_text(json.dumps(m | {"seal": seal(m)}, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def blur(im: Image.Image) -> float:
+    """ぼけの度合い（0=鮮明、1=ぼけ）。もう一度ぼかしても変わらないほど、元からぼけている（Crete の方法）。
+
+    大きさをそろえてから比べるので、手ぶれだけでなく、小さく写った物を引き伸ばした粗さも表れる。
+    """
+    a = np.asarray(im.convert("L").resize((max(1, round(im.width * 640 / max(im.size))), max(1, round(im.height * 640 / max(im.size)))), Image.LANCZOS), np.float32)
+    worst = 0.0
+    for axis in (0, 1):
+        soft = cv2.blur(a, (1, 9) if axis == 0 else (9, 1))
+        d, e = np.abs(np.diff(a, axis=axis)), np.abs(np.diff(soft, axis=axis))
+        worst = max(worst, 1 - float(np.maximum(0, d - e).sum()) / max(float(d.sum()), 1e-6))
+    return worst
+
+
+def too_poor(im: Image.Image, box: list[float]) -> str | None:
+    """物がはっきり写っていなければ、その理由。"""
+    size = max(box[2] - box[0], box[3] - box[1])
+    if size < MIN_SIZE:
+        return f"the object is only {size:.0f} pixels large (at least {MIN_SIZE} are needed)"
+    if (b := blur(im.crop([int(v) for v in box]))) > MAX_BLUR:
+        return f"too blurred ({b:.2f}, the limit is {MAX_BLUR})"
+    return None
 
 
 def tmp_dir() -> Path:
@@ -205,7 +253,7 @@ def quad_to_pixels(v, box: list[float]) -> list | None:
     return None if None in q else q
 
 
-def ask_images(images: dict[int, Image.Image], obj: str, prompt: str, schema: dict, read: Callable, tmp: Path, again: bool, whole: bool = False, rounds: int = len(MARGINS), boxes: dict[int, list[float]] | None = None) -> tuple[dict, dict]:
+def ask_images(images: dict[int, Image.Image], obj: str, prompt: str, schema: dict, read: Callable, tmp: Path, again: bool, whole: bool = False, rounds: int = len(MARGINS), boxes: dict[int, list[float]] | None = None, need_clear: int = 0) -> tuple[dict, dict]:
     """画像ごとに、切り抜き方を変えて同じことを聞く。
 
     答えは質問・画像・切り抜き方ごとに保存し、同じ質問で作り直すときや途中で止まったときに聞き直さない。
@@ -215,6 +263,7 @@ def ask_images(images: dict[int, Image.Image], obj: str, prompt: str, schema: di
         whole: 物の周りを切り抜かず、画像全体を見せる（物のまわりに写っているものを聞くとき）。
         rounds: 1 枚を聞く回数。
         boxes: 物の写っている範囲（画素）。分かっているときに渡すと、LLM に探させない。
+        need_clear: 物がはっきり写っている画像が、これより少なければ PoorImages で止める（0 なら調べない）。
 
     Returns:
         ({画像: 答えのリスト}, {使えなかった画像: 理由})。
@@ -239,12 +288,12 @@ def ask_images(images: dict[int, Image.Image], obj: str, prompt: str, schema: di
     # 同じスレッドで同時に実行されても混ざらないよう、LLM に渡すファイルは実行ごとに別のフォルダに置く。
     work = Path(tempfile.mkdtemp(prefix="run_", dir=tmp))
     try:
-        return _ask_images(images, obj, prompt, schema, read, work, whole, rounds, boxes, cached, load, save)
+        return _ask_images(images, obj, prompt, schema, read, work, whole, rounds, boxes, cached, load, save, need_clear)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
 
-def _ask_images(images, obj, prompt, schema, read, work: Path, whole: bool, rounds: int, boxes: dict | None, cached: Callable, load: Callable, save: Callable) -> tuple[dict, dict]:
+def _ask_images(images, obj, prompt, schema, read, work: Path, whole: bool, rounds: int, boxes: dict | None, cached: Callable, load: Callable, save: Callable, need_clear: int = 0) -> tuple[dict, dict]:
     if whole:
         boxes = {i: [0, 0, *im.size] for i, im in images.items()}
     elif boxes is None:
@@ -257,6 +306,12 @@ def _ask_images(images, obj, prompt, schema, read, work: Path, whole: bool, roun
                 boxes[i] = b
                 save(cached("box", i, ""), b)
     failed = {i: "the object was not found" for i in images if i not in boxes}
+    if need_clear:  # 測れない画像に何分も聞き続けないよう、先に止める
+        poor = {i: why for i, b in boxes.items() if (why := too_poor(images[i], b))}
+        if poor and len(boxes) - len(poor) < need_clear:
+            raise PoorImages(f"these images are not good enough to measure: {json.dumps({f'image {i}': w for i, w in poor.items()})}. Measuring again with the same images or the same video will not help. {RETAKE}")
+        failed |= poor
+        boxes = {i: b for i, b in boxes.items() if i not in poor}
     got: dict[int, list] = {}
     # 1 回の実行が長くなりすぎても、終わった分から保存されて次に続きから始められるよう、回ごとに分けて聞く。
     for m, margin in enumerate(MARGINS[:rounds]):

@@ -457,6 +457,19 @@ async def add_viewer_ai_log(conn: aiosqlite.Connection, thread_id: str, data: di
     await conn.commit()
 
 
+async def get_user_texts(conn: aiosqlite.Connection, thread_id: str) -> list[str]:
+    """利用者がこの会話で書いた文（質問への答え・3D ビューアの AI への指示を含む。古い順）。AI が任せた指示は含めない。"""
+    rows = await conn.execute_fetchall(
+        "SELECT created_at, json_extract(data_json, '$.output') FROM steps "
+        "WHERE thread_id = ? AND json_extract(data_json, '$.type') = 'user_message' "
+        "UNION ALL SELECT created_at, json_extract(data_json, '$.text') FROM viewer_ai_log "
+        "WHERE thread_id = ? AND json_extract(data_json, '$.kind') = 'user' AND json_extract(data_json, '$.from') IS NULL "
+        "ORDER BY 1",
+        (thread_id, thread_id),
+    )
+    return [str(text) for _at, text in rows if text]
+
+
 async def get_thread_owner(conn: aiosqlite.Connection, thread_id: str) -> str | None:
     cursor = await conn.execute("SELECT owner FROM threads WHERE id = ?", (thread_id,))
     row = await cursor.fetchone()
@@ -1140,6 +1153,10 @@ class ChatThreadDataLayer(BaseDataLayer):
     async def add_viewer_ai_log(self, thread_id: str, data: dict) -> None:
         """3D ビューアの AI とのやり取りを 1 件残す（モジュール関数 add_viewer_ai_log）。"""
         await add_viewer_ai_log(self._conn, thread_id, data)
+
+    async def get_user_texts(self, thread_id: str) -> list[str]:
+        """利用者がこの会話で書いた文（モジュール関数 get_user_texts）。"""
+        return await get_user_texts(self._conn, thread_id)
 
     async def get_thread_author(self, thread_id: str) -> str:
         owner = await get_thread_owner(self._conn, thread_id)

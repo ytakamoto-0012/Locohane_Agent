@@ -1,6 +1,6 @@
 ---
 name: cad-create
-description: Creates a CAD model (STEP or STL) of a box, wedge or cylinder shaped part with pockets, holes, bosses and rounded edges from a JSON of dimensions, and adds the plug and cable seen in images. Use it when the user wants a 3D/CAD model from dimensions, from a drawing, or from the result of `image-measure`, or wants a connector or cable added to such a model. To get dimensions from images, run `image-measure` first. To check the finished model against images, use `image-model-check` next.
+description: Creates a CAD model (STEP or STL) from dimensions; if the object is in images, `image-measure` must be run first to get them. Makes a box, wedge or cylinder shaped part with pockets, holes, bosses and rounded edges, and adds the plug and cable seen in images. Use it when the user wants a 3D/CAD model from dimensions, from a drawing, or from the result of `image-measure`, or wants a connector or cable added to such a model. A model made from images is also compared with them in the same run (pass or fail).
 license: MIT
 metadata:
   author: ytakamoto
@@ -22,9 +22,18 @@ Sizes estimated by looking at images are always wrong, even when only one size i
    ```bash
    python create_cad.py "C:\work\adapter.json" --output "C:\work\adapter.step"
    ```
-3. Check the model against the images with `image-model-check`. It must be `pass`.
+3. Read `image_check` in the output: the script has already compared the model with the images. `result` must be `pass`.
+   - `fail`: fix what `reason` says and run it again. If it stays `fail`, tell the user that the model does not match, and why.
+   - `not done`: tell the user that the model was not compared with the images, and why.
+   - Look at `output_path` of `image_check` with `analyze_image`: the red line must lie on the edges of the object.
+   - Report what is in `compared` and `not_compared`, not just "it matches".
 4. Show the STEP file to the user with the 3D viewer, and tell them what is in `estimated_only`
    (depths are rough or not measured).
+
+Add `--model-only` only when the user wants just the file without the comparison. The model is then not checked (`not_checked`).
+
+If the script refuses the measurement (`match` is `poor`, or the file was not written by `measure_box.py`), no model can be made from these
+images. Do not write the JSON yourself and do not take sizes from memory or another chat: do what the message says, or ask the user.
 
 ### Plug and cable
 
@@ -41,7 +50,7 @@ python create_cad.py "C:\work\adapter.json" --with-cable --output "C:\work\adapt
   changes are lost: `--with-cable --add-to "C:\work\adapter_v4.step"`.
 - If the measurement was made before this was possible, there is no `attached` in its JSON: run `measure_box.py` again.
 - If it says the plug was not seen, ask the user which side it is on and how high.
-- Run `image-model-check` on the new file. A `pass` of the body before the cable was added says nothing about the cable.
+- The new file is compared again. A `pass` of the body before the cable was added says nothing about the cable.
 
 ### Details
 
@@ -56,7 +65,7 @@ python create_cad.py "C:\work\adapter.json" --details "C:\work\adapter_details.j
 Do not add a part that was already given as `--inset` to `measure_box.py`: it is already a pocket.
 
 To change the rounding or a pocket depth, or to add features, edit the file at `spec_path` and run
-`create_cad.py` on it. Then check it with `image-model-check` again.
+`create_cad.py` on it. Keep `source`, `measured_from` and the sizes of `body` as they are. The new file is compared with the images again.
 
 ## From dimensions
 
@@ -73,7 +82,9 @@ Write a JSON file like this and pass it to `create_cad.py`:
 ```
 
 - `source` (required): `"user"` if the user told you the sizes, `"drawing"` if they are written in a drawing.
-  If you estimated them from images, do not write this file: go to "From images".
+  If you estimated them from images, do not write this file: go to "From images". The script compares the sizes of the body with the
+  numbers the user wrote in the chat. When the user attached images, `"drawing"` also needs `"drawing": "C:\\work\\drawing.png"`, the file
+  in which the sizes are written.
 - Unit: mm. `x` = left/right (0 = center), `y` = from the rear edge to the front, `z` = up from the bottom.
 - `body`: `box` with `width`, `depth` and `height` (or `height_rear` and `height_front` for a sloped top),
   or `cylinder` with `diameter` and `height`.

@@ -1,8 +1,14 @@
-"""寸法の JSON から CAD モデル（STEP）を作る。寸法の出どころは問わない（image-measure・図面・ユーザーの指定など）。"""
+"""寸法の JSON から CAD モデル（STEP）を作る。寸法の出どころは問わない（image-measure・図面・ユーザーの指定など）。
+
+画像から測った寸法のときは、続けて image-model-check で画像と比べる（--model-only なら作るだけ）。照合を別の手順に
+しておくと、小さいモデルが飛ばすことがあるため。
+"""
 
 from __future__ import annotations
 
 import argparse
+import hashlib
+import importlib.util
 import json
 import math
 import os
@@ -67,6 +73,74 @@ def check_source(spec: dict) -> None:
             "and give its JSON file to create_cad.py as is. "
             'Only if the user told you the sizes, add "source": "user" to the file; if they are written in a drawing, "source": "drawing"'
         )
+
+
+_IMAGES = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".heic", ".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v"}
+_MEASURE_FIRST = (
+    "Do not guess sizes by looking at images, and do not change \"source\" to get past this check: "
+    "run measure_box.py of the skill image-measure on the images, and give its JSON file to create_cad.py as is"
+)
+
+
+def _chat_images() -> bool:
+    """利用者がこの会話に画像・動画を添付しているか（Locohane の外では分からないので False）。"""
+    base, name = os.environ.get("AGENT_DEFAULT_WORKDIR"), os.environ.get("AGENT_EXEC_TMP_NAME")
+    return bool(base and name) and any(p.suffix.lower() in _IMAGES for p in (Path(base) / f"_tmp_{name}" / "uploads").glob("*/*"))
+
+
+def _sealed(m: dict) -> bool:
+    """measure_box.py が書いたままの JSON か（image-measure の _common.seal と同じ計算）。"""
+    return m.get("seal") == hashlib.sha256(("image-measure:" + json.dumps({k: v for k, v in m.items() if k != "seal"}, sort_keys=True)).encode()).hexdigest()
+
+
+def load_measured(path: str) -> dict:
+    """測定結果を読む。手で書いた JSON・ほかの会話の画像の測定・画像に合っていない測定は使わせない。"""
+    try:
+        m = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+        if not isinstance(m["dimensions"], dict):
+            raise TypeError
+    except (KeyError, TypeError, OSError, ValueError):
+        raise ValueError(f'"source": "measurement" needs "measured_from", the path of the JSON file made by measure_box.py. {_MEASURE_FIRST}') from None
+    if m.get("match") != "good":
+        raise ValueError(
+            "the measurement does not match the images well (match is not good), so no model was made. "
+            + str(m.get("next_step") or "Measure again first. If it stays poor, tell the user, and ask for better images")
+        )
+    if name := os.environ.get("AGENT_EXEC_TMP_NAME"):
+        give_up = "If it cannot be measured, tell the user so and ask for better images. Do not get around this check: a model with other sizes would be wrong"
+        if not _sealed(m):
+            raise ValueError(f"{path} was not written by measure_box.py, or it was edited afterwards. Run measure_box.py on the images. {give_up}")
+        folders = {part for v in m.get("views") or [] for part in Path(v["image"]).parts if part.startswith("_tmp_")}
+        if _chat_images() and folders - {f"_tmp_{name}"}:
+            raise ValueError(f"{path} was measured from images of another chat, not from the images the user attached here. Run measure_box.py on the images of this chat. {give_up}")
+    return m
+
+
+def check_sizes(spec: dict) -> list[str]:
+    """本体の寸法が、本当に "source" の言うとおりの所から来たかを確かめる。警告の文を返す。
+
+    小さいモデルは、画像を見て決めた寸法でも "source": "user" と書くことがある。利用者が書いた数値（AGENT_USER_NUMBERS。
+    無ければ調べられない）と、測定の JSON の寸法に照らす。
+    """
+    raw = os.environ.get("AGENT_USER_NUMBERS")
+    said = None if raw is None else [float(n) * k for n in raw.split() for k in (1, 10, 1000)]  # mm・cm・m
+    body = spec.get("body")
+    sizes = {k: v for k, v in body.items() if k not in ("type", "base") and isinstance(v, (int, float))} if isinstance(body, dict) else {}
+    known = list(said or [])
+    if spec["source"] == "measurement":
+        known += [float(v) for v in load_measured(str(spec.get("measured_from") or ""))["dimensions"].values()]
+    unknown = [f"{k} {v:g}" for k, v in sizes.items() if not any(math.isclose(v, n, rel_tol=1e-3) for n in known)]
+    if said is None or not unknown:
+        return []
+    if spec["source"] == "measurement":
+        raise ValueError(f"{', '.join(unknown)}: neither measured nor told by the user. Keep the measured sizes of the body")
+    if spec["source"] == "drawing":
+        if not _chat_images() or (isinstance(spec.get("drawing"), str) and Path(spec["drawing"]).is_file()):
+            return []
+        raise ValueError(f'"source": "drawing" needs "drawing", the path of the drawing in which the sizes are written as numbers. A photo is not a drawing. {_MEASURE_FIRST}')
+    if _chat_images():
+        raise ValueError(f"the user never wrote these sizes: {', '.join(unknown)}. {_MEASURE_FIRST}")
+    return [f"the user never wrote these sizes: {', '.join(unknown)}. Tell the user that you chose them"]
 
 
 def from_measurement(m: dict) -> dict:
@@ -178,7 +252,7 @@ def build(spec: dict):
     """仕様から CadQuery の形を作る。x=左右（中心 0）、y=後ろ 0 → 前、z=底 0 → 上。"""
     import cadquery as cq
 
-    _known(spec, {"source", "body", "side_edge_radius", "top_edge_radius", "features"}, "the dimensions file")
+    _known(spec, {"source", "measured_from", "drawing", "body", "side_edge_radius", "top_edge_radius", "features"}, "the dimensions file")
     body = spec.get("body")
     if not isinstance(body, dict) or body.get("type") not in _KEYS:
         raise ValueError(f"body.type must be one of {', '.join(_KEYS)}")
@@ -293,6 +367,20 @@ def build(spec: dict):
     return shape, warnings
 
 
+def check_with_images(model: Path, measurement: str) -> dict:
+    """image-model-check でモデルを画像と比べた結果。比べられなければ {"result": "not done", "reason": ...}。"""
+    script = Path(__file__).resolve().parents[2] / "image-model-check" / "scripts" / "check_model.py"
+    try:
+        if not script.is_file():
+            raise ValueError("the skill image-model-check is not installed")
+        spec = importlib.util.spec_from_file_location("check_model", script)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module.run(argparse.Namespace(model=str(model), dimensions=measurement, output=None))
+    except Exception as e:  # noqa: BLE001 - モデルはできているので、比べられなかった理由と一緒に返す
+        return {"result": "not done", "reason": f"{e}", "next_step": "Tell the user that the model was not compared with the images, and why"}
+
+
 def run(args: argparse.Namespace) -> dict:
     import cadquery as cq
 
@@ -310,7 +398,10 @@ def run(args: argparse.Namespace) -> dict:
         raise ValueError("the dimensions file must be a JSON object")
     measured = data.get("shape") == "box" and "dimensions" in data
     spec = from_measurement(data) if measured else data
+    if measured:
+        spec["measured_from"] = str(path.resolve())
     check_source(spec)
+    size_warnings = check_sizes(spec)
     if bool(args.details) != bool(args.feature):
         raise ValueError("give --details and --feature together")
     if args.details:
@@ -327,6 +418,7 @@ def run(args: argparse.Namespace) -> dict:
         shape, warnings = add_to_model(args.add_to, data), []
     else:
         shape, warnings = build(spec)
+    warnings = size_warnings + warnings
     out.parent.mkdir(parents=True, exist_ok=True)
     cq.exporters.export(shape, str(out))
     files = [out]
@@ -334,8 +426,6 @@ def run(args: argparse.Namespace) -> dict:
         spec_path = out.with_name(out.stem + "_spec.json")
         spec_path.write_text(json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8")
         files.append(spec_path)
-        if measured and data.get("match") != "good":
-            warnings.append("the measurement does not match the images well, so this model is not reliable. " + str(data.get("next_step") or "Measure again first"))
         if measured and data.get("scale") != "real":
             warnings.append(f"the size is not exact. scale: {data.get('scale')}")
     b = shape.val().BoundingBox()
@@ -348,8 +438,6 @@ def run(args: argparse.Namespace) -> dict:
         )
     if len(files) > 1:
         result["spec_path"] = str(files[1])
-    if measured and data.get("match") != "good" and args.add_to:
-        warnings.append("the measurement does not match the images well, so the position of the cable is not reliable")
     if measured:
         result["estimated_only"] = [f"depth of {p['name']} ({'calculated from the images, may be off by about 1 mm' if p.get('sink') else 'not measured'})" for p in data.get("insets", [])]
         if a := data.get("attached"):
@@ -357,9 +445,17 @@ def run(args: argparse.Namespace) -> dict:
                 result["estimated_only"] += [f"{a['name']}: {', '.join(a['estimated'])}, thickness and length of the cable"]
             else:
                 result["not_in_model"] = f"{a['name']} on the {a['face']} face. It is in the images. If the user wants it, run again with --with-cable; otherwise tell the user it was left out"
+    memory: dict[str, str] = {}
+    if spec["source"] == "measurement" and not args.model_only:
+        check = check_with_images(out, spec["measured_from"])
+        memory.update(check.pop("path_memory", {}))
+        result["image_check"] = check
+        if "output_path" in check:  # チャットに、比べた画像も出す
+            result["output_paths"] = [str(out), check["output_path"]]
+    elif spec["source"] == "measurement" or _chat_images():
+        result["not_checked"] = "this model has not been compared with the images. Run check_model.py of image-model-check on it before saying anything about how it matches them"
     if warnings:
         result["warnings"] = warnings
-    memory: dict[str, str] = {}
     for p in files:
         memory.update(_register(p))
     return {**result, "path_memory": memory} if memory else result
@@ -373,6 +469,7 @@ def main() -> int:
     ap.add_argument("--with-cable", action="store_true")
     ap.add_argument("--add-to", metavar="STEP")
     ap.add_argument("--output", required=True)
+    ap.add_argument("--model-only", action="store_true")
     args = ap.parse_args()
     try:
         print(json.dumps(run(args), ensure_ascii=False))

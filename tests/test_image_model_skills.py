@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -10,7 +11,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 import pytest
-from PIL import Image
+from PIL import Image, ImageFilter
 
 _SKILLS = Path(__file__).resolve().parent.parent / "skills"
 _DIRS = [str(_SKILLS / _name / "scripts") for _name in ("image-measure", "cad-create", "image-model-check")]
@@ -503,6 +504,9 @@ def test_frames_are_sharp_and_spread_over_the_movement(tmp_path, monkeypatch, ca
     video = _video(tmp_path / "動画 1.mp4", _moving_frames(60, 60))
     argv = [str(video), "--output-dir", str(tmp_path / "f"), "--count", "5"]
     code, r = _run_cad_script(extract_frames, argv, monkeypatch, capsys)
+    assert code == 0 and "640 x 480" in r["warning"] and "record it first" in r["warning"]  # 小さい動画は撮り直し方を伝える
+    monkeypatch.setattr(extract_frames, "MIN_SIDE", 480)
+    code, r = _run_cad_script(extract_frames, argv, monkeypatch, capsys)
     assert code == 0, r
     assert len(r["output_paths"]) == 5 and all(Path(p).is_file() for p in [*r["output_paths"], r["overview_path"]])
     assert "warning" not in r
@@ -820,11 +824,150 @@ def test_cad_needs_to_know_where_the_sizes_come_from(tmp_path, monkeypatch, caps
     assert _run_cad_script(create_cad, argv, monkeypatch, capsys)[0] == 0
 
 
-def test_cad_from_a_poor_measurement_warns(tmp_path, monkeypatch, capsys):
+def test_cad_checks_that_the_user_really_gave_the_sizes(tmp_path, monkeypatch, capsys):
+    """目分量の寸法に "source": "user" と書いても通さない（2026-12-26: 実物の半分の高さのモデルになった）。"""
+    photos = tmp_path / "_tmp_t" / "uploads" / "1"
+    photos.mkdir(parents=True)
+    monkeypatch.setenv("AGENT_DEFAULT_WORKDIR", str(tmp_path))
+    monkeypatch.setenv("AGENT_EXEC_TMP_NAME", "t")
+    monkeypatch.setenv("AGENT_USER_NUMBERS", "3")
+    path = tmp_path / "s.json"
+    argv = [str(path), "--output", str(tmp_path / "s.step")]
+
+    def make(**extra):
+        path.write_text(json.dumps({"body": {"type": "box", "width": 40, "depth": 38, "height": 12}, **extra}), encoding="utf-8")
+        return _run_cad_script(create_cad, argv, monkeypatch, capsys)
+
+    code, r = make(source="user")  # 画像が無ければ、AI が決めた寸法だと伝えるだけ
+    assert code == 0 and "width 40" in r["warnings"][0] and "not_checked" not in r
+    (photos / "a.jpg").write_bytes(b"x")
+    code, err = make(source="user")
+    assert code != 0 and "width 40" in err and "measure_box.py" in err
+    code, err = make(source="drawing", drawing=str(tmp_path / "none.png"))
+    assert code != 0 and "A photo is not a drawing" in err
+    assert make(source="drawing", drawing=str(photos / "a.jpg"))[0] == 0
+    code, err = make(source="measurement")
+    assert code != 0 and "measured_from" in err
+    monkeypatch.setenv("AGENT_USER_NUMBERS", "4 38 12")  # 4cm × 38mm × 12mm
+    code, r = make(source="user")
+    assert code == 0 and "warnings" not in r and "check_model.py" in r["not_checked"]
+
+
+def test_cad_keeps_the_measured_sizes_of_an_edited_spec(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("AGENT_USER_NUMBERS", "")
     path = tmp_path / "m.json"
-    path.write_text(json.dumps(_measured() | {"match": "poor"}), encoding="utf-8")
-    code, r = _run_cad_script(create_cad, [str(path), "--output", str(tmp_path / "m.step")], monkeypatch, capsys)
-    assert code == 0 and "not reliable" in r["warnings"][0]
+    path.write_text(json.dumps(_measured()), encoding="utf-8")
+    code, r = _run_cad_script(create_cad, [str(path), "--model-only", "--output", str(tmp_path / "m.step")], monkeypatch, capsys)
+    assert code == 0 and "not_checked" in r and "image_check" not in r
+    spec_path = Path(r["spec_path"])
+    spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    argv = [str(spec_path), "--output", str(tmp_path / "m2.step")]
+    spec_path.write_text(json.dumps(spec | {"top_edge_radius": 0.5}), encoding="utf-8")
+    assert _run_cad_script(create_cad, argv, monkeypatch, capsys)[0] == 0
+    spec["body"]["height_rear"] *= 1.3
+    spec_path.write_text(json.dumps(spec), encoding="utf-8")
+    code, err = _run_cad_script(create_cad, argv, monkeypatch, capsys)
+    assert code != 0 and "neither measured nor told" in err
+
+
+def test_no_cad_model_is_made_from_a_poor_measurement(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "m.json"
+    path.write_text(json.dumps(_measured() | {"match": "poor", "next_step": "Stop measuring"}), encoding="utf-8")
+    for option in ([], ["--model-only"]):
+        code, err = _run_cad_script(create_cad, [str(path), *option, "--output", str(tmp_path / "m.step")], monkeypatch, capsys)
+        assert code == 1 and "no model was made" in err and "Stop measuring" in err
+    assert not (tmp_path / "m.step").exists()
+
+
+def test_the_model_is_checked_with_the_images_right_after_it_is_made(tmp_path, monkeypatch, capsys):
+    path, out = tmp_path / "m.json", tmp_path / "m.step"
+    path.write_text(json.dumps(_with_images(_measured(), tmp_path) | {"attached": None}), encoding="utf-8")
+    code, r = _run_cad_script(create_cad, [str(path), "--output", str(out)], monkeypatch, capsys)
+    assert code == 0 and r["image_check"]["result"] == "pass" and "not_checked" not in r
+    assert r["output_paths"] == [str(out), r["image_check"]["output_path"]]
+    saved = json.loads((tmp_path / "m_check.json").read_text(encoding="utf-8"))
+    assert saved["model_sha256"] == hashlib.sha256(out.read_bytes()).hexdigest()
+    # 画像が無くなっていても、モデルは返し、比べていないことを伝える
+    for v in tmp_path.glob("view*.png"):
+        v.unlink()
+    code, r = _run_cad_script(create_cad, [str(path), "--output", str(out)], monkeypatch, capsys)
+    assert code == 0 and r["image_check"]["result"] == "not done" and "not found" in r["image_check"]["reason"]
+
+
+def test_only_a_measurement_of_this_chat_made_by_the_script_is_used(tmp_path, monkeypatch, capsys):
+    uploads = tmp_path / "_tmp_here" / "uploads" / "1"
+    uploads.mkdir(parents=True)
+    m = _with_images(_measured(), uploads) | {"attached": None}
+    path, out = tmp_path / "m.json", tmp_path / "m.step"
+    monkeypatch.setenv("AGENT_DEFAULT_WORKDIR", str(tmp_path))
+    monkeypatch.setenv("AGENT_EXEC_TMP_NAME", "here")
+    monkeypatch.setenv("AGENT_USER_NUMBERS", "100")
+
+    def make(file: Path) -> tuple:
+        return _run_cad_script(create_cad, [str(file), "--output", str(out)], monkeypatch, capsys)
+
+    _common.write_measurement(m, path)
+    code, r = make(path)
+    assert code == 0 and r["image_check"]["result"] == "pass"
+    # 寸法を書き換えた JSON・寸法だけを手で書いた JSON は通さない
+    changed = json.loads(path.read_text(encoding="utf-8"))
+    changed["dimensions"]["depth"] += 1
+    (tmp_path / "c.json").write_text(json.dumps(changed), encoding="utf-8")
+    code, err = make(tmp_path / "c.json")
+    assert code == 1 and "was not written by measure_box.py" in err
+    code, err = _run_cad_script(check_model, [str(out), str(tmp_path / "c.json")], monkeypatch, capsys)
+    assert code == 1 and "was not written by measure_box.py" in err
+    (tmp_path / "f.json").write_text(json.dumps({"dimensions": m["dimensions"], "match": "good"}), encoding="utf-8")
+    spec = create_cad.from_measurement(m) | {"measured_from": str(tmp_path / "f.json")}
+    (tmp_path / "s.json").write_text(json.dumps(spec), encoding="utf-8")
+    code, err = make(tmp_path / "s.json")
+    assert code == 1 and "was not written by measure_box.py" in err
+    # ほかの会話の画像を測ったもの
+    monkeypatch.setenv("AGENT_EXEC_TMP_NAME", "other")
+    other = tmp_path / "_tmp_other" / "uploads" / "1"
+    other.mkdir(parents=True)
+    Image.new("RGB", (9, 9)).save(other / "a.png")
+    code, err = make(path)
+    assert code == 1 and "another chat" in err
+
+
+def test_images_that_are_too_poor_stop_the_measurement_before_the_questions(tmp_path, monkeypatch):
+    rng = np.random.default_rng(0)
+    sharp = Image.fromarray(np.kron(rng.integers(0, 255, (40, 40), np.uint8), np.ones((20, 20), np.uint8))).convert("RGB")
+    small, soft = sharp.resize((150, 150)), sharp.filter(ImageFilter.GaussianBlur(20))
+    whole = [0, 0, 800, 800]
+    assert _common.too_poor(sharp, whole) is None
+    assert "150 pixels" in _common.too_poor(small, [0, 0, 150, 150]) and "blurred" in _common.too_poor(soft, whole)
+    asked = []
+    monkeypatch.setattr(_common, "find_boxes", lambda images, obj, tmp: {i: [0, 0, *im.size] for i, im in images.items()})
+    monkeypatch.setattr(_common, "ask", lambda jobs, tmp: asked.extend(jobs) or [{"p": 1}] * len(jobs))
+
+    def run(images: list) -> tuple:
+        return _common.ask_images(dict(enumerate(images, 1)), "box", "?", {}, lambda a, box: a, tmp_path, True, rounds=1, need_clear=3)
+
+    with pytest.raises(_common.PoorImages, match="new images"):
+        run([sharp, sharp, small, soft])
+    assert not asked
+    got, failed = run([sharp, sharp, sharp, small])
+    assert sorted(got) == [1, 2, 3] and "pixels" in failed[4]
+
+
+def test_repeated_poor_measurements_say_stop(tmp_path, monkeypatch):
+    monkeypatch.setattr(measure_box, "tmp_dir", lambda: tmp_path / "image_measure")
+    (tmp_path / "image_measure").mkdir()
+    assert [measure_box._poor_count() for _ in range(3)] == [1, 2, 3]
+    (tmp_path / "uploads" / "2").mkdir(parents=True)  # 撮り直した画像が添付された
+    assert measure_box._poor_count() == 1
+    monkeypatch.setattr(measure_box, "_measure", lambda *a: None)
+    calls = []
+
+    def measure(again, earlier):
+        calls.append(again)
+        raise _common.PoorImages("x")
+
+    with pytest.raises(_common.PoorImages):
+        measure_box._best_of_two(measure, False)
+    assert calls == [False]
 
 
 _PLUG = {"name": "plug with cable", "face": "rear", "x": 5.0, "z": 20.0, "length": 40.0, "width": 24.0, "thickness": 13.0, "estimated": ["thickness"]}
@@ -912,10 +1055,12 @@ def test_a_part_that_is_not_in_the_images_fails(tmp_path, monkeypatch, capsys):
     code, err = _run_cad_script(create_cad, [str(path), "--with-cable", "--output", str(tmp_path / "a.step")], monkeypatch, capsys)
     assert code == 1 and "ask the user" in err
     spec = create_cad.from_measurement(json.loads(path.read_text(encoding="utf-8")))
+    spec["measured_from"] = str(path)
     spec["features"].append({"type": "boss", "face": "left", "x": 60, "y": 15, "diameter": 12, "depth": 20})
     file = tmp_path / "s.json"
     file.write_text(json.dumps(spec), encoding="utf-8")
-    assert _run_cad_script(create_cad, [str(file), "--output", str(tmp_path / "b.step")], monkeypatch, capsys)[0] == 0
+    code, err = _run_cad_script(create_cad, [str(file), "--output", str(tmp_path / "b.step")], monkeypatch, capsys)
+    assert code == 0, err
     code, r = _run_cad_script(check_model, [str(tmp_path / "b.step"), str(path)], monkeypatch, capsys)
     assert code == 0 and r["result"] == "fail" and "left face" in r["reason"]
 

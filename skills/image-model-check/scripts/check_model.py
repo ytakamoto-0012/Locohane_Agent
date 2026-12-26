@@ -8,6 +8,7 @@ image-measure の measure_box.py が保存したカメラの位置を使い、�
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -45,6 +46,11 @@ def _register(path: Path) -> dict[str, str]:
     thread_id, pm_dir, max_entries = path_memory.env_params()
     idx = path_memory.register(thread_id, str(path), pm_dir, max_entries, description="image-model-check")
     return {} if idx is None else {f"@{idx}": str(path)}
+
+
+def _sealed(m: dict) -> bool:
+    """measure_box.py が書いたままの JSON か（image-measure の _common.seal と同じ計算）。"""
+    return m.get("seal") == hashlib.sha256(("image-measure:" + json.dumps({k: v for k, v in m.items() if k != "seal"}, sort_keys=True)).encode()).hexdigest()
 
 
 def project(xyz: np.ndarray, view: dict) -> np.ndarray:
@@ -329,6 +335,8 @@ def run(args: argparse.Namespace) -> dict:
     measured = json.loads(path.read_text(encoding="utf-8-sig"))
     if not isinstance(measured, dict) or not measured.get("views") or measured.get("shape") != "box":
         raise ValueError("the dimensions file must be the JSON made by measure_box.py of image-measure")
+    if os.environ.get("AGENT_EXEC_TMP_NAME") and not _sealed(measured):
+        raise ValueError("this file was not written by measure_box.py, or it was edited afterwards, so it proves nothing. Run measure_box.py of image-measure on the images again")
     if missing := [v["image"] for v in measured["views"] if not Path(v["image"]).is_file()]:
         raise ValueError("the images used for the measurement are needed for the check, but were not found: " + ", ".join(missing))
     overlay = Path(args.output).resolve() if args.output else model.resolve().with_name(model.stem + "_check.png")
@@ -415,6 +423,10 @@ def run(args: argparse.Namespace) -> dict:
         "output_path": str(overlay),
         "side_by_side_paths": [str(p) for p in files],
     }
+    # 3D ビューアが、開く前にこの結果を利用者に見せる（どのモデルの結果かは中身のハッシュで見分ける）。
+    model.resolve().with_name(model.stem + "_check.json").write_text(
+        json.dumps({"model_sha256": hashlib.sha256(model.read_bytes()).hexdigest(), **result}, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
     memory: dict[str, str] = {}
     for p in (overlay, *files):
         memory.update(_register(p))
