@@ -91,10 +91,21 @@ For the list of bundled skills, see [README_DETAIL.en.md "Bundled skills"](READM
 - **AI model runtime**: an inference server that provides an OpenAI-compatible endpoint
   (tested with [llama.cpp](https://github.com/ggml-org/llama.cpp)'s `llama-server`, vLLM, Strata, etc.)
   and a model file to run on it
-- **GPU**: recommended (the developer tests with an NVIDIA GeForce RTX 5060 Ti 16GB + Qwen3.6-35B-A3B)
-- **PC specs guide** (running Qwen3.6-35B-A3B on llama.cpp): minimum RAM 32GB / VRAM 16GB;
-  recommended RAM 48GB / VRAM 16GB or RAM 64GB / VRAM 8GB. For the recommended startup settings, see
-  [README_DETAIL.en.md "Recommended settings for Qwen3.6-35B-A3B (llama.cpp)"](README_DETAIL.en.md#recommended-settings-for-qwen36-35b-a3b-llamacpp).
+- **GPU**: recommended (the GPU used in development is an NVIDIA GeForce RTX 5060 Ti 16GB)
+- **PC specs guide**:
+
+  | Configuration | RAM | VRAM (dedicated GPU memory) | Inference server | Model |
+  |------|-----|-------------------------|--------------|--------|
+  | Minimum | 32GB | 16GB | llama.cpp | Qwen3.6-35B-A3B-UD-IQ2_XXS |
+  | Recommended | 48GB | 16GB | llama.cpp | Qwen4-35B-A3B-UD-IQ3_XXS |
+  | Recommended | 64GB | 8GB | llama.cpp | Qwen4-35B-A3B-UD-IQ3_XXS |
+  | Recommended (with knowledge search) | 64GB | 16GB | Strata | Qwen4-35B-A3B-UD-IQ3_XXS |
+  | Recommended (for Qwen3.8-Flash-Next) | 96GB | 16GB | Strata | Qwen3.8-Flash-Next |
+
+  In the two configurations that use Strata, you can also run the embedding model Nemotron-3.5-Embed-1B-Q8_0 (with its mmproj)
+  on llama-server, entirely on the CPU, for high-accuracy knowledge search with vision support. With 96GB of RAM, there is also
+  ample room to work with CAD models. For the startup settings, see
+  [README_DETAIL.en.md "PC specs and recommended model settings"](README_DETAIL.en.md#pc-specs-and-recommended-model-settings).
 
 > **⚠️ Check the model license**
 > Licenses differ from model to model. Always check them for commercial use

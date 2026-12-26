@@ -713,16 +713,32 @@ llama-server --model C:\path\to\model.gguf --alias local-model --host 127.0.0.1 
   with startup CLI options such as `--repeat-penalty`, but values specified on the `[llm]` side of `config.ini`
   take precedence per request (llama-server's startup defaults are used only for unspecified = empty items).
 
-#### Recommended settings for Qwen3.6-35B-A3B (llama.cpp)
+#### PC specs and recommended model settings
 
-Recommended settings for running Qwen3.6-35B-A3B (unsloth's GGUF, `UD-IQ2_XXS` quantization) on llama-server
-as the model for Locohane. The assumed PC specs are:
+A guide to PC specs for running Locohane and the models that suit them (the GPU used in development is an RTX 5060 Ti 16GB).
+The 35B-A3B models are unsloth's GGUF files.
 
-| Configuration | RAM | VRAM (dedicated GPU memory) |
-|------|-----|-------------------------|
-| Minimum | 32GB | 16GB |
-| Recommended | 48GB | 16GB |
-| Recommended | 64GB | 8GB |
+| Configuration | RAM | VRAM (dedicated GPU memory) | Inference server | Model |
+|------|-----|-------------------------|--------------|--------|
+| Minimum | 32GB | 16GB | llama.cpp | Qwen3.6-35B-A3B-UD-IQ2_XXS |
+| Recommended | 48GB | 16GB | llama.cpp | Qwen4-35B-A3B-UD-IQ3_XXS |
+| Recommended | 64GB | 8GB | llama.cpp | Qwen4-35B-A3B-UD-IQ3_XXS |
+| Recommended (with knowledge search) | 64GB | 16GB | Strata | Qwen4-35B-A3B-UD-IQ3_XXS |
+| Recommended (for Qwen3.8-Flash-Next) | 96GB | 16GB | Strata | Qwen3.8-Flash-Next |
+
+In the two configurations that use Strata, you can also run the embedding model Nemotron-3.5-Embed-1B-Q8_0 (with its mmproj)
+on llama-server, entirely on the CPU. This gives you high-accuracy knowledge search with vision support (document pages are also searched as images).
+With 96GB of RAM, there is also ample room to work with CAD models in the 3D viewer.
+
+```cmd
+llama-server.exe --port 12440 --model D:\models\Nemotron-3.5-Embed-1B-Q8_0.gguf --mmproj D:\models\mmproj-Nemotron-3.5-Embed-1B-BF16.gguf --alias nemotron-3.5-embed-1b --embedding --pooling mean --device none --n-gpu-layers 0 --parallel 4 --kv-unified --ctx-size 8192 --batch-size 8192 --ubatch-size 8192
+```
+
+- `--device none --n-gpu-layers 0` avoids the GPU and leaves the VRAM to the chat model.
+- For the `config.ini` settings, see "Preparing and configuring the embedding server" and "Ingesting pages as images (image_input)" under "Vector DB".
+
+The recommended settings for running Qwen3.6-35B-A3B-UD-IQ2_XXS (the minimum configuration) on llama.cpp are below. For Qwen4-35B-A3B-UD-IQ3_XXS,
+change `--model` and `--mmproj` to the Qwen4 files (for a split GGUF, give the `-00001-of-` file).
 
 ```
   --port 8080
@@ -914,18 +930,18 @@ An example of the environment actually used to develop and verify this project.
 | Tool | Details |
 |--------|------|
 | ClaudeCode | Claude Pro Plan |
-| QwenCode | llama-server (local) + Qwen3.6-35B-A3B |
+| QwenCode | Strata (local) + Qwen4-35B-A3B-UD-IQ3_XXS |
 
 ### OS / hardware
 
 - OS: Windows 11
 - CPU: Intel(R) Core(TM) Ultra 5 225 (10 cores / 10 logical processors, base 3.30GHz)
-- Memory: 32GB
+- Memory: 96GB
 - GPU: NVIDIA GeForce RTX 5060 Ti (dedicated GPU memory 16.0GB)
 
 ### Example llama-server startup command
 
-`llama-server` is started with the following arguments to match the hardware above.
+The arguments previously used to run Qwen3.6-35B-A3B on `llama-server` with the GPU above.
 
 ```
   --model .\models\unsloth\Qwen3.6-35B-A3B-GGUF\Qwen3.6-35B-A3B-UD-Q4_K_M.gguf

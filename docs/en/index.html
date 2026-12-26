@@ -309,19 +309,22 @@
       <p class="section-lead">
         Requirements: Windows (tested on Windows 11), a Python 3.11 virtual environment, an inference server with an OpenAI-compatible endpoint
         (tested with <a href="https://github.com/ggml-org/llama.cpp">llama.cpp</a>'s <code>llama-server</code>, vLLM, Strata, etc.) and a model file. A GPU is recommended
-        (the developer tests with an RTX 5060 Ti 16GB + Qwen3.6-35B-A3B).
+        (the GPU used in development is an RTX 5060 Ti 16GB).
       </p>
-      <h3>PC specs guide (running Qwen3.6-35B-A3B on llama.cpp)</h3>
-      <div class="table-wrap" style="margin-bottom:36px">
+      <h3>PC specs guide</h3>
+      <div class="table-wrap" style="margin-bottom:16px">
         <table>
-          <thead><tr><th>Configuration</th><th>RAM</th><th>VRAM (dedicated GPU memory)</th></tr></thead>
+          <thead><tr><th>Configuration</th><th>RAM</th><th>VRAM (dedicated GPU memory)</th><th>Inference server</th><th>Model</th></tr></thead>
           <tbody>
-            <tr><td>Minimum</td><td>32GB</td><td>16GB</td></tr>
-            <tr><td>Recommended</td><td>48GB</td><td>16GB</td></tr>
-            <tr><td>Recommended</td><td>64GB</td><td>8GB</td></tr>
+            <tr><td>Minimum</td><td>32GB</td><td>16GB</td><td>llama.cpp</td><td>Qwen3.6-35B-A3B-UD-IQ2_XXS</td></tr>
+            <tr><td>Recommended</td><td>48GB</td><td>16GB</td><td>llama.cpp</td><td>Qwen4-35B-A3B-UD-IQ3_XXS</td></tr>
+            <tr><td>Recommended</td><td>64GB</td><td>8GB</td><td>llama.cpp</td><td>Qwen4-35B-A3B-UD-IQ3_XXS</td></tr>
+            <tr><td>Recommended (with knowledge search)</td><td>64GB</td><td>16GB</td><td>Strata</td><td>Qwen4-35B-A3B-UD-IQ3_XXS</td></tr>
+            <tr><td>Recommended (for Qwen3.8-Flash-Next)</td><td>96GB</td><td>16GB</td><td>Strata</td><td>Qwen3.8-Flash-Next</td></tr>
           </tbody>
         </table>
       </div>
+      <p style="margin-bottom:36px">In the two configurations that use Strata, you can also run the embedding model Nemotron-3.5-Embed-1B-Q8_0 (with its mmproj) on llama-server, entirely on the CPU, for high-accuracy knowledge search with vision support. With 96GB of RAM, there is also ample room to work with CAD models.</p>
       <div class="steps">
         <div class="step">
           <h3>Set the Python environment and install dependencies</h3>
@@ -333,7 +336,7 @@ python -m pip install -r requirements.txt</code></pre>
           <h3>Start the inference server</h3>
           <p>Example: llama-server (listening on <code>http://localhost:8080/v1</code>)</p>
 <pre><code>llama-server --model C:\path\to\model.gguf --alias local-model --host 127.0.0.1 --port 8080 -c 8192</code></pre>
-          <p>For Qwen3.6-35B-A3B, see <a href="https://github.com/ytakamoto-0012/Locohane_Agent/blob/main/README_DETAIL.en.md#recommended-settings-for-qwen36-35b-a3b-llamacpp">the recommended settings</a>.</p>
+          <p>For startup settings for each model, see <a href="https://github.com/ytakamoto-0012/Locohane_Agent/blob/main/README_DETAIL.en.md#pc-specs-and-recommended-model-settings">the recommended settings</a>.</p>
         </div>
         <div class="step">
           <h3>Prepare admin tool sign-in</h3>
