@@ -12,6 +12,8 @@
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-27
+
 ### 変更
 
 - `3d-model-create` スキルで、写真のメッシュを輪切りにしてつなぎ、CAD（STEP）にする作り方を無くし、形に合わせて作り分けるようにしました。
@@ -23,6 +25,11 @@
 - 0.19.0 で、箱形の製品の写真から CAD を作ると、平らな面・角・くぼみの無い塊のようなモデルになり、それでも「合格」と表示されることがある問題を直しました。
 - 写真から作ったモデルに、色の違う模様の所で、実物には無い穴が貫通することがある問題を直しました（メッシュ・CAD とも）。
 - CAD とメッシュの両方の欄がある質問に答えたとき、片方だけに書いても、選んでいないとみなされて作れないことがある問題を直しました。
+
+### 移行時の注意
+
+- `create_from_images.py` の `--output` に `.step` を指定して写真から CAD を作ることは、できなくなりました。箱形の物は `measure_box.py`（`image-measure`）と
+  `create_cad.py`、それ以外は `create_shape_cad.py` を使ってください。チャットから頼む場合は、何も変えなくてかまいません。
 
 ## [0.19.0] - 2026-12-27
 
@@ -2761,7 +2768,8 @@ v0.1.1 の `config.ini`・データをそのまま使う場合は、以下を確
 
 - 最初の公開版です。
 
-[Unreleased]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.19.0...HEAD
+[Unreleased]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.20.0...HEAD
+[0.20.0]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.17.3...v0.18.0
 [0.17.3]: https://github.com/ytakamoto-0012/Locohane_Agent/compare/v0.17.2...v0.17.3
