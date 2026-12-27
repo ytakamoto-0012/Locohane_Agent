@@ -223,7 +223,7 @@ def find_boxes(images: dict[int, Image.Image], obj: str, tmp: Path) -> dict[int,
         jobs.append({"image": str(tmp / f"all_{i}.jpg"), "prompt": prompt, "schema": schema})
     boxes = {}
     for i, a in zip(ids, ask(jobs, tmp)):
-        b = (a or {}).get("box")
+        b = (a or {}).get("box") or (a or {}).get("bbox_2d")
         p, q = (num(b[:2]), num(b[2:])) if isinstance(b, list) and len(b) == 4 else (None, None)
         if p and q and q[0] - p[0] > 20 and q[1] - p[1] > 20:
             w, h = images[i].size
