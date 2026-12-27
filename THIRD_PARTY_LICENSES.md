@@ -1,7 +1,7 @@
 # 第三者ライセンス告知 (THIRD_PARTY_LICENSES)
 
 本ファイルは Locohane が実行時に利用する第三者オープンソース
-パッケージとそのライセンスの一覧です（tools/gen_licenses.py で自動生成 / 生成日: 2026-12-25）。
+パッケージとそのライセンスの一覧です（tools/gen_licenses.py で自動生成 / 生成日: 2026-12-27）。
 対象は requirements.txt の直接依存から到達する実行時の推移的依存集合です。
 
 再生成:
@@ -15,13 +15,13 @@ python tools/gen_licenses.py
 
 | ライセンス種別 | パッケージ数 |
 |---|---:|
-| MIT | 64 |
-| Apache 2.0 | 38 |
-| BSD | 34 |
+| MIT | 65 |
+| Apache 2.0 | 39 |
+| BSD | 39 |
 | PSF | 4 |
 | MPL 2.0 | 2 |
 | LGPL | 1 |
-| **合計** | **143** |
+| **合計** | **150** |
 
 > 寛容ライセンス（MIT / Apache 2.0 / BSD / PSF / ISC）、ファイル単位の弱いコピーレフト（MPL 2.0）、
 > ライブラリ単位の弱いコピーレフト（LGPL）だけであれば、改変せず依存として利用する
@@ -88,6 +88,7 @@ python tools/gen_licenses.py
 | httpx2 | 2.13.1 | BSD-3-Clause | https://github.com/pydantic/httpx2 |
 | huggingface-hub | 2.1.1 | Apache Software License | https://github.com/huggingface/huggingface_hub |
 | idna | 3.18 | BSD-3-Clause | https://github.com/kjd/idna |
+| imageio | 2.38.0 | BSD-2-Clause | https://github.com/imageio/imageio |
 | jiter | 0.16.0 | MIT | https://github.com/pydantic/jiter/ |
 | jmespath | 1.1.0 | MIT License | https://github.com/jmespath/jmespath.py |
 | jsonpatch | 1.33 | BSD License | https://github.com/stefankoegl/python-json-patch |
@@ -104,8 +105,10 @@ python tools/gen_licenses.py
 | langgraph-prebuilt | 1.1.0 | MIT | https://github.com/langchain-ai/langgraph/tree/main/libs/prebuilt |
 | langgraph-sdk | 0.4.17 | MIT | https://github.com/langchain-ai/langgraph/tree/main/libs/sdk-py |
 | langsmith | 0.10.2 | MIT | https://smith.langchain.com/ |
+| lazy-loader | 0.6 | BSD-3-Clause | https://scientific-python.org/specs/spec-0001/ |
 | llvmlite | 0.50.0 | BSD-2-Clause; Apache-2.0 WITH LLVM-exception (bundled LLVM) | http://llvmlite.readthedocs.io |
 | lxml | 6.1.1 | BSD-3-Clause | https://lxml.de/ |
+| manifold3d | 4.0.0 | Apache Software License | https://github.com/elalish/manifold |
 | markdown-it-py | 4.2.0 | MIT License | https://github.com/executablebooks/markdown-it-py |
 | matplotlib | 3.11.2 | Python Software Foundation License | https://matplotlib.org |
 | mcp | 2.4.1 | MIT License | https://modelcontextprotocol.io |
@@ -116,6 +119,7 @@ python tools/gen_licenses.py
 | msgpack | 1.2.4 | Apache-2.0 | https://msgpack.org/ |
 | multidict | 6.7.1 | Apache License 2.0 | https://github.com/aio-libs/multidict |
 | multimethod | 1.12 | Apache Software License | https://github.com/coady/multimethod |
+| networkx | 3.6.1 | BSD-3-Clause | https://networkx.org/ |
 | nlopt | 2.11.0 | MIT License |  |
 | numba | 0.68.1 | BSD License | https://numba.pydata.org |
 | numpy | 2.3.5 | BSD License | https://numpy.org |
@@ -156,6 +160,7 @@ python tools/gen_licenses.py
 | rich | 15.0.0 | MIT License | https://github.com/Textualize/rich |
 | rpds-py | 2026.6.3 | MIT | https://github.com/crate-py/rpds |
 | runtype | 0.5.3 | MIT License | https://github.com/erezsh/runtype |
+| scikit-image | 0.26.0 | BSD License | https://scikit-image.org |
 | scipy | 1.17.1 | BSD License | https://scipy.org/ |
 | simple-websocket | 1.1.0 | MIT License | https://github.com/miguelgrinberg/simple-websocket |
 | six | 1.17.0 | MIT License | https://github.com/benjaminp/six |
@@ -164,6 +169,7 @@ python tools/gen_licenses.py
 | sse-starlette | 3.4.5 | BSD-3-Clause | https://github.com/sysid/sse-starlette |
 | starlette | 1.3.1 | BSD-3-Clause | https://github.com/Kludex/starlette |
 | tenacity | 9.1.4 | Apache Software License | https://github.com/jd/tenacity |
+| tifffile | 2026.3.3 | BSD-3-Clause | https://www.cgohlke.com |
 | tiktoken | 0.13.0 | MIT License | https://github.com/openai/tiktoken |
 | tokenizers | 0.23.3 | Apache Software License | https://github.com/huggingface/tokenizers |
 | tomli | 2.4.1 | MIT | https://github.com/hukkin/tomli |
@@ -175,6 +181,7 @@ python tools/gen_licenses.py
 | trame-server | 4.1.2 | Apache Software License |  |
 | trame-vtk | 2.11.17 | BSD License |  |
 | trame-vuetify | 3.3.0 | MIT License |  |
+| trimesh | 5.2.6 | MIT License | https://github.com/mikedh/trimesh |
 | truststore | 0.10.5 | MIT | https://github.com/sethmlarson/truststore |
 | typing-extensions | 4.16.0 | PSF-2.0 | https://github.com/python/typing_extensions |
 | typing-inspection | 0.4.2 | MIT | https://github.com/pydantic/typing-inspection |

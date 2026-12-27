@@ -58,6 +58,9 @@ TOP = [
     "ezdxf",
     "scipy",
     "meteorjson",
+    "trimesh",
+    "manifold3d",
+    "scikit-image",
 ]
 # 改変せず別のライブラリとして使う（動的リンク）限り商用利用できる弱いコピーレフト。
 WEAK_COPYLEFT = {"LGPL", "MPL 2.0"}
