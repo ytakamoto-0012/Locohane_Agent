@@ -23,6 +23,7 @@ sys.path[:0] = _DIRS
 import _as_cad  # noqa: E402
 import _choice  # noqa: E402
 import _common  # noqa: E402
+import _cutout  # noqa: E402
 import _fit  # noqa: E402
 import _output  # noqa: E402
 import _silhouette  # noqa: E402
@@ -231,7 +232,7 @@ def test_cad_is_turned_for_round_things_and_joined_from_sections_for_others(make
     v, t = _solid.mesh(_solid.carve(rig, 80))
     straight, place = _output.lay_straight(v, rig)
     out = tmp_path / "a.step"
-    made_by, size, gaps, _ = create_from_images.make_cad(rig, straight * 40, t, place, 40.0, out)
+    made_by, size, gaps, _, _ = create_from_images.make_cad(rig, straight * 40, t, place, 40.0, out)
     assert made_by.startswith(how)
     assert np.mean(gaps) < create_from_images.MEAN_LIMIT
     solid = cq.importers.importStep(str(out))
@@ -270,3 +271,48 @@ def test_nothing_is_made_before_the_user_has_chosen(tmp_path, monkeypatch) -> No
     monkeypatch.setenv("AGENT_USER_TEXT", "3Dモデルを作って\nCAD（STEP）")
     with pytest.raises(ValueError, match="the user chose CAD"):
         create_from_images.run(args)
+
+
+def test_pinholes_are_filled_but_real_holes_stay() -> None:
+    m = np.zeros((300, 300), np.uint8)
+    m[50:250, 50:250] = 1
+    real = m.copy()
+    real[100:140, 100:140] = 0
+    holes = real.copy()
+    holes[200, 60:240:4] = 0
+    np.testing.assert_array_equal(_cutout.fill(holes), real)
+
+
+def test_a_missing_corner_shows_although_the_mean_is_small(made) -> None:
+    rig, v, t = made
+    whole = _solid.off_by(rig, v, t)
+    dented = v.copy()
+    near = (v[:, 0] < -0.6) & (v[:, 1] < 0)  # 端の一部だけをへこませる
+    dented[near, 0] = -0.6
+    assert whole.max() < create_from_images.PART_TELL < _solid.off_by(rig, dented, t).max()
+
+
+def test_depth_that_eats_the_outline_is_not_used(made, monkeypatch) -> None:
+    rig = replace(made[0])
+    monkeypatch.setattr(_solid._depth, "align", lambda *a: ([], [], 0.0))
+    tried = []
+
+    def eat(rig, f, depths, trust, doubtful):
+        tried.append(doubtful)
+        value = f.value.copy()
+        value[: value.shape[0] // 4] = -f.step
+        return _solid.Field(value, f.low, f.step)
+
+    monkeypatch.setattr(_solid, "hollow", eat)
+    v, _ = _solid.build(rig, 80)
+    assert len(tried) == 2 and not rig.dents
+    np.testing.assert_allclose(np.ptp(v, 0), np.ptp(made[1], 0), atol=1e-6)
+
+
+def test_cad_with_broken_faces_is_refused(made, tmp_path: Path, monkeypatch) -> None:
+    rig, v, t = made
+    straight, place = _output.lay_straight(v, rig)
+    good = _as_cad.triangles
+    monkeypatch.setattr(_as_cad, "triangles", lambda *a: (lambda p, f: (p, f[:, ::-1]))(*good(*a)))  # 裏返った面
+    with pytest.raises(ValueError, match="could not be turned into CAD"):
+        create_from_images.make_cad(rig, straight, t, place, 1.0, tmp_path / "a.step")

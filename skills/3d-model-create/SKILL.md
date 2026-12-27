@@ -62,6 +62,8 @@ Give a size only if the user wrote it. One size is enough.
 - `image_check`: the script has already compared the model with the photos. Do not run another check.
   - `pass`: only about `compared`. Tell the user everything in `not_compared`.
   - `fail`: tell the user that the model does not match, and why. Do not run it again with the same photos.
+  - `differs`: places where the outline is off, also when the result is `pass`. Look at them in the picture below: a string, cable or plug that is
+    not in the model is fine. If a piece of the object itself is missing, tell the user.
 - `scale` starts with `UNKNOWN`: the shape is right, the size is not. Say so. If the user tells a real length later, see "Change only the size".
 - `warnings`: tell the user.
 - Look at `output_path` of `image_check` with `analyze_image`: left is the photo with the outline of the model in red, right is the model.

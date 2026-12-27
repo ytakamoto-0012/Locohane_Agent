@@ -17,6 +17,7 @@ from _predict import View, open_model, vision_dir
 MODEL = vision_dir() / "sam2.1-hiera-small"
 FILES = ("vision_encoder_fp16.onnx", "prompt_encoder_mask_decoder.onnx")  # 同じ名前の .onnx_data も要る
 _SAM = 1024
+_PINHOLE = 0.004  # これより小さい穴は、切り抜きの誤りとみなす（物の面積に対する比）
 _THIN = 0.012  # これより細い物（ひも・コード）は切り抜きから外す（物の大きさに対する比の半分）
 
 
@@ -330,7 +331,7 @@ class Cutter:
         small, large = whole(soft), whole(more)
         if small is None or large is None:
             return None
-        return Cut(small, large, fit(soft))
+        return Cut(fill(small), fill(large), fit(soft))
 
 
 def center_of(views: list[View], rs: list[np.ndarray], ts: list[np.ndarray], scenes: list[Scene]) -> tuple[np.ndarray, float]:
@@ -414,8 +415,16 @@ def agree(views: list[View], rs: list[np.ndarray], ts: list[np.ndarray], scenes:
             votes = [_look(m, v, rj, tj, xyz).mean() for j, (m, v, rj, tj) in enumerate(zip(likely, views, rs, ts)) if j != i]
             if np.mean(votes) > 0.55:
                 mask |= part.astype(np.uint8)
-        out.append(cv2.morphologyEx(mask, cv2.MORPH_CLOSE, _disk(3)) & (c.more | mask))
+        out.append(fill(cv2.morphologyEx(mask, cv2.MORPH_CLOSE, _disk(3)) & (c.more | mask)))
     return out
+
+
+def fill(m: np.ndarray) -> np.ndarray:
+    """針で突いたような小さい穴をふさぐ。残すと、立体に細い穴が開き、輪郭のずれも実際より大きく出る。"""
+    n, label, stats, _ = cv2.connectedComponentsWithStats(1 - m)
+    small = stats[:, cv2.CC_STAT_AREA] < _PINHOLE * m.sum()
+    small[0] = False  # 0 は物そのもの
+    return (m | small[label]).astype(np.uint8)
 
 
 def _disk(r: float) -> np.ndarray:

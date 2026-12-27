@@ -36,6 +36,7 @@ class Rig:
     misfit: np.ndarray  # 写真ごとの輪郭のずれ（物の大きさに対する比）
     dropped: dict[int, str]  # 使わなかった写真の番号と理由
     floor: bool  # 机の面が分かったか
+    dents: bool = True  # 予測した奥行きでくぼみを彫ったか
 
 
 def _outlines(views: list[View], masks: list[np.ndarray]) -> list[_silhouette.Outline]:

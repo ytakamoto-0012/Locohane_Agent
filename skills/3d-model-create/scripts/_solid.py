@@ -16,6 +16,7 @@ from _fit import Rig
 
 
 _DOUBT = 0.02  # 予測した奥行きの誤差（物の大きさに対する比）
+_CARVED = 1.5  # くぼみを彫ったことで増えてよい、輪郭の食い違いの太さ（物の大きさに対する %）
 _SOFT = 2.0  # 奥行きをならす幅（格子の数）
 
 
@@ -100,7 +101,7 @@ def carve(rig: Rig, cells: int = 150) -> Field:
     return field(low, high, cells)
 
 
-def hollow(rig: Rig, f: Field, depths: list[np.ndarray], trust: list[np.ndarray], reach: float = 0.05) -> Field:
+def hollow(rig: Rig, f: Field, depths: list[np.ndarray], trust: list[np.ndarray], doubtful: float = _DOUBT, reach: float = 0.05) -> Field:
     """予測した奥行きで、輪郭では分からないくぼみを削る。"""
     size = float(2 * rig.radius / 1.2)
     near = reach * size
@@ -143,7 +144,7 @@ def hollow(rig: Rig, f: Field, depths: list[np.ndarray], trust: list[np.ndarray]
     # 予測した奥行きの細かい凸凹をならす（遠く離れた面どうしは混ぜない）
     value = ndimage.gaussian_filter(value, _SOFT)
     # 輪郭の立体との差が小さい所は、奥行きの誤差とみなして輪郭の方を信じる（境目に段が付かないよう、少しずつ切り替える）。
-    doubt = _DOUBT * size
+    doubt = doubtful * size
     value = value + doubt * np.clip((4 * doubt - f.value) / (3 * doubt), 0, 1)
     # 細い部分（軸など）は、奥行きの誤差の方が太さより大きいので、輪郭どおりに残す。
     cells = int(np.ceil(0.03 * size / f.step))
@@ -230,8 +231,38 @@ def mesh(f: Field, smooth: float = 0.8) -> tuple[np.ndarray, np.ndarray]:
     return v, t
 
 
+def off_by(rig: Rig, v: np.ndarray, t: np.ndarray) -> np.ndarray:
+    """写真ごとの、輪郭がまとまって食い違う所の太さ（物の大きさに対する %）。
+
+    輪郭のずれの平均（_output.compare）では、一か所だけの大きな欠けは、合っている所に薄められて見えなくなる。
+    """
+    out = []
+    for view, r, move, m in zip(rig.views, rig.r, rig.t, rig.masks):
+        q = v @ r.T + move
+        have = np.zeros(m.shape, np.uint8)
+        for tri in (q[:, :2] / q[:, 2:] * view.focal + m.shape[0] / 2).round().astype(np.int32)[t]:
+            cv2.fillConvexPoly(have, tri, 1)
+        ys, xs = np.nonzero(m)
+        both = [cv2.distanceTransform(np.pad(a & (1 - b), 1), cv2.DIST_L2, 5).max() for a, b in ((m, have), (have, m))]
+        out.append(200 * max(both) / max(np.ptp(xs), np.ptp(ys)))
+    return np.array(out)
+
+
+def volume(v: np.ndarray, t: np.ndarray) -> float:
+    a, b, c = (v[t[:, i]] for i in range(3))
+    return float((np.cross(a, b) * c).sum() / 6)
+
+
 def build(rig: Rig, cells: int = 150) -> tuple[np.ndarray, np.ndarray]:
     """(頂点, 三角形)。"""
     outline = carve(rig, cells)
     depths, trust, _ = _depth.align(rig.views, rig.r, rig.t, rig.masks, rig.depths, 2 * rig.radius / 1.2)
-    return mesh(hollow(rig, outline, depths, trust))
+    whole = mesh(outline)
+    base = off_by(rig, *whole)
+    # 黒い物や光る物では奥行きの予測が外れ、彫りすぎて輪郭まで欠けることがある。そのときは、浅いくぼみを信じないで彫り直し、それでもだめなら彫らない。
+    for doubtful in (_DOUBT, 2.5 * _DOUBT):
+        made = mesh(hollow(rig, outline, depths, trust, doubtful))
+        if (off_by(rig, *made) - base).max() < _CARVED:
+            return made
+    rig.dents = False
+    return whole

@@ -33,6 +33,9 @@ AT_MOST = 10
 # 輪郭のずれの上限（写っている物の大きさに対する %）。実物の写真で、形の正しいモデルは平均 0.3〜1.1、見て分かるほど崩れたモデルは 1.5 だった。
 MEAN_LIMIT = 1.3
 IMAGE_LIMIT = 3.0  # いちばんずれた画像
+# 輪郭が一か所だけまとまって食い違う所の太さ（同じく %）。正しいモデルでも、切り抜きに残ったひもやプラグの所で 9 くらいになるので、知らせるだけの値と、不合格にする値を分ける。
+PART_TELL, PART_LIMIT = 5.0, 15.0
+_BROKEN = 0.15  # CAD にして体積がこれより変わったら、面が裏返るなどして壊れている（正しい CAD は 0.07 以下、壊れた CAD は 1 以上だった）
 MIN_PIXELS = 200  # 物の写っている大きさ（長辺）の下限。予測に使う画像は小さいので、寸法を測るとき（300）より小さくてよい
 TRIANGLES = 80000
 SIDES = {"long_mm": 0, "short_mm": 1, "height_mm": 2}
@@ -195,11 +198,13 @@ def off_limits(gaps: list[float]) -> bool:
     return np.mean(gaps) > MEAN_LIMIT or max(gaps) > IMAGE_LIMIT
 
 
-def make_cad(rig, v: np.ndarray, t: np.ndarray, place: np.ndarray, k: float, out: Path) -> tuple[str, np.ndarray, list[float], list[np.ndarray]]:
-    """メッシュ（v は仕上がりの座標）を CAD にして書き出す。(作り方の説明, 大きさ, 輪郭のずれ, 比べた絵)。"""
+def make_cad(rig, v: np.ndarray, t: np.ndarray, place: np.ndarray, k: float, out: Path) -> tuple[str, np.ndarray, list[float], list[np.ndarray], np.ndarray]:
+    """メッシュ（v は仕上がりの座標）を CAD にして書き出す。(作り方の説明, 大きさ, 輪郭のずれ, 比べた絵, 一か所の食い違いの太さ)。"""
     import cadquery as cq
 
     import _as_cad
+
+    import _solid
 
     size = float(np.ptp(v, 0).max())
     best = None
@@ -211,16 +216,19 @@ def make_cad(rig, v: np.ndarray, t: np.ndarray, place: np.ndarray, k: float, out
         if solid is None or not solid.isValid() or solid.Volume() <= 0:
             continue
         p, faces = _as_cad.triangles(solid, size)
-        gaps, pictures = _output.compare(rig, (p / k - place[:, 3]) @ place[:, :3], faces, np.full((len(faces), 3), (150.0, 160.0, 175.0)))
+        if abs(_solid.volume(p, faces) / _solid.volume(v, t) - 1) > _BROKEN:  # 外から見た輪郭は合っていても、面が壊れていることがある
+            continue
+        seen = (p / k - place[:, 3]) @ place[:, :3]
+        gaps, pictures = _output.compare(rig, seen, faces, np.full((len(faces), 3), (150.0, 160.0, 175.0)))
         if best is None or np.mean(gaps) < np.mean(best[2]):
-            best = how, np.ptp(p, 0), gaps, pictures, solid
+            best = how, np.ptp(p, 0), gaps, pictures, _solid.off_by(rig, seen, faces), solid
         if not off_limits(gaps):  # 写真に合っていれば、面の少ない作り方の方を採る
-            best = how, np.ptp(p, 0), gaps, pictures, solid
+            best = how, np.ptp(p, 0), gaps, pictures, _solid.off_by(rig, seen, faces), solid
             break
     if best is None:
         raise ValueError("this shape could not be turned into CAD. Tell the user, and offer a mesh (--output ending with .stl) instead")
-    cq.exporters.export(cq.Workplane(obj=best[4]), str(out))
-    return best[:4]
+    cq.exporters.export(cq.Workplane(obj=best[5]), str(out))
+    return best[:5]
 
 
 def run(args: argparse.Namespace) -> dict:
@@ -290,9 +298,10 @@ def run(args: argparse.Namespace) -> dict:
     size, how = size * k, None
     if cad:
         _say("turning it into CAD")
-        how, size, gaps, pictures = make_cad(rig, straight, t, place, k, out)
+        how, size, gaps, pictures, parts = make_cad(rig, straight, t, place, k, out)
     else:
         gaps, pictures = _output.compare(rig, v, t, color)
+        parts = _solid.off_by(rig, v, t)
         _output.write_stl(out, straight, t, color)
 
     picture = out.with_name(out.stem + "_check.png")
@@ -301,9 +310,16 @@ def run(args: argparse.Namespace) -> dict:
     reasons = []
     if off_limits(gaps):
         reasons.append("the outline of the model is off the outline of the object in the images")
+    if max(parts) > PART_LIMIT:
+        reasons.append("a large part of the object is missing in the model, or the model has a part that the object does not have")
     if len(ids) - len(rig.dropped) < 0.6 * (len(images) or 1):
         reasons.append("too many of the images could not be used")
-    not_compared = ["dents and small details inside the outline (their depth is an estimate)"]
+    not_compared = [
+        "dents and small details inside the outline (their depth is an estimate)"
+        if rig.dents
+        else "dents: they were left out, because their depth could not be estimated reliably (common with black or shiny objects)"
+    ]
+    differs = [f"image {w.number}: the outlines differ at one place by {p:.0f} % of the size of the object" for w, p in zip(rig.views, parts) if p > PART_TELL]
     if blind > 0.03:
         not_compared.append(f"{blind * 100:.0f} % of the surface is not visible in any image (its shape is a guess; this includes the bottom)")
     if side := _output.unseen_side(rig):
@@ -313,6 +329,7 @@ def run(args: argparse.Namespace) -> dict:
         "result": "fail" if reasons else "pass",
         **({"reason": "; ".join(reasons), "next_step": f"Tell the user that the check failed and why. {_common.RETAKE}"} if reasons else {}),
         "compared": [f"outer outline, in images {', '.join(str(w.number) for w in rig.views)}"],
+        **({"differs": differs} if differs else {}),
         "not_compared": not_compared,
         "gap_percent": round(float(np.mean(gaps)), 2),
         "limit_percent": MEAN_LIMIT,
