@@ -167,13 +167,13 @@ LLM の答えには数 % のばらつきが残るので、ここからは LLM �
 撮り直しを頼むよう伝えます。輪郭が見つからなかった画像の `error_percent` には、数値ではなく「合っていない」と出します。
 
 結果の JSON には、中身から計算した印（`seal`）が入ります。寸法を手で書き換えた JSON や、手で書いた JSON は、
-`cad-create` と `image-model-check` が受け付けません。
+`3d-model-create` と `image-model-check` が受け付けません。
 
 `error_percent` が小さくても、寸法が正しいとは限りません。`plus_minus` と合わせて見てください。
 
 ## 座標の決まり
 
-どのスクリプトの出力も、`cad-create` と `image-model-check` も、この座標を使います。
+どのスクリプトの出力も、`3d-model-create` と `image-model-check` も、この座標を使います。
 
 - `x`：左右。中心線が 0、右が正
 - `y`：後ろの辺（印に近い側）が 0、前へ向かって正

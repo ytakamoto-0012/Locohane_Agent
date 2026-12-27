@@ -1,6 +1,6 @@
 ---
 name: image-measure
-description: Measures the real dimensions and proportions of objects from images (photos, screenshots, scans) or a video with no ruler in the picture; the first step before making a CAD model (STEP) of what is in them. For a 3D model or mesh (STL) of any shape, use `mesh-create` alone. Works out width, depth and heights of box-shaped or wedge-shaped products from 3 or more images, the position and size of details on it (logo, button, window, recess, plug), distances between any named points of an object of any shape from 3 or more images, and lengths on a flat surface from 1 image with a reference of known size (A4 paper, card). Use it whenever the user gives images or a video and wants sizes, dimensions, ratios, a drawing, or a CAD model of what is in them. Always use it instead of guessing sizes from looking at an image. To turn the result into a CAD model (STEP), use `cad-create` next; to check a model against the images, use `image-model-check`.
+description: Measures the real dimensions and proportions of objects from images (photos, screenshots, scans) or a video with no ruler in the picture; to make a 3D model, CAD, STEP or STL, start with `3d-model-create` instead, not here. Works out width, depth and heights of box-shaped or wedge-shaped products from 3 or more images, the position and size of details on it (logo, button, window, recess, plug), distances between any named points of an object of any shape from 3 or more images, and lengths on a flat surface from 1 image with a reference of known size (A4 paper, card). Use it whenever the user gives images or a video and wants sizes, dimensions, ratios, or a drawing of what is in them. Always use it instead of guessing sizes from looking at an image. To check a model against the images, use `image-model-check`.
 license: MIT
 metadata:
   author: ytakamoto
@@ -8,6 +8,8 @@ metadata:
 ---
 
 # image-measure
+
+If the user wants a 3D model, read `3d-model-create` first and ask what it says there. Come here only for the measurement of a box-shaped object.
 
 Never guess dimensions by looking at an image. Run one of these scripts. They ask the LLM only
 where points are in each image, and calculate the dimensions so that they fit all the images.
@@ -73,7 +75,7 @@ on each side, `height`), `insets` (`x` from the center line, `y` from the rear e
 `grid_paths` (each face seen from the front with a grid in mm).
 
 `attached`: a plug or cable that comes out of a side of the body, found by itself (`null` = none was found): `face`, `x` (or `y`) and `z` of its center,
-`length`, `width`, `thickness`. The items in `estimated` were not measured. `create_cad.py` of `cad-create` can add it to the model.
+`length`, `width`, `thickness`. The items in `estimated` were not measured. `create_cad.py` of `3d-model-create` can add it to the model.
 
 If the real width becomes known later, do not measure again. This only scales the finished result (a few seconds, the shape stays the same):
 
@@ -105,7 +107,7 @@ python measure_details.py "C:\work\adapter.json" --face top --part "logo: white 
   `x` is from the center line, `y` from the rear edge, `z` from the desk.
 - Depths of recesses and heights of raised parts are not in this output. For a square part on the top face, `measure_box.py`
   with `--inset` gives an estimate (`sink`). Otherwise ask the user for them, or say they are estimates.
-- To put the parts into a CAD model, give this JSON to `create_cad.py` of `cad-create` with `--details`.
+- To put the parts into a CAD model, give this JSON to `create_cad.py` of `3d-model-create` with `--details`.
 
 ### measure_points.py
 

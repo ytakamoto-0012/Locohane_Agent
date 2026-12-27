@@ -56,6 +56,26 @@ def _outside(rig: Rig, xyz: np.ndarray) -> np.ndarray:
     return np.array(out, np.float32)
 
 
+def _desk(rig: Rig, inside: np.ndarray, step: float) -> float:
+    """机の高さ。推定した高さ（z = 0）で切ると、写真に写っている所が消えるときは、消えない高さまで下げる。
+
+    inside は、輪郭だけで削り出した立体の中の点。机の高さの推定は物の大きさの 1 割ほど外れることがあり、高すぎると、
+    机に寝かせた細い軸のような低い部分が丸ごと無くなる。
+    """
+    if not len(inside):
+        return 0.0
+    level = 0.0
+    for v, r, t in zip(rig.views, rig.r, rig.t):
+        q = inside @ r.T + t
+        k = 1.5 * step * v.focal / float(np.median(q[:, 2]))
+        cell = np.floor(q[:, :2] / q[:, 2:] * v.focal / k).astype(np.int64)
+        cell -= cell.min(0)
+        top = np.full(int((cell.max(0) + 1).prod()), -np.inf)
+        np.maximum.at(top, cell[:, 0] * int(cell[:, 1].max() + 1) + cell[:, 1], inside[:, 2])  # 画素の先にある、いちばん高い所
+        level = min(level, float(np.percentile(top[np.isfinite(top)], 1)))
+    return level
+
+
 def carve(rig: Rig, cells: int = 150) -> Field:
     """輪郭と机だけで削り出した立体。"""
 
@@ -68,7 +88,7 @@ def carve(rig: Rig, cells: int = 150) -> Field:
         if len(e) >= 6:  # 1 枚だけが物の外だと言う所は、少しだけ疑う
             value = np.where(e[1] > 0, np.maximum(e[0], np.minimum(e[1], e[0] + 0.01 * rig.radius)), e[0])
         if rig.floor:
-            value = np.minimum(value, xyz[:, 2])
+            value = np.minimum(value, xyz[:, 2] - _desk(rig, xyz[value > -0.5 * step], step))
         f.value = value.reshape(f.value.shape)
         return f
 
@@ -77,8 +97,6 @@ def carve(rig: Rig, cells: int = 150) -> Field:
     if not len(where) or rough.value.max() <= 0:
         raise ValueError("the outlines in the images do not share any space")
     low, high = rough.low + (where.min(0) - 2) * rough.step, rough.low + (where.max(0) + 2) * rough.step
-    if rig.floor:
-        low[2] = min(low[2], -2 * (high - low).max() / cells)
     return field(low, high, cells)
 
 

@@ -12,7 +12,7 @@ import uuid
 
 from . import _script_job
 from . import _state
-from ._chat_facts import user_numbers_env
+from ._chat_facts import user_env
 from ._script_job import _BackgroundJob, _background_job_started_message, _finalize_script_job_result, _purge_stale_background_jobs, _run_background_job
 from ._subprocess_env import _run_script_guard_env
 
@@ -59,7 +59,7 @@ async def run_script_background(skill_name: str, script_filename: str, script_ar
         return prepared
     cmd, workdir = prepared
     env, guard_dir = _run_script_guard_env(workdir, skill_name, script_filename, "run_script_background")
-    env.update(await user_numbers_env())
+    env.update(await user_env())
 
     _purge_stale_background_jobs()
 

@@ -102,7 +102,7 @@ def write_stl(path, v: np.ndarray, t: np.ndarray, color: np.ndarray) -> None:
     five = np.round(color / 255 * 31).astype(np.uint16)
     rows["c"] = 0x8000 | five[:, 0] << 10 | five[:, 1] << 5 | five[:, 2]
     with open(path, "wb") as f:
-        f.write(b"mesh-create (mm)".ljust(80, b" ") + np.uint32(len(t)).tobytes() + rows.tobytes())
+        f.write(b"3d-model-create (mm)".ljust(80, b" ") + np.uint32(len(t)).tobytes() + rows.tobytes())
 
 
 def read_stl(path) -> tuple[np.ndarray, np.ndarray]:

@@ -1,10 +1,10 @@
-"""写真（または動画）から、物の形のメッシュ（STL）を作る。
+"""写真（または動画）から、物の形の色付きメッシュ（STL）か CAD（STEP）を作る。どちらかは --output の拡張子で決まる。
 
 LLM に聞くのは「この物を囲む四角」だけ。カメラの位置・切り抜き・形は、CPU で動く画像用の小型モデルと計算で求める。
-作ったメッシュは写真と比べ、結果を <モデル>_check.json にも残す（3D ビューアが利用者に見せる）。
+CAD は、できたメッシュを回転体か断面をつないだ立体に直したもの。作ったモデルは写真と比べ、結果を <モデル>_check.json にも残す（3D ビューアが利用者に見せる）。
 
-    python create_mesh.py 1.jpg 2.jpg 3.jpg ... --object "red carp figurine" --long-mm 80 --output C:/work/carp.stl
-    python create_mesh.py C:/work/carp.stl --long-mm 75 --output C:/work/carp_75.stl      大きさだけを変える
+    python create_from_images.py 1.jpg 2.jpg 3.jpg ... --object "red carp figurine" --long-mm 80 --output C:/work/carp.stl
+    python create_from_images.py C:/work/carp.stl --long-mm 75 --output C:/work/carp_75.stl      大きさだけを変える
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ from PIL import Image
 _MEASURE = Path(__file__).resolve().parents[2] / "image-measure" / "scripts"
 sys.path.append(str(_MEASURE))  # 画像の読み込み・LLM への質問は image-measure と同じものを使う
 
+import _choice  # noqa: E402
 import _output  # noqa: E402
 
 AT_LEAST = 4  # 写真の枚数の下限。3 枚以下では裏側がほとんど分からない
@@ -154,8 +155,19 @@ def rescale(source: Path, wanted: dict[str, float], out: Path) -> dict:
         raise ValueError("give the real size: --long-mm, --short-mm or --height-mm")
     if not source.is_file():
         raise ValueError(f"file not found: {source}")
-    tri, color = _output.read_stl(source)
-    k, warnings = scale_for(np.ptp(tri.reshape(-1, 3), 0), wanted)
+    if source.suffix.lower() != out.suffix.lower():
+        raise ValueError(f"--output must end with {source.suffix.lower()}, the same as the given file. To make the other kind, give the photos again")
+    solid = None
+    if out.suffix.lower() == ".stl":
+        tri, color = _output.read_stl(source)
+        size = np.ptp(tri.reshape(-1, 3), 0)
+    else:
+        import cadquery as cq
+
+        solid = cq.importers.importStep(str(source)).val()
+        b = solid.BoundingBox()
+        size = np.array([b.xlen, b.ylen, b.zlen])
+    k, warnings = scale_for(size, wanted)
     old = source.with_name(source.stem + "_check.json")
     check = None
     try:
@@ -164,22 +176,58 @@ def rescale(source: Path, wanted: dict[str, float], out: Path) -> dict:
             check = r  # 形は変わらないので、写真と比べた結果もそのまま使える
     except (OSError, ValueError):
         pass
-    v = (tri * k).reshape(-1, 3)
-    five = np.stack([color >> 10 & 31, color >> 5 & 31, color & 31], 1) / 31 * 255
-    _output.write_stl(out, v, np.arange(len(v)).reshape(-1, 3), five)
+    if solid is not None:
+        cq.exporters.export(cq.Workplane(obj=solid.scale(k)), str(out))
+    else:
+        v = (tri * k).reshape(-1, 3)
+        five = np.stack([color >> 10 & 31, color >> 5 & 31, color & 31], 1) / 31 * 255
+        _output.write_stl(out, v, np.arange(len(v)).reshape(-1, 3), five)
     if check:
         write_check(out, check)
-    return {"output_path": str(out), "size_mm": sizes(np.ptp(v, 0)), "scale": "from the size given", **({"image_check": check} if check else {}), **({"warnings": warnings} if warnings else {})}
+    return {"output_path": str(out), "size_mm": sizes(size * k), "scale": "from the size given", **({"image_check": check} if check else {}), **({"warnings": warnings} if warnings else {})}
 
 
 def sizes(size: np.ndarray) -> dict[str, float]:
     return dict(zip(("long", "short", "height"), size.round(1).tolist()))
 
 
+def off_limits(gaps: list[float]) -> bool:
+    return np.mean(gaps) > MEAN_LIMIT or max(gaps) > IMAGE_LIMIT
+
+
+def make_cad(rig, v: np.ndarray, t: np.ndarray, place: np.ndarray, k: float, out: Path) -> tuple[str, np.ndarray, list[float], list[np.ndarray]]:
+    """メッシュ（v は仕上がりの座標）を CAD にして書き出す。(作り方の説明, 大きさ, 輪郭のずれ, 比べた絵)。"""
+    import cadquery as cq
+
+    import _as_cad
+
+    size = float(np.ptp(v, 0).max())
+    best = None
+    for how, make in (
+        ("turned: one outline turned around an axis, because the object is round. Easy to edit in CAD software", lambda: _as_cad.by_turning(rig, v, t, place, k)),
+        ("sections: outlines of cross sections joined one after another. The size can be changed in CAD software, single features cannot", lambda: _as_cad.by_sections(v, t)),
+    ):
+        solid = make()
+        if solid is None or not solid.isValid() or solid.Volume() <= 0:
+            continue
+        p, faces = _as_cad.triangles(solid, size)
+        gaps, pictures = _output.compare(rig, (p / k - place[:, 3]) @ place[:, :3], faces, np.full((len(faces), 3), (150.0, 160.0, 175.0)))
+        if best is None or np.mean(gaps) < np.mean(best[2]):
+            best = how, np.ptp(p, 0), gaps, pictures, solid
+        if not off_limits(gaps):  # 写真に合っていれば、面の少ない作り方の方を採る
+            best = how, np.ptp(p, 0), gaps, pictures, solid
+            break
+    if best is None:
+        raise ValueError("this shape could not be turned into CAD. Tell the user, and offer a mesh (--output ending with .stl) instead")
+    cq.exporters.export(cq.Workplane(obj=best[4]), str(out))
+    return best[:4]
+
+
 def run(args: argparse.Namespace) -> dict:
     out = Path(args.output).resolve()
-    if out.suffix.lower() != ".stl":
-        raise ValueError("--output must end with .stl")
+    if out.suffix.lower() not in (".stl", ".step", ".stp"):
+        raise ValueError("--output must end with .stl (mesh) or .step (CAD)")
+    cad = out.suffix.lower() != ".stl"
     out.parent.mkdir(parents=True, exist_ok=True)
     probe = out.with_name(out.stem + ".part")  # 書けない場所なら、何分も計算する前に止める
     probe.write_bytes(b"")
@@ -192,12 +240,13 @@ def run(args: argparse.Namespace) -> dict:
 
     import _common
 
-    if len(args.images) == 1 and args.images[0].lower().endswith(".stl"):
+    if len(args.images) == 1 and args.images[0].lower().endswith((".stl", ".step", ".stp")):
         result = rescale(Path(args.images[0]), wanted, out)
         warnings += result.pop("warnings", [])
         return _common.finish(result | ({"warnings": warnings} if warnings else {}), [out])
     if not args.object:
         raise ValueError('--object is needed: what the object is, in a few English words, for example --object "red carp figurine"')
+    _choice.require("cad" if cad else "mesh")
     check_models()
     import _fit
     import _solid
@@ -226,12 +275,11 @@ def run(args: argparse.Namespace) -> dict:
         _say,
     )
     unused |= rig.dropped
-    _say("making the mesh")
+    _say("making the shape")
     v, t = _solid.build(rig)
     v, t = _output.simplify(v, t, args.triangles)
     color, blind = _output.paint(rig, v, t)
-    gaps, pictures = _output.compare(rig, v, t, color)
-    straight, _ = _output.lay_straight(v, rig)
+    straight, place = _output.lay_straight(v, rig)
     size = np.ptp(straight, 0)
     if wanted:
         k, more = scale_for(size, wanted)
@@ -239,13 +287,19 @@ def run(args: argparse.Namespace) -> dict:
     else:
         k = _UNKNOWN_LONG / float(size[0])
     straight = straight * k
-    _output.write_stl(out, straight, t, color)
+    size, how = size * k, None
+    if cad:
+        _say("turning it into CAD")
+        how, size, gaps, pictures = make_cad(rig, straight, t, place, k, out)
+    else:
+        gaps, pictures = _output.compare(rig, v, t, color)
+        _output.write_stl(out, straight, t, color)
 
     picture = out.with_name(out.stem + "_check.png")
     rows = [np.hstack(pictures[i : i + 2] + [np.full_like(pictures[0], 245)] * (2 - len(pictures[i : i + 2]))) for i in range(0, len(pictures), 2)]
     Image.fromarray(np.vstack(rows)).save(picture)
     reasons = []
-    if np.mean(gaps) > MEAN_LIMIT or max(gaps) > IMAGE_LIMIT:
+    if off_limits(gaps):
         reasons.append("the outline of the model is off the outline of the object in the images")
     if len(ids) - len(rig.dropped) < 0.6 * (len(images) or 1):
         reasons.append("too many of the images could not be used")
@@ -267,12 +321,11 @@ def run(args: argparse.Namespace) -> dict:
     write_check(out, check)
     result = {
         "output_path": str(out),
-        "size_mm": sizes(np.ptp(straight, 0)),
-        "scale": "from the size given" if wanted else "UNKNOWN: the shape is right but the size is not (the long side was set to 100 mm). Ask the user for one real length, then run create_mesh.py on output_path with it",
-        "triangles": len(t),
-        "closed_solid": _output.closed(t),
+        "size_mm": sizes(size),
+        "scale": "from the size given" if wanted else "UNKNOWN: the shape is right but the size is not (the long side was set to 100 mm). Ask the user for one real length, then run create_from_images.py on output_path with it",
+        **({"made_by": how, "closed_solid": True} if cad else {"triangles": len(t), "closed_solid": _output.closed(t)}),
         "image_check": check,
-        "next": "Checking is already done: do not verify the mesh again. Show output_path with show_cad_viewer (file_path)",
+        "next": "Checking is already done: do not verify the model again. Show output_path with show_cad_viewer (file_path)",
         "tell_user": "Say that this is an approximate shape made from photos, give size_mm, and list everything in not_compared",
     }
     if warnings:
@@ -282,12 +335,12 @@ def run(args: argparse.Namespace) -> dict:
 
 def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("images", nargs="+", help="4 or more photos from different directions, or a video that moves around the object. Or one STL file made by this script, to change its size")
+    ap.add_argument("images", nargs="+", help="4 or more photos from different directions, or a video that moves around the object. Or one file made by this script, to change its size")
     ap.add_argument("--object", help="what the object is, in a few English words")
     ap.add_argument("--long-mm", type=float, help="real length of the longer side, seen from above")
     ap.add_argument("--short-mm", type=float, help="real length of the shorter side, seen from above")
     ap.add_argument("--height-mm", type=float, help="real height above the desk")
-    ap.add_argument("--output", required=True, help="absolute path ending with .stl")
+    ap.add_argument("--output", required=True, help="absolute path ending with .stl (mesh) or .step (CAD)")
     ap.add_argument("--triangles", type=int, default=TRIANGLES, help=f"number of triangles (default {TRIANGLES})")
     ap.add_argument("--ask-again", action="store_true", help="ignore the saved answers and ask the LLM again")
     return ap

@@ -1,4 +1,4 @@
-"""image-measure・cad-create・image-model-check スキル: 架空の箱を撮った画像を作り、寸法と合否判定が正しく出ることを確かめる（LLM は使わない）。"""
+"""image-measure・3d-model-create・image-model-check スキル: 架空の箱を撮った画像を作り、寸法と合否判定が正しく出ることを確かめる（LLM は使わない）。"""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ import pytest
 from PIL import Image, ImageFilter
 
 _SKILLS = Path(__file__).resolve().parent.parent / "skills"
-_DIRS = [str(_SKILLS / _name / "scripts") for _name in ("image-measure", "cad-create", "image-model-check")]
+_DIRS = [str(_SKILLS / _name / "scripts") for _name in ("image-measure", "3d-model-create", "image-model-check")]
 # 他のスキル（skill-creator など）にも _common.py があるので、読み込む前に外し、読み込んだ後も残さない
 # （残すと、同じプロセスで後に動く他のテストが、このスキルの _common を読み込んでしまう）。
 _before = {n: sys.modules.pop(n) for n in ("_common",) if n in sys.modules}

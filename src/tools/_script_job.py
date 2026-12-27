@@ -17,7 +17,7 @@ from .. import ui as cl
 
 from . import _state
 from ._proc_tree import kill_process_tree, run_with_timeout_async
-from ._chat_facts import user_numbers_env
+from ._chat_facts import user_env
 from ._duplicate_guard import _track_failure_streak
 from ._path_memory_helpers import _resolve_path_memory_token
 from ._python_fs_guard import _register_exec_output_files
@@ -164,7 +164,7 @@ async def _run_script_impl(skill_name: str, script_filename: str, script_args: l
         return prepared
     cmd, workdir = prepared
     env, guard_dir = _run_script_guard_env(workdir, skill_name, script_filename)
-    env.update(await user_numbers_env())
+    env.update(await user_env())
 
     logger.info("run_script: %s %s cwd=%s", skill_name, script_filename, workdir)
     try:

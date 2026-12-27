@@ -124,14 +124,14 @@ def get_models(python: Path, offline: bool) -> None:
         (
             PROJECT_ROOT / "models" / "vision" / "sam2.1-hiera-small" / "vision_encoder_fp16.onnx_data",
             t(
-                "写真から 3D モデルを作る（mesh-create）ための AI モデル 2 つ\n"
+                "写真から 3D モデルを作る（3d-model-create）ための AI モデル 2 つ\n"
                 "  名前     : Depth Anything 3 Base（ByteDance 作）と SAM 2.1 small（Meta 作）。どちらも Apache 2.0\n"
                 "  何か     : 前者は写真から奥行きとカメラの位置を、後者は物の輪郭を求めるもの。CPU で動きます\n"
                 "  入手元   : 開発元のものを第三者が変換した版です（中身は SHA-256 で固定しています）\n"
                 "             https://huggingface.co/lachiewelsh/image-complex-da3 （個人の公開）\n"
                 "             https://huggingface.co/onnx-community/sam2.1-hiera-small-ONNX\n"
                 "  大きさ   : 約 310MB",
-                "Two AI models for making 3D models from photos (mesh-create)\n"
+                "Two AI models for making 3D models from photos (3d-model-create)\n"
                 "  Name     : Depth Anything 3 Base (by ByteDance) and SAM 2.1 small (by Meta), both Apache 2.0\n"
                 "  What     : the first finds depth and camera positions, the second finds outlines. They run on the CPU\n"
                 "  From     : versions converted by third parties (the contents are pinned by SHA-256)\n"

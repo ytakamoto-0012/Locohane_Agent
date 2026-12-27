@@ -11,13 +11,13 @@ def test_numbers_in() -> None:
 
 
 @pytest.mark.asyncio
-async def test_user_numbers_env(monkeypatch) -> None:
+async def test_user_env(monkeypatch) -> None:
     given: dict = {}
     monkeypatch.setattr(_chat_facts.cl, "user_session", given)
     monkeypatch.setattr("src.ui.data.get_data_layer", lambda: None)
-    assert await _chat_facts.user_numbers_env() == {}  # 調べられないときは渡さない（スクリプトは確かめずに進む）
+    assert await _chat_facts.user_env() == {}  # 調べられないときは渡さない（スクリプトは確かめずに進む）
     given[_chat_facts.USER_TEXTS_KEY] = ["モデルを作って"]
-    assert await _chat_facts.user_numbers_env() == {"AGENT_USER_NUMBERS": ""}
+    assert await _chat_facts.user_env() == {"AGENT_USER_NUMBERS": "", "AGENT_USER_TEXT": "モデルを作って"}
 
 
 @pytest.mark.asyncio

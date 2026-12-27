@@ -1,4 +1,4 @@
-"""mesh-create スキル: 架空の立体の輪郭からカメラを直し、メッシュを作り、書き出せることを確かめる（LLM も画像用のモデルも使わない）。"""
+"""3d-model-create スキル（画像から作る部分）: 架空の立体の輪郭からカメラを直し、メッシュと CAD を作り、書き出せることを確かめる（LLM も画像用のモデルも使わない）。"""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import cv2
@@ -14,17 +15,19 @@ import pytest
 from PIL import Image
 
 _SKILLS = Path(__file__).resolve().parent.parent / "skills"
-_DIRS = [str(_SKILLS / _name / "scripts") for _name in ("mesh-create", "image-measure")]
+_DIRS = [str(_SKILLS / _name / "scripts") for _name in ("3d-model-create", "image-measure")]
 _before = {n: sys.modules.pop(n) for n in ("_common",) if n in sys.modules}
 _path = list(sys.path)
 sys.path[:0] = _DIRS
 
+import _as_cad  # noqa: E402
+import _choice  # noqa: E402
 import _common  # noqa: E402
 import _fit  # noqa: E402
 import _output  # noqa: E402
 import _silhouette  # noqa: E402
 import _solid  # noqa: E402
-import create_mesh  # noqa: E402
+import create_from_images  # noqa: E402
 from _predict import View  # noqa: E402
 
 sys.path[:] = _path
@@ -113,7 +116,7 @@ def test_paint_and_compare(made) -> None:
     gaps, pictures = _output.compare(rig, v, t, color)
     assert max(gaps) < 1.5 and len(pictures) == 7
     wide = v * [1.3, 1, 1]
-    assert max(_output.compare(rig, wide, t, color)[0]) > create_mesh.IMAGE_LIMIT  # 形が違えば不合格になる
+    assert max(_output.compare(rig, wide, t, color)[0]) > create_from_images.IMAGE_LIMIT  # 形が違えば不合格になる
 
 
 def test_simplify_keeps_the_solid_closed(made) -> None:
@@ -133,7 +136,7 @@ def test_lay_straight_puts_the_long_side_on_x(made) -> None:
 
 
 def _args(*given: str) -> argparse.Namespace:
-    return create_mesh.parser().parse_args(list(given))
+    return create_from_images.parser().parse_args(list(given))
 
 
 def test_rescale_keeps_shape_color_and_check(made, tmp_path: Path, monkeypatch) -> None:
@@ -141,8 +144,8 @@ def test_rescale_keeps_shape_color_and_check(made, tmp_path: Path, monkeypatch) 
     _, v, t = made
     src, out = tmp_path / "a.stl", tmp_path / "b.stl"
     _output.write_stl(src, v, t, np.tile([255.0, 0, 0], (len(t), 1)))
-    create_mesh.write_check(src, {"result": "pass", "gap_percent": 0.5})
-    r = create_mesh.run(_args(str(src), "--long-mm", "50", "--output", str(out)))
+    create_from_images.write_check(src, {"result": "pass", "gap_percent": 0.5})
+    r = create_from_images.run(_args(str(src), "--long-mm", "50", "--output", str(out)))
     assert r["size_mm"]["long"] == 50 and r["image_check"]["result"] == "pass" and "warnings" not in r
     tri, color = _output.read_stl(out)
     assert abs(np.ptp(tri.reshape(-1, 3), 0)[0] - 50) < 0.01 and (color == 0x8000 | 31 << 10).all()
@@ -155,14 +158,14 @@ def test_size_the_user_never_wrote_is_reported(made, tmp_path: Path, monkeypatch
     src = tmp_path / "a.stl"
     _output.write_stl(src, v, t, np.zeros((len(t), 3)))
     monkeypatch.setenv("AGENT_USER_NUMBERS", "8")
-    assert "warnings" not in create_mesh.run(_args(str(src), "--long-mm", "80", "--output", str(tmp_path / "b.stl")))  # 8 cm
-    assert "never wrote" in create_mesh.run(_args(str(src), "--long-mm", "75", "--output", str(tmp_path / "c.stl")))["warnings"][0]
+    assert "warnings" not in create_from_images.run(_args(str(src), "--long-mm", "80", "--output", str(tmp_path / "b.stl")))  # 8 cm
+    assert "never wrote" in create_from_images.run(_args(str(src), "--long-mm", "75", "--output", str(tmp_path / "c.stl")))["warnings"][0]
 
 
 def test_sizes_that_do_not_fit_each_other() -> None:
-    k, warnings = create_mesh.scale_for(np.array([2.0, 1.0, 1.0]), {"long_mm": 80.0, "height_mm": 41.0})
+    k, warnings = create_from_images.scale_for(np.array([2.0, 1.0, 1.0]), {"long_mm": 80.0, "height_mm": 41.0})
     assert not warnings and abs(k - 40.5) < 0.1
-    assert create_mesh.scale_for(np.array([2.0, 1.0, 1.0]), {"long_mm": 80.0, "height_mm": 60.0})[1]
+    assert create_from_images.scale_for(np.array([2.0, 1.0, 1.0]), {"long_mm": 80.0, "height_mm": 60.0})[1]
 
 
 def test_boxes_are_asked_twice_retried_and_saved(tmp_path: Path, monkeypatch) -> None:
@@ -177,10 +180,10 @@ def test_boxes_are_asked_twice_retried_and_saved(tmp_path: Path, monkeypatch) ->
 
     monkeypatch.setattr(_common, "ask", ask)
     images = {1: Image.new("RGB", (1000, 800), (90, 60, 30))}
-    got = create_mesh.boxes_of(images, "cup", tmp_path, False)
+    got = create_from_images.boxes_of(images, "cup", tmp_path, False)
     assert calls == [1, 1, 1] and got[1][1] == [250, 200, 750, 600]
     assert got[1][0] == pytest.approx([100, 80, 900, 720], abs=2)
-    assert create_mesh.boxes_of(images, "cup", tmp_path, False) == got and len(calls) == 3
+    assert create_from_images.boxes_of(images, "cup", tmp_path, False) == got and len(calls) == 3
     assert not list(tmp_path.glob("run_*"))
 
 
@@ -191,4 +194,79 @@ def test_missing_models_tell_what_to_do(tmp_path: Path, monkeypatch) -> None:
     predict = importlib.import_module("_predict")
     monkeypatch.setattr(predict, "MODEL", tmp_path)
     with pytest.raises(ValueError, match="download_vision_models.py"):
-        create_mesh.check_models()
+        create_from_images.check_models()
+
+
+def test_a_desk_that_is_too_high_does_not_cut_the_object() -> None:
+    rig = _rig()
+    good = np.ptp(_solid.mesh(_solid.carve(rig, 60))[0], 0)
+    high = replace(rig, t=[t + r @ [0, 0, 0.3] for r, t in zip(rig.r, rig.t)], center=rig.center - [0, 0, 0.3])  # 机を 0.3 高く推定した状態
+    np.testing.assert_allclose(np.ptp(_solid.mesh(_solid.carve(high, 60))[0], 0), good, atol=0.1)
+
+
+def _bottle_rig() -> _fit.Rig:
+    """寝かせた、首の細い丸いびん。軸は少し斜め。"""
+    x = np.linspace(-1, 1, 200)
+    radius = np.where(x < 0.3, 0.3, 0.12)
+    turn = np.linspace(0, 2 * np.pi, 90)
+    p = np.concatenate([np.c_[np.full(90, a), b * k * np.cos(turn), b * k * np.sin(turn)] for a, b in zip(x, radius) for k in (1, 0.7, 0.4, 0.05)])
+    c, s = np.cos(0.05), np.sin(0.05)
+    p = p @ np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]]) + [0, 0, 0.4]
+    rig = _rig()
+    masks = []
+    for r, t in zip(rig.r, rig.t):
+        q = p @ r.T + t
+        m = np.zeros((_SIDE, _SIDE), np.uint8)
+        for u, v in (q[:, :2] / q[:, 2:] * _F + _SIDE / 2).astype(int):
+            m[v - 1 : v + 2, u - 1 : u + 2] = 1
+        masks.append(cv2.drawContours(m, cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0], -1, 1, -1))  # 点のすき間を埋める
+    return replace(rig, masks=masks)
+
+
+@pytest.mark.parametrize(("make", "how"), [(_bottle_rig, "turned"), (_rig, "sections")])
+def test_cad_is_turned_for_round_things_and_joined_from_sections_for_others(make, how, tmp_path) -> None:
+    import cadquery as cq
+
+    rig = make()
+    v, t = _solid.mesh(_solid.carve(rig, 80))
+    straight, place = _output.lay_straight(v, rig)
+    out = tmp_path / "a.step"
+    made_by, size, gaps, _ = create_from_images.make_cad(rig, straight * 40, t, place, 40.0, out)
+    assert made_by.startswith(how)
+    assert np.mean(gaps) < create_from_images.MEAN_LIMIT
+    solid = cq.importers.importStep(str(out))
+    assert len(solid.solids().vals()) == 1 and solid.val().isValid()
+    np.testing.assert_allclose(size, np.ptp(straight, 0) * 40, rtol=0.08)
+    r = create_from_images.run(_args(str(out), "--long-mm", "50", "--output", str(tmp_path / "b.step")))  # 大きさだけを変える
+    assert r["size_mm"]["long"] == 50 and abs(cq.importers.importStep(r["output_path"]).val().BoundingBox().xlen - 50) < 0.5
+    with pytest.raises(ValueError, match="same as the given file"):
+        create_from_images.run(_args(str(out), "--long-mm", "50", "--output", str(tmp_path / "b.stl")))
+
+
+@pytest.mark.parametrize(
+    ("said", "want"),
+    [
+        ("この写真の3Dモデルを作って", None),
+        ("この写真の3Dモデルを作って\n1でいいですよ", None),
+        ("CADで作るかメッシュで作るか、先に確認して", None),
+        ("モデルを作って\nメッシュ（STL、おすすめ）：写真どおりの形と色", "mesh"),
+        ("モデルを作って\nCAD (STEP): opens in CAD software and can be edited there. No colors\n190mm", "cad"),
+        ("メッシュで\nやっぱりCADにして\n赤くしないで", "cad"),
+        ("CADで作って、STLでも保存して", "cad"),
+        ("STLをください", "mesh"),
+        ("what is the next step?", None),
+        ("お任せします", "any"),
+    ],
+)
+def test_what_the_user_chose(said, want) -> None:
+    assert _choice.chosen(said) == want
+
+
+def test_nothing_is_made_before_the_user_has_chosen(tmp_path, monkeypatch) -> None:
+    args = _args("a.jpg", "--object", "cup", "--output", str(tmp_path / "a.stl"))
+    monkeypatch.setenv("AGENT_USER_TEXT", "3Dモデルを作って")
+    with pytest.raises(ValueError, match="ask_user_choice"):
+        create_from_images.run(args)
+    monkeypatch.setenv("AGENT_USER_TEXT", "3Dモデルを作って\nCAD（STEP）")
+    with pytest.raises(ValueError, match="the user chose CAD"):
+        create_from_images.run(args)

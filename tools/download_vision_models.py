@@ -1,4 +1,4 @@
-"""写真からメッシュの 3D モデルを作るスキル（mesh-create）が使う、画像用の小型モデルを Hugging Face から取得する。
+"""写真から3D モデルを作るスキル（3d-model-create）が使う、画像用の小型モデルを Hugging Face から取得する。
 
 管理者が明示的に1回だけ実行する（Locohane 本体とスキルはモデルを取得しない。完全オフラインで使うときは、通信できる PC で
 このスクリプトを実行し、できたフォルダを同じ場所へコピーする）。
@@ -70,7 +70,7 @@ def download(client: httpx.Client, url: str, dest: Path, digest: str) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Download the small vision models used by the skill mesh-create.")
+    parser = argparse.ArgumentParser(description="Download the small vision models used by the skill 3d-model-create.")
     parser.add_argument("--dest", default="", help="Folder to save to (default models/vision)")
     args = parser.parse_args(argv)
     root = PROJECT_ROOT / (args.dest or "models/vision")
@@ -82,7 +82,7 @@ def main(argv: list[str] | None = None) -> int:
             except (httpx.HTTPError, OSError, ValueError) as e:
                 print(f"\nError: {name}: {e}", file=sys.stderr)
                 return 1
-    print("Done. The skill mesh-create can be used now. The models are under the Apache License 2.0.")
+    print("Done. The skill 3d-model-create can be used now. The models are under the Apache License 2.0.")
     return 0
 
 

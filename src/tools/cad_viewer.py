@@ -3424,7 +3424,7 @@ async def _show_image_check(file_path: str, code: str) -> str:
         if r.get("result") == "pass":
             return ""
         return "The user was told that this model " + (
-            "FAILED the check against the images" if r else "was not checked against the images. Do not say that it matches them"
+            "FAILED the check against the images" if r else "was not checked against the images. Do not say that it matches them; if the user wants a model that matches, make it from the images with a skill that compares it with them"
         ) + "."
     except Exception:  # noqa: BLE001 - 出せなくてもビューアは開く
         logger.warning("show_cad_viewer: could not show the check against the images", exc_info=True)

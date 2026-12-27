@@ -511,8 +511,7 @@ Locohane/
 │   ├── SKILLS_README.md    # スキル開発者向けガイド
 │   ├── skill-creator/       # ユーザー別ドラフトスキルの作成・改善案の作成・内容の検証を行うメタスキル
 │   ├── image-measure/       # 画像・動画から寸法を割り出す（箱形・任意の点・平面。CADには依存しない）
-│   ├── cad-create/          # 寸法のJSONからSTEP/STLを作成
-│   ├── mesh-create/         # 写真・動画から、形を限定しない色付きメッシュ（STL）を作成（CPUの小型モデルを使う）
+│   ├── 3d-model-create/     # 写真・動画・寸法から、3Dモデル（メッシュSTL・CAD STEP）を作成（CPUの小型モデルを使う）
 │   ├── image-model-check/   # 3Dモデルを画像と同じ向き・色・光で描き、画像そのものと比べて合否判定
 │   ├── archive-tools/       # zip/tar等の圧縮・解凍・中身の一覧（標準ライブラリのみ）
 │   ├── docx-read/           # docx読込専用（段落・表・文書プロパティ・Track Changes有無）
@@ -668,7 +667,7 @@ Remove-Item -Recurse -Force .\data\*
 |---|---|---|
 | 1 | Python 3.12.10（公式の NuGet 版）を `runtime/python/` に置く。SHA-256 と署名を確かめる | `tools/get_python.ps1` |
 | 2 | 仮想環境 `runtime/env/` を作り、依存パッケージを入れて `python_env.bat` を書く | `tools/setup_locohane.py` |
-| 3 | AI モデル（ナレッジ用・`mesh-create` 用）を、1 つずつ同意を得て取得する | 同上（`tools/download_*_model*.py`） |
+| 3 | AI モデル（ナレッジ用・`3d-model-create` 用）を、1 つずつ同意を得て取得する | 同上（`tools/download_*_model*.py`） |
 | 4 | 管理者のパスワード（`.env` の `ADMIN_USERS`）と LLM の接続先を聞いて保存し、部品が読めるか確かめる | `tools/configure_locohane.py` |
 
 - 取得するものは、名前・作った人・入手元・大きさを見せ、同意を得てから取得する。
@@ -1059,8 +1058,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 365 ^
 | `pptx-edit` | `skills/` | スクリプト実行を伴う | 既存pptxテンプレートの部分編集（デザインを保った差し替え・複製・削除・並び替え・画像/グラフの新規追加・画像トリミング）。 |
 | `pptx-render` | `skills/` | スクリプト実行を伴う | PowerPointスライドの画像化（レイアウト・図表・画像配置・強調表現の視覚把握）。 |
 | `image-measure` | `skills/` | スクリプト実行を伴う | 画像（写真・スクリーンショットなど）や動画から寸法を割り出す。動画は、ぶれの少ないコマをカメラの動きに合わせて選び、画像にして使う。箱形・くさび形（3枚以上）、形を限定しない任意の点どうしの距離（3枚以上）、大きさの分かる物を基準にした平面上の長さ（1枚）。箱形の製品は、面の上の細かい部品（ロゴ・窓・くぼみなど）も測れ、面を真正面に直してmmの目盛りを重ねた画像も作れる。底の台座の段、くぼみのまわりの斜面、くぼみの深さ（概算）、側面から出ているプラグ・ケーブルの位置と大きさも調べる。測り終えてから実寸の幅が分かったときは、結果の拡大縮小だけで済む。物が小さすぎる・ぼけている画像は使わず、足りなければ撮り方を伝えてすぐ止まる。LLMには点の位置だけを何回か聞き、寸法は全画像に合うように計算で求める（会話と同じ `[llm]` の接続先を使う。画像を扱えるモデルが必要）。 |
-| `cad-create` | `skills/` | スクリプト実行を伴う | 寸法のJSON（`image-measure` の結果、または手書き）からSTEP/STLを作成。画像で見えたプラグとケーブルも加えられる（`--with-cable`）。画像から測った寸法のときは、続けて `image-model-check` で画像と比べ、合否も返す（`--model-only` なら作るだけ）。画像に合わなかった測定・手で書き換えた測定・ほかの会話の画像の測定からは作らない。 |
-| `mesh-create` | `skills/` | スクリプト実行を伴う | 写真（4枚以上）や動画から、形を限定しない物の色付きメッシュ（STL）を1コマンドで作る。LLMには物を囲む四角だけを聞き、カメラの位置・切り抜き・形は、CPUで動く画像用の小型モデル（Depth Anything 3 Base・SAM 2.1 small）と計算で求める。合わない写真は自動で外し、できたモデルを写真と比べて合否・重ねた画像・確かめていない所を返す。実寸は1か所分かれば合わせられ、後から変えることもできる。モデルは管理者が `python tools\download_vision_models.py` で1回だけ取得する（約310MB、`models/vision/`。場所は環境変数 `LOCOHANE_MESH_MODEL_DIR` で変えられる）。読み込みと質問は `image-measure` のスクリプトを使う。仕組みは `skills/mesh-create/README.md` |
+| `3d-model-create` | `skills/` | スクリプト実行を伴う | 写真（4枚以上）・動画・寸法から3Dモデルを作る。写真から作るときは、メッシュ（STL、色付き）かCAD（STEP）かを先に利用者へ聞き、選ばれるまでスクリプトは何も作らない。形は限定せず、LLMには物を囲む四角だけを聞き、カメラの位置・切り抜き・形はCPUの小型モデルと計算で求める。CADは、丸い物は回転体、それ以外は断面をつないだ立体になる。箱・くさび形のCADは`image-measure`で測った寸法から作り、プラグとケーブルも加えられる（`--with-cable`）。できたモデルは写真と比べて合否を返す。モデルの取得は `tools/download_vision_models.py` |
 | `image-model-check` | `skills/` | スクリプト実行を伴う | 3Dモデル（STEP/STL。作り方は問わない）を画像と同じ向き・色・光で描き、写真そのものの輪郭とのずれ（%）と、台座の段・くぼみの斜面の有無、プラグ・ケーブルの付いている面・位置・幅で合否を判定する。何を比べ、何を比べていないかも返す。写真とモデルを並べた画像も出す。カメラの位置は `image-measure`（`measure_box.py`）の結果を使う。 |
 | `archive-tools` | `skills/` | スクリプト実行を伴う | ファイル・フォルダの圧縮（zip/tar/tar.gz/tar.bz2/tar.xz）、アーカイブの中身の一覧、解凍（左記に加え単体の .gz/.bz2/.xz）。日本語版Windowsで作った cp932 名の zip も文字化けせずに展開し、展開先の外へ書き出すエントリ（Zip Slip）は展開しない。7z/RAR・AES暗号化zipは非対応。 |
 | `web-search` | `skills/` | スクリプト実行を伴う | Tavily APIによるWeb検索。スキル専用の`scripts/.env`にTAVILY_API_KEY設定時のみ動作（既定では通信なし）。 |
@@ -4488,7 +4486,7 @@ favicon をそのまま使用しています。`src/ui/` は Chainlit 2.12.0 の
 内蔵の埋め込み（CPU）のモデルはリポジトリに含めず、管理者が `tools/download_embedding_model.py` で Hugging Face から取得する。
 既定の [granite-embedding-97m-multilingual-r2](https://huggingface.co/ibm-granite/granite-embedding-97m-multilingual-r2)・`--model 311m` の granite-embedding-311m-multilingual-r2 はどちらも Apache 2.0（IBM）で商用利用できる。`--model <組織>/<モデル>` でほかのモデルを使うときは、そのモデルのライセンス（取得したフォルダの `README.md`）を確かめること。
 
-`mesh-create` スキルの画像用モデルもリポジトリに含めず、管理者が `tools/download_vision_models.py` で Hugging Face から取得する（スキルの実行時には通信しない）。
+`3d-model-create` スキルの画像用モデルもリポジトリに含めず、管理者が `tools/download_vision_models.py` で Hugging Face から取得する（スキルの実行時には通信しない）。
 [Depth Anything 3 Base](https://huggingface.co/depth-anything/DA3-BASE)（Apache 2.0。ONNX への変換は第三者による [lachiewelsh/image-complex-da3](https://huggingface.co/lachiewelsh/image-complex-da3)、Apache 2.0）と、[SAM 2.1 small](https://huggingface.co/facebook/sam2.1-hiera-small)（Apache 2.0。変換は [onnx-community](https://huggingface.co/onnx-community/sam2.1-hiera-small-ONNX)）。取得するコミットと SHA-256 は固定してある。
 
 ### 外部通信について（完全オフライン保証）
