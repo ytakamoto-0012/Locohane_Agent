@@ -16,7 +16,7 @@ ASK = (
     "Nothing was made: the user has not chosen between CAD and a mesh yet. Do not choose for the user. "
     "If you are a sub-agent, stop here and return this message to the main agent. The main agent calls ask_user_choice, in the language of the user, "
     'with the question "Which do you want?" and these 2 choices: "Mesh (STL): the shape and colors as in the photos" and '
-    '"CAD (STEP): built from measured dimensions, can be edited in CAD software, no colors". Then run the command again'
+    '"CAD (STEP): a solid with faces and edges, can be edited in CAD software, no colors". Then run the command again'
 )
 
 

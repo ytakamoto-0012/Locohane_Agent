@@ -120,7 +120,7 @@ def test_render_skills_block_with_hint_shows_what_the_skill_is_for() -> None:
     from src.skills import scan_skills
 
     block = render_skills_block_with_hint(scan_skills([Path(__file__).parents[1] / "skills"]), _make_cfg(entries=[]))
-    assert "Makes a 3D model of any shape from photos" in block and "the user must first choose between CAD and a mesh" in block
+    assert "Makes a 3D model from photos, a video or dimensions" in block and "the user must first choose between CAD and a mesh" in block
     assert "start with `3d-model-create` instead" in block and "instead of comparing them by eye" in block
     assert "Use it whenever the user gives images" not in block  # 2 文目からは出さない
 

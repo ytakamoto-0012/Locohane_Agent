@@ -4,7 +4,7 @@ description: Makes a 3D model from photos, a video or dimensions, as a mesh (STL
 license: MIT
 metadata:
   author: ytakamoto
-  version: "2.1"
+  version: "2.2"
 ---
 
 # 3d-model-create
@@ -23,7 +23,7 @@ Look at 1 photo with `analyze_image` to know what the object is. Then ask 2 thin
 1. `ask_user_choice`: "Which do you want?" with these 2 choices. Put "(recommended)" on CAD if the object is a product with flat faces
    (also with rounded edges, a window, a recess or a cable) or a round part, and on the mesh if it is a figurine or another free shape.
    - `Mesh (STL): the shape and colors as in the photos. For viewing and 3D printing`
-   - `CAD (STEP): built from measured dimensions, with flat faces and edges. Can be edited in CAD software. No colors`
+   - `CAD (STEP): a solid with faces and edges. Can be edited in CAD software. No colors`
 2. `AskUserQuestion`: one real length of the object in mm, and which side it is. Say that it can be skipped, and the size is then unknown.
 
 Skip a question when the user has already answered it ("make a mesh", "STEP please", "it is 190 mm long").
@@ -34,21 +34,20 @@ Never offer "standard" or "typical" sizes, and never estimate a size from a phot
 
 | The user chose | Object | What to do |
 |---|---|---|
-| CAD | Flat faces, like a box or a wedge, also with rounded edges, a window, a recess, buttons or a cable (charger, card reader, scanner, case) | "CAD of a box": `measure_box.py`, then `create_cad.py` |
-| CAD | Round like a bottle, a knob or a screwdriver | `create_round_cad.py` with `--output` ending with `.step` |
-| CAD | Anything else (figurine, shoe, hand tool with a flat handle) | "CAD of another shape" |
+| CAD | One block with flat faces, like a box or a wedge, also with rounded edges, a window, a recess, buttons or a cable (charger, card reader, scanner, case) | "CAD of a box": `measure_box.py`, then `create_cad.py` |
+| CAD | Anything else, round or free (bottle, screwdriver, figurine, shoe, hand tool) | `create_shape_cad.py` with `--output` ending with `.step` |
 | Mesh | Any shape | `create_from_images.py` with `--output` ending with `.stl` |
 | Both | | Do the CAD row and the mesh row, each with its own script |
 
-CAD is built from dimensions. Never turn a mesh into CAD, and never join slices of a mesh: it has no flat faces, edges or recesses.
+Never write your own code that turns a mesh into CAD.
 Name the script of the table in the plan and in the task for the sub-agent.
 
-### `create_from_images.py` (mesh) and `create_round_cad.py` (CAD of a round object)
+### `create_from_images.py` (mesh) and `create_shape_cad.py` (CAD of a shape that is not a box)
 
 The plan needs only 2 steps: run the script, show the result. Do not measure anything first, do not write your own mesh code,
 and do not add a step that checks the model: the script does all of this. Both take the same arguments.
 
-It takes 1 to 3 minutes. Start it with `run_script_background`.
+It takes 1 to 4 minutes. Start it with `run_script_background`.
 
 ```bash
 python create_from_images.py "C:\work\1.jpg" "C:\work\2.jpg" "C:\work\3.jpg" "C:\work\4.jpg" --object "red carp figurine" --long-mm 80 --output "C:\work\carp.stl"
@@ -58,12 +57,16 @@ python create_from_images.py "C:\work\1.jpg" "C:\work\2.jpg" "C:\work\3.jpg" "C:
 |---|---|---|
 | images (positional) | Yes | 4 or more photos from different directions, or 1 video that moves around the object. Give all the photos the user gave |
 | `--object` | Yes | What the object is, in a few English words: color and kind of the whole object |
-| `--output` | Yes | Absolute path ending with `.stl` (`create_from_images.py`) or `.step` (`create_round_cad.py`), in the folder `write_dir` that `check_work_dir_status` returns |
+| `--output` | Yes | Absolute path ending with `.stl` (`create_from_images.py`) or `.step` (`create_shape_cad.py`), in the folder `write_dir` that `check_work_dir_status` returns |
 | `--long-mm` | No | Real length of the longer side of the object as it stands on the desk, seen from above |
 | `--short-mm` | No | Real length of the shorter side, seen from above |
 | `--height-mm` | No | Real height above the desk |
 
 Give a size only if the user wrote it. One size is enough.
+
+`create_shape_cad.py` stops if the object is box-shaped: do what the message says. `made_by` in its output says how the solid was made: one turned
+outline, or smooth faces that end where the curvature changes. Tell the user which one, and that smooth faces follow the photos, but have no exact radii
+or flat faces.
 
 ## Step 3: read the output and show the model
 
@@ -113,18 +116,12 @@ The plan has 3 steps: measure, make the CAD model, show it.
    - Report what is in `compared` and `not_compared`, not just "it matches".
 4. Show the STEP file with `show_cad_viewer`, and tell the user what is in `estimated_only` (depths are rough or not measured).
 
-If `match` of the measurement is `poor`, no CAD model can be made from these photos. Tell the user why and how to take new ones (it is in the
-message), and offer a mesh. Do not write the JSON yourself and do not take sizes from memory or another chat.
+If `match` of the measurement is still `poor` after the retry in its message, no exact CAD model can be made from these photos. Tell the user why, and ask with
+`ask_user_choice`: new photos (how to take them is in the message), a mesh, or an approximate CAD model with rounded edges. For the last one, run
+`create_shape_cad.py` on the photos with `--after-measuring "C:\work\adapter.json"` (the JSON file of the poor measurement).
+Do not write the JSON yourself and do not take sizes from memory or another chat.
 
 Add `--model-only` only when the user wants just the file without the comparison. The model is then not checked (`not_checked`).
-
-## CAD of another shape
-
-1. Tell the user that this shape cannot be made into exact CAD from photos, and ask with `ask_user_choice`: a mesh, or a simplified CAD model
-   built from basic shapes.
-2. For the simplified model, get real distances with `measure_points.py` of `image-measure`, and write CadQuery code from them with
-   boxes, cylinders, extruded and turned outlines, holes and fillets. One closed solid, no mesh.
-3. Say that it is simplified and that it was not compared with the photos.
 
 ## Plug and cable
 
