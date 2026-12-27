@@ -1,7 +1,7 @@
-"""写真から作ったメッシュを、CAD の立体（STEP）にする。
+"""写真から、丸い物（ドライバー・びん・コマなど）の CAD の立体（STEP）を作る。輪郭線を 1 周させた回転体にする。
 
-丸い棒のような物（ドライバー・びん・コマなど）は、輪郭線を 1 周させた回転体にする。面が少なく、CAD ソフトで直しやすい。
-それ以外の形は、断面の輪郭を順につないだ立体にする。どちらにするかは、写真の輪郭との合い方で決める。
+丸くない物は _patches.py が作る。断面をつなぐことはしない（写真の輪郭には合っても、平らな面も角も無い塊になるため）。
+箱・くさび形は、測った寸法から create_cad.py で組み立てる。
 """
 
 from __future__ import annotations
@@ -13,8 +13,6 @@ from scipy.optimize import least_squares
 import _solid
 from _fit import Rig
 
-_AROUND = 48  # 断面 1 枚の点の数
-_SECTIONS = 40  # つなぐ断面の数の上限
 _NODES = 60  # 回転体の半径を決める場所の数
 _ROUND = 0.012  # 回転体とみなす、輪郭のずれの平均（物の大きさに対する比）
 
@@ -54,56 +52,6 @@ def _slices(v: np.ndarray, t: np.ndarray, axis: int, at: np.ndarray) -> list[tup
         areas = [abs(cv2.contourArea(loop.astype(np.float32))) for loop in loops]
         out.append((loops[int(np.argmax(areas))], max(areas) / sum(areas)) if areas and max(areas) > 0 else None)
     return out
-
-
-def _ring(loop: np.ndarray) -> np.ndarray:
-    """輪郭を、同じ向き・ほぼ同じ始まりの、等間隔の点にする（隣の断面と点どうしがつながるように）。"""
-    a = loop[:-1] if np.allclose(loop[0], loop[-1]) else loop
-    if (a[:, 0] * np.roll(a[:, 1], -1) - a[:, 1] * np.roll(a[:, 0], -1)).sum() < 0:
-        a = a[::-1]
-    m = cv2.moments(a.astype(np.float32))
-    middle = np.array([m["m10"], m["m01"]]) / m["m00"]
-    b = np.vstack([a, a[:1]])
-    d = np.r_[0, np.cumsum(np.linalg.norm(np.diff(b, axis=0), axis=1))]
-    f = np.linspace(0, d[-1], 4 * _AROUND, endpoint=False)
-    f = np.c_[np.interp(f, d, b[:, 0]), np.interp(f, d, b[:, 1])]
-    e = f - middle
-    right = np.flatnonzero(abs(np.arctan2(e[:, 1], e[:, 0])) < 0.1)
-    start = right[np.argmax(e[right, 0])] if len(right) else int(np.argmax(e[:, 0]))
-    return np.roll(f, -start, 0)[::4]
-
-
-def by_sections(v: np.ndarray, t: np.ndarray):
-    """断面をつないだ立体。1 つの輪郭で表せる向きのうち、いちばん取りこぼしの少ない向きに切る。"""
-    import cadquery as cq
-
-    size = float(np.ptp(v, 0).max())
-    best = None
-    for axis in range(3):
-        low, high = v[:, axis].min(), v[:, axis].max()
-        long = high - low
-        at = np.r_[low + long * np.array([0.003, 0.01]), np.linspace(low + 0.02 * long, high - 0.02 * long, 120), high - long * np.array([0.01, 0.003])]
-        cuts = _slices(v, t, axis, at)
-        score = float(np.mean([c[1] if c else 0 for c in cuts])) + 0.05 * long / size
-        if best is None or score > best[0]:
-            best = score, axis, at, cuts
-    _, axis, at, cuts = best
-    ok = [i for i, c in enumerate(cuts) if c]
-    at, rings = at[ok], np.array([_ring(cuts[i][0]) for i in ok])
-    use = [0, len(at) - 1]
-    while len(use) < _SECTIONS:  # まっすぐつなぐと形が崩れる所から、断面を足す
-        between = np.array([[np.interp(at, at[use], rings[use, m, k]) for k in (0, 1)] for m in range(_AROUND)]).transpose(2, 0, 1)
-        off = np.linalg.norm(between - rings, axis=2).max(1)
-        if off.max() < 0.003 * size:
-            break
-        use = sorted([*use, int(off.argmax())])
-    wires = []
-    for i in use:
-        p = np.zeros((_AROUND, 3))
-        p[:, axis], p[:, [k for k in range(3) if k != axis]] = at[i], rings[i]
-        wires.append(cq.Wire.assembleEdges([cq.Edge.makeSpline([cq.Vector(*q) for q in p], periodic=True)]))
-    # なめらかな 1 枚の面でつなぐと、段のある所で波打ち、計算も長い。断面の間は 1 枚ずつの面にする。
-    return cq.Solid.makeLoft(wires, True)
 
 
 def _axis_of(v: np.ndarray, t: np.ndarray, first: int):

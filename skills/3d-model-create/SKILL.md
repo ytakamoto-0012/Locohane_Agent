@@ -1,10 +1,10 @@
 ---
 name: 3d-model-create
-description: Makes a 3D model of any shape from photos, a video or dimensions, as a mesh (STL) or CAD (STEP); always start here for a 3D model, and read it before making a plan, because the user must first choose between CAD and a mesh. Works for figurines, tools, bottles, boxes, devices. The model is compared with the photos (pass or fail). Also makes a CAD model from dimensions the user wrote or from a drawing, and adds holes, pockets, a connector or a cable to it. Use it whenever the user wants a 3D model, 3D data, CAD, STEP, STL or a mesh of something.
+description: Makes a 3D model from photos, a video or dimensions, as a mesh (STL) or CAD (STEP); always start here for a 3D model, and read it before making a plan, because the user must first choose between CAD and a mesh. Works for figurines, tools, bottles, boxes, devices. The model is compared with the photos (pass or fail). Also makes a CAD model from dimensions the user wrote or from a drawing, and adds holes, pockets, a connector or a cable to it. Use it whenever the user wants a 3D model, 3D data, CAD, STEP, STL or a mesh of something.
 license: MIT
 metadata:
   author: ytakamoto
-  version: "2.0"
+  version: "2.2"
 ---
 
 # 3d-model-create
@@ -20,9 +20,10 @@ Every script prints one line of JSON on stdout and exits with code 0. On failure
 
 Look at 1 photo with `analyze_image` to know what the object is. Then ask 2 things, in the language of the user:
 
-1. `ask_user_choice`: "Which do you want?" with these 2 choices. Put "(recommended)" on the mesh, or on CAD if the object is a plain box.
+1. `ask_user_choice`: "Which do you want?" with these 2 choices. Put "(recommended)" on CAD if the object is a product with flat faces
+   (also with rounded edges, a window, a recess or a cable) or a round part, and on the mesh if it is a figurine or another free shape.
    - `Mesh (STL): the shape and colors as in the photos. For viewing and 3D printing`
-   - `CAD (STEP): opens in CAD software and can be edited there. No colors`
+   - `CAD (STEP): a solid with faces and edges. Can be edited in CAD software. No colors`
 2. `AskUserQuestion`: one real length of the object in mm, and which side it is. Say that it can be skipped, and the size is then unknown.
 
 Skip a question when the user has already answered it ("make a mesh", "STEP please", "it is 190 mm long").
@@ -31,16 +32,22 @@ Never offer "standard" or "typical" sizes, and never estimate a size from a phot
 
 ## Step 2: make it
 
-| The user chose | Object | Script |
+| The user chose | Object | What to do |
 |---|---|---|
-| Mesh | any shape | `create_from_images.py` with `--output` ending with `.stl` |
-| CAD | any shape except a box or wedge | `create_from_images.py` with `--output` ending with `.step` |
-| CAD | box or wedge with flat faces (charger, card reader, case) | `measure_box.py` of `image-measure`, then `create_cad.py` (see "CAD of a box") |
+| CAD | One block with flat faces, like a box or a wedge, also with rounded edges, a window, a recess, buttons or a cable (charger, card reader, scanner, case) | "CAD of a box": `measure_box.py`, then `create_cad.py` |
+| CAD | Anything else, round or free (bottle, screwdriver, figurine, shoe, hand tool) | `create_shape_cad.py` with `--output` ending with `.step` |
+| Mesh | Any shape | `create_from_images.py` with `--output` ending with `.stl` |
+| Both | | Do the CAD row and the mesh row, each with its own script |
 
-The plan needs only 2 steps: run the script, show the result. Do not measure anything first, do not write your own CadQuery or mesh code,
-and do not add a step that checks the model: the script does all of this.
+Never write your own code that turns a mesh into CAD.
+Name the script of the table in the plan and in the task for the sub-agent.
 
-It takes 1 to 3 minutes. Start it with `run_script_background`.
+### `create_from_images.py` (mesh) and `create_shape_cad.py` (CAD of a shape that is not a box)
+
+The plan needs only 2 steps: run the script, show the result. Do not measure anything first, do not write your own mesh code,
+and do not add a step that checks the model: the script does all of this. Both take the same arguments.
+
+It takes 1 to 4 minutes. Start it with `run_script_background`.
 
 ```bash
 python create_from_images.py "C:\work\1.jpg" "C:\work\2.jpg" "C:\work\3.jpg" "C:\work\4.jpg" --object "red carp figurine" --long-mm 80 --output "C:\work\carp.stl"
@@ -50,12 +57,16 @@ python create_from_images.py "C:\work\1.jpg" "C:\work\2.jpg" "C:\work\3.jpg" "C:
 |---|---|---|
 | images (positional) | Yes | 4 or more photos from different directions, or 1 video that moves around the object. Give all the photos the user gave |
 | `--object` | Yes | What the object is, in a few English words: color and kind of the whole object |
-| `--output` | Yes | Absolute path ending with `.stl` (mesh) or `.step` (CAD), in the folder `write_dir` that `check_work_dir_status` returns |
+| `--output` | Yes | Absolute path ending with `.stl` (`create_from_images.py`) or `.step` (`create_shape_cad.py`), in the folder `write_dir` that `check_work_dir_status` returns |
 | `--long-mm` | No | Real length of the longer side of the object as it stands on the desk, seen from above |
 | `--short-mm` | No | Real length of the shorter side, seen from above |
 | `--height-mm` | No | Real height above the desk |
 
 Give a size only if the user wrote it. One size is enough.
+
+`create_shape_cad.py` stops if the object is box-shaped: do what the message says. `made_by` in its output says how the solid was made: one turned
+outline, or smooth faces that end where the curvature changes. Tell the user which one, and that smooth faces follow the photos, but have no exact radii
+or flat faces.
 
 ## Step 3: read the output and show the model
 
@@ -71,7 +82,7 @@ Give a size only if the user wrote it. One size is enough.
 
 Then show the file with `show_cad_viewer` (`file_path` = `output_path`, no `code`), give `size_mm`, and say that it is an approximate shape made from photos.
 
-If the user wants the other kind later ("now as CAD"), run the same command with the other `--output`.
+If the user wants the other kind later ("now as CAD"), go back to the table in Step 2 and choose the row again.
 
 ### Change only the size
 
@@ -84,14 +95,16 @@ python create_from_images.py "C:\work\carp.stl" --long-mm 75 --output "C:\work\c
 ### Limits to tell the user
 
 - Sides that are not in any photo, and the bottom, are a guess. Dents and holes are approximate, and sharp edges become a little round.
-- CAD of a free shape is smooth and has no colors or fine details. `made_by` in the output says how well it can be edited.
 - Shiny, transparent and very thin things often fail.
 - Good photos: 6 to 8, all the way around the object from slightly above, including the back, not only from the side at desk level.
   The object fills half of the photo, and is not moved between the photos.
 
 ## CAD of a box
 
-1. Get the dimensions with `measure_box.py` of `image-measure` (5 to 10 minutes, 3 or more photos).
+The plan has 3 steps: measure, make the CAD model, show it.
+
+1. Read `image-measure`, and get the dimensions with its `measure_box.py` (5 to 10 minutes, 3 or more photos, all the photos the user gave).
+   Give a square window or recess on the top face as `--inset`, and the width the user wrote as `--width-mm`.
 2. Pass its JSON file as is. Do not copy the numbers by hand:
    ```bash
    python create_cad.py "C:\work\adapter.json" --output "C:\work\adapter.step"
@@ -103,8 +116,10 @@ python create_from_images.py "C:\work\carp.stl" --long-mm 75 --output "C:\work\c
    - Report what is in `compared` and `not_compared`, not just "it matches".
 4. Show the STEP file with `show_cad_viewer`, and tell the user what is in `estimated_only` (depths are rough or not measured).
 
-If `match` of the measurement is `poor`, use `create_from_images.py` with `--output` ending with `.step` instead (4 or more photos), and tell the
-user that the edges are less exact. Do not write the JSON yourself and do not take sizes from memory or another chat.
+If `match` of the measurement is still `poor` after the retry in its message, no exact CAD model can be made from these photos. Tell the user why, and ask with
+`ask_user_choice`: new photos (how to take them is in the message), a mesh, or an approximate CAD model with rounded edges. For the last one, run
+`create_shape_cad.py` on the photos with `--after-measuring "C:\work\adapter.json"` (the JSON file of the poor measurement).
+Do not write the JSON yourself and do not take sizes from memory or another chat.
 
 Add `--model-only` only when the user wants just the file without the comparison. The model is then not checked (`not_checked`).
 
@@ -177,4 +192,4 @@ Write a JSON file like this and pass it to `create_cad.py`:
 If `warnings` is in the output, read it and fix the dimensions, or tell the user.
 
 A cylinder has only `top` and `bottom` (`x` = 0, `y` = half the diameter is its center).
-If there are no images, write CadQuery code for shapes these cannot make. If the user gave images of the object, never do that: use Step 2.
+If there are no images, write CadQuery code for shapes these cannot make. If the user gave images of the object, use Step 2.

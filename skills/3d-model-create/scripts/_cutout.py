@@ -18,6 +18,7 @@ MODEL = vision_dir() / "sam2.1-hiera-small"
 FILES = ("vision_encoder_fp16.onnx", "prompt_encoder_mask_decoder.onnx")  # 同じ名前の .onnx_data も要る
 _SAM = 1024
 _PINHOLE = 0.004  # これより小さい穴は、切り抜きの誤りとみなす（物の面積に対する比）
+_BEHIND = 0.02  # 穴とみなすのは、縁よりこれだけ奥が写っているときだけ（物の大きさに対する比）
 _THIN = 0.012  # これより細い物（ひも・コード）は切り抜きから外す（物の大きさに対する比の半分）
 
 
@@ -236,7 +237,10 @@ class Cutter:
         if hint is not None:
             ys, xs = np.nonzero(hint)
             box = np.r_[np.minimum(box[:2], [xs.min(), ys.min()]), np.maximum(box[2:], [xs.max() + up, ys.max() + up])]
-        return self._cut(view, box, hint)
+        cut = self._cut(view, box, hint)
+        if cut is not None:
+            cut.mask, cut.more = close_false_holes(cut.mask, scene), close_false_holes(cut.more, scene)
+        return cut
 
     @staticmethod
     def _complete(soft: np.ndarray, rough: np.ndarray, ask, back) -> np.ndarray:
@@ -425,6 +429,42 @@ def fill(m: np.ndarray) -> np.ndarray:
     small = stats[:, cv2.CC_STAT_AREA] < _PINHOLE * m.sum()
     small[0] = False  # 0 は物そのもの
     return (m | small[label]).astype(np.uint8)
+
+
+def behind(m: np.ndarray, scene: Scene) -> list[tuple[np.ndarray, float]]:
+    """切り抜きの中の穴ごとの (画素, 縁の面を延ばした所より、どれだけ奥が写っているか（物の大きさに対する比）)。"""
+    n = scene.xyz.shape[0]
+    far = 1 / cv2.resize(scene.xyz[..., 2].astype(np.float32), m.shape[::-1], interpolation=cv2.INTER_LINEAR)
+    count, label, stats, _ = cv2.connectedComponentsWithStats(1 - m)
+    edge = {*label[0], *label[-1], *label[:, 0], *label[:, -1]}  # 写真の端につながる所は、穴ではなく背景
+    pixel, out = m.shape[0] / n, []
+    for i in range(1, count):
+        hole = (label == i).astype(np.uint8)
+        if i in edge or not (hole & (1 - m)).any():
+            continue
+        rim = (cv2.dilate(hole, _disk(5 * pixel)) & (1 - cv2.dilate(hole, _disk(1.5 * pixel))) & m) > 0
+        ys, xs = np.nonzero(rim)
+        if len(xs) < 20:
+            continue
+        # 平らな面なら、奥行きの逆数は画素の位置の 1 次式になる
+        c, *_ = np.linalg.lstsq(np.c_[xs, ys, np.ones(len(xs))], far[rim], rcond=None)
+        deep = cv2.distanceTransform(hole, cv2.DIST_L2, 5)
+        ys, xs = np.nonzero(deep > 0.4 * deep.max())  # 縁の近くは、縁の奥行きと混ざっている
+        flat = np.c_[xs, ys, np.ones(len(xs))] @ c
+        out.append((hole, float(np.median(1 / far[ys, xs] - 1 / flat)) / scene.size))
+    return out
+
+
+def close_false_holes(m: np.ndarray, scene: Scene) -> np.ndarray:
+    """色の違う模様を「物ではない」と誤って開いた穴をふさぐ。残すと、立体に実物には無い穴が貫通する。
+
+    本当の穴なら、向こうの机や背景が縁より奥に写る。
+    """
+    m = m.copy()
+    for hole, gap in behind(m, scene):
+        if gap < _BEHIND:
+            m |= hole
+    return m
 
 
 def _disk(r: float) -> np.ndarray:

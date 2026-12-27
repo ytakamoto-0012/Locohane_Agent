@@ -26,9 +26,11 @@ import _common  # noqa: E402
 import _cutout  # noqa: E402
 import _fit  # noqa: E402
 import _output  # noqa: E402
+import _patches  # noqa: E402
 import _silhouette  # noqa: E402
 import _solid  # noqa: E402
 import create_from_images  # noqa: E402
+import create_shape_cad  # noqa: E402
 from _predict import View  # noqa: E402
 
 sys.path[:] = _path
@@ -224,24 +226,97 @@ def _bottle_rig() -> _fit.Rig:
     return replace(rig, masks=masks)
 
 
-@pytest.mark.parametrize(("make", "how"), [(_bottle_rig, "turned"), (_rig, "sections")])
-def test_cad_is_turned_for_round_things_and_joined_from_sections_for_others(make, how, tmp_path) -> None:
+def test_cad_of_a_round_thing_is_one_turned_solid(tmp_path) -> None:
     import cadquery as cq
 
-    rig = make()
+    rig = _bottle_rig()
     v, t = _solid.mesh(_solid.carve(rig, 80))
     straight, place = _output.lay_straight(v, rig)
     out = tmp_path / "a.step"
-    made_by, size, gaps, _, _ = create_from_images.make_cad(rig, straight * 40, t, place, 40.0, out)
-    assert made_by.startswith(how)
-    assert np.mean(gaps) < create_from_images.MEAN_LIMIT
+    size, gaps, _, _, how = create_from_images.make_cad(rig, straight * 40, t, place, 40.0, out)
+    assert np.mean(gaps) < create_from_images.MEAN_LIMIT and "turned" in how
     solid = cq.importers.importStep(str(out))
     assert len(solid.solids().vals()) == 1 and solid.val().isValid()
+    assert not [f for f in solid.faces().vals() if f.geomType() == "BSPLINE"]  # 平面・円筒・円すいだけでできている
     np.testing.assert_allclose(size, np.ptp(straight, 0) * 40, rtol=0.08)
     r = create_from_images.run(_args(str(out), "--long-mm", "50", "--output", str(tmp_path / "b.step")))  # 大きさだけを変える
     assert r["size_mm"]["long"] == 50 and abs(cq.importers.importStep(r["output_path"]).val().BoundingBox().xlen - 50) < 0.5
     with pytest.raises(ValueError, match="same as the given file"):
         create_from_images.run(_args(str(out), "--long-mm", "50", "--output", str(tmp_path / "b.stl")))
+
+
+def test_cad_of_a_free_shape_is_smooth_faces_without_gaps(made, tmp_path) -> None:
+    import cadquery as cq
+
+    rig, v, t = made
+    straight, place = _output.lay_straight(v, rig)
+    out = tmp_path / "a.step"
+    size, gaps, _, parts, how = create_from_images.make_cad(rig, straight * 40, t, place, 40.0, out)
+    assert "smooth faces" in how and not create_from_images.off_limits(gaps) and max(parts) < create_from_images.PART_LIMIT
+    np.testing.assert_allclose(size, np.ptp(straight, 0) * 40, rtol=0.03)
+    solid = cq.importers.importStep(str(out))
+    assert len(solid.solids().vals()) == 1 and solid.val().isValid()
+    assert solid.val().Volume() == pytest.approx(_solid.volume(straight * 40, t), rel=0.03)
+
+
+def _box_mesh(size, step: float) -> tuple[np.ndarray, np.ndarray]:
+    import trimesh
+
+    a = trimesh.creation.box(size)
+    a = trimesh.Trimesh(*trimesh.remesh.subdivide_to_size(a.vertices, a.faces, step))
+    a.merge_vertices()
+    return np.array(a.vertices), np.array(a.faces)
+
+
+def test_patches_end_where_the_curvature_changes() -> None:
+    """箱は、角を境界にして 6 枚に分かれ、平らな面は途中で割れない。"""
+    v, t = _patches.remesh(*_box_mesh((4, 3, 2), 0.3), cells=60)
+    m = _patches.Mesh(_patches.calm(v, t), t)
+    lab = _patches.segment(m)
+    share = np.sort(np.bincount(lab, m.area) / m.area.sum())[::-1]
+    np.testing.assert_allclose(share[:6], np.array([12, 12, 8, 8, 6, 6]) / 52, atol=0.03)
+    assert len(share) == 6
+    assert (abs(m.normal).max(1) > 0.95).mean() > 0.85
+
+
+def test_a_thing_with_a_hole_becomes_one_closed_solid() -> None:
+    import trimesh
+
+    a = trimesh.creation.torus(3, 1, 48, 32)
+    solid, count = _patches.solid(np.array(a.vertices), np.array(a.faces))
+    assert solid.isValid() and count > 6
+    assert solid.Volume() == pytest.approx(a.volume, rel=0.02)
+
+
+def test_a_box_shaped_object_is_sent_to_measuring(tmp_path, monkeypatch) -> None:
+    images = {i: Image.new("RGB", (400, 300)) for i in range(1, 6)}
+    boxes = {i: [[50.0, 50.0, 350.0, 250.0]] for i in images}
+    for said, want in ((["box", "other", "box"], True), (["other", None, "box"], False)):
+        monkeypatch.setattr(_common, "ask", lambda jobs, tmp, said=said: [{"shape": a} if a else None for a in said])
+        assert create_from_images.is_box(images, boxes, "card reader", tmp_path) is want
+    assert not list(tmp_path.iterdir())
+
+
+def test_a_box_is_made_from_its_outline_only_after_a_poor_measurement(tmp_path) -> None:
+    f = tmp_path / "m.json"
+    assert not create_from_images.measured_poorly(None)
+    _common.write_measurement({"match": "poor"}, f)
+    assert create_from_images.measured_poorly(str(f))
+    _common.write_measurement({"match": "good"}, f)
+    with pytest.raises(ValueError, match="create_cad.py"):
+        create_from_images.measured_poorly(str(f))
+    f.write_text('{"match": "poor"}', encoding="utf-8")  # 手で書いたもの
+    with pytest.raises(ValueError, match="as measure_box.py wrote it"):
+        create_from_images.measured_poorly(str(f))
+
+
+def test_photos_to_step_is_refused_at_once(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("AGENT_USER_TEXT", "CADで")
+    args = _args("1.jpg", "2.jpg", "3.jpg", "4.jpg", "--object", "card reader", "--output", str(tmp_path / "a.step"))
+    with pytest.raises(ValueError, match="only meshes.*measure_box.py.*create_cad.py"):
+        create_from_images.run(args)
+    with pytest.raises(ValueError, match="must end with .step"):
+        create_from_images.run(create_shape_cad.parser().parse_args(["1.jpg", "--object", "cup", "--output", str(tmp_path / "a.stl")]), cad=True)
 
 
 @pytest.mark.parametrize(
@@ -257,6 +332,10 @@ def test_cad_is_turned_for_round_things_and_joined_from_sections_for_others(make
         ("STLをください", "mesh"),
         ("what is the next step?", None),
         ("お任せします", "any"),
+        ("モデルを作って\n- メッシュ (STL): 写真の形どおり。閲覧用 (おすすめ): Stl\n- CAD (STEP): CADソフトで編集可能。色なし: \n全長80mm", "mesh"),
+        ("モデルを作って\n- CADとメッシュのどちら？: メッシュ", "mesh"),
+        ("メッシュで\nこれ、こんどはcad化して。", "cad"),
+        ("両方作って、比較モードで表示しよう\n幅25mm", "any"),
     ],
 )
 def test_what_the_user_chose(said, want) -> None:
@@ -309,10 +388,27 @@ def test_depth_that_eats_the_outline_is_not_used(made, monkeypatch) -> None:
     np.testing.assert_allclose(np.ptp(v, 0), np.ptp(made[1], 0), atol=1e-6)
 
 
-def test_cad_with_broken_faces_is_refused(made, tmp_path: Path, monkeypatch) -> None:
-    rig, v, t = made
+def test_cad_with_broken_faces_is_refused(tmp_path: Path, monkeypatch) -> None:
+    rig = _bottle_rig()
+    v, t = _solid.mesh(_solid.carve(rig, 80))
     straight, place = _output.lay_straight(v, rig)
     good = _as_cad.triangles
     monkeypatch.setattr(_as_cad, "triangles", lambda *a: (lambda p, f: (p, f[:, ::-1]))(*good(*a)))  # 裏返った面
-    with pytest.raises(ValueError, match="could not be turned into CAD"):
+    monkeypatch.setattr(_patches, "solid", lambda v, t: (_as_cad.by_turning(rig, v, t, place, 1.0), 1))
+    with pytest.raises(ValueError, match="nothing was made.*offer a mesh"):
         create_from_images.make_cad(rig, straight, t, place, 1.0, tmp_path / "a.step")
+
+
+def test_a_mark_of_another_color_is_not_a_hole() -> None:
+    """切り抜きが模様の所で欠けても、奥行きが縁から続いていればふさぐ。向こう側が見えている穴は残す。"""
+    n, side = 100, 400
+    y, x = np.mgrid[:n, :n] + 0.5
+    depth = 5 + 0.01 * (x - n / 2)  # 斜めの面
+    depth[60:75, 60:75] += 1.0  # こちらだけ、奥の机が見えている
+    scene = _cutout.Scene(np.stack([x * depth, y * depth, depth], 2), 2.0, None, None, None)
+    m = np.zeros((side, side), np.uint8)
+    m[60:340, 60:340] = 1
+    m[120:180, 120:180] = 0
+    m[240:300, 240:300] = 0
+    got = _cutout.close_false_holes(m, scene)
+    assert got[120:180, 120:180].all() and not got[240:300, 240:300].any() and not got[:60].any()
