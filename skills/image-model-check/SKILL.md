@@ -9,7 +9,7 @@ metadata:
 
 # image-model-check
 
-`create_cad.py` of `cad-create` already runs this check on the models it makes: do not run it again on the same file. Use it for
+The scripts of `3d-model-create` already compare the models they make with the images: do not run it again on the same file. Use it for
 models made or changed in another way (CadQuery code, the 3D viewer, a file from the user).
 
 Judge a model made from images by the images, not by whether it follows its spec or by how it looks alone.
@@ -25,7 +25,7 @@ python check_model.py "C:\work\adapter.step" "C:\work\adapter.json"
 | `--output` | No | Overlay image (`.png`). Default: `<model>_check.png` next to the model |
 
 The model must be placed like this: `x` = left/right with 0 at the center, `y` = 0 at the rear edge (the side with
-the mark) and increasing to the front, `z` = 0 at the bottom. Models from `cad-create` are already placed so.
+the mark) and increasing to the front, `z` = 0 at the bottom. Models from `create_cad.py` of `3d-model-create` are already placed so.
 
 On success: one line of JSON on stdout, exit code 0 (also when the result is `fail`). On failure: the reason on
 stderr, non-zero exit code.

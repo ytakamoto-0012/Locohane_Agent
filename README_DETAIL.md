@@ -511,7 +511,7 @@ Locohane/
 │   ├── SKILLS_README.md    # スキル開発者向けガイド
 │   ├── skill-creator/       # ユーザー別ドラフトスキルの作成・改善案の作成・内容の検証を行うメタスキル
 │   ├── image-measure/       # 画像・動画から寸法を割り出す（箱形・任意の点・平面。CADには依存しない）
-│   ├── cad-create/          # 寸法のJSONからSTEP/STLを作成
+│   ├── 3d-model-create/     # 写真・動画・寸法から、3Dモデル（メッシュSTL・CAD STEP）を作成（CPUの小型モデルを使う）
 │   ├── image-model-check/   # 3Dモデルを画像と同じ向き・色・光で描き、画像そのものと比べて合否判定
 │   ├── archive-tools/       # zip/tar等の圧縮・解凍・中身の一覧（標準ライブラリのみ）
 │   ├── docx-read/           # docx読込専用（段落・表・文書プロパティ・Track Changes有無）
@@ -658,6 +658,41 @@ Remove-Item -Recurse -Force .\data\*
 
 ### 1. Python 環境の指定と依存インストール
 
+**かんたんセットアップ（`setup.bat`）**
+
+`setup.bat` をダブルクリックすると、手順1と3をまとめて行う。必要なのは Windows だけ（git・npm・Python・管理者権限は不要）。
+利用者向けの説明（入力すること・ダウンロードされるもの）は `SETUP_README.md`。
+
+| 順 | すること | 実装 |
+|---|---|---|
+| 1 | Python 3.12.10（公式の NuGet 版）を `runtime/python/` に置く。SHA-256 と署名を確かめる | `tools/get_python.ps1` |
+| 2 | 仮想環境 `runtime/env/` を作り、依存パッケージを入れて `python_env.bat` を書く | `tools/setup_locohane.py` |
+| 3 | AI モデル（ナレッジ用・`3d-model-create` 用）を、1 つずつ同意を得て取得する | 同上（`tools/download_*_model*.py`） |
+| 4 | 管理者のパスワード（`.env` の `ADMIN_USERS`）と LLM の接続先を聞いて保存し、部品が読めるか確かめる | `tools/configure_locohane.py` |
+
+- 取得するものは、名前・作った人・入手元・大きさを見せ、同意を得てから取得する。
+- 接続先は設定ダッシュボードと同じ場所（`default` インスタンスの `config_overrides.json`）に保存するので、後から画面で変えられる。
+- 何度実行してもよく、済んだところは飛ばす。フォルダを移したときも、もう一度実行すれば環境を作り直す。
+- `python_env.bat` が別の動く Python を指しているときは、その環境をそのまま使う（依存パッケージは入れない）。
+- `onnxruntime` が使う Microsoft Visual C++ ランタイム（`msvcp140.dll` 等）は、入っていない PC でも動くよう `python.exe` の隣に置く。
+- フォルダのパスは 85 文字まで（長いと依存パッケージのパスが Windows の上限を超える）。
+
+**インターネットに接続できない PC へ入れる場合（`make_offline_kit.bat`）**
+
+1. 接続できる PC（Windows だけでよい）で、GitHub の ZIP を展開したフォルダの `make_offline_kit.bat` を実行する。
+   `dist/Locohane-<版>-offline/` に、アプリ・Python・依存パッケージの wheel・AI モデルがまとまる（約 1.2GB）。
+   AI モデルは 1 種類ずつ入れるかどうかを選べる（`--no-models` なら聞かずに入れない）。更新用の一式には要らない。
+2. ウイルス対策ソフトでスキャンし、フォルダごと接続できない PC の短い場所へコピーする（USB メモリーやネットワーク上のままでは使えない）。
+3. コピー先の `Locohane_Agent/setup.bat` を実行する。コピーで壊れていないかを SHA-256 で確かめ、通信せずにセットアップする。
+
+中身の一覧（名前・版・ライセンス・入手元）は `offline/CONTENTS.md` にある。一式に入れるのは `tools/make_offline_kit.py` の `APP_ITEMS` にあるものだけで、
+`.env`・会話・接続先などこの PC のデータや、評価のケースは入れない。推論サーバーと LLM も入らない。
+新しい版に入れ替えるときは、古い `Locohane_Agent` の名前を変え（名前は自由）、同じ場所に新しいものを置いて `setup.bat` を実行する。引き継ぎ元を聞くので選び（隣は自動で候補に出る。別の場所も指定できる）、そこから `.env`・AI モデルと、`config.ini` の変えた項目・`header.md`・`tab_title.md`・`welcome.md` を引き継ぐ。変えた項目は、`setup.bat` が最初に控えた
+配布時の設定（`runtime/defaults/<版>/`）との違いで見分け、控えが無い版では一覧から選ばせる。記録は `runtime/take_over.txt`。実装は `tools/_take_over.py`
+（会話・設定・ナレッジは隣の `Locohane_Agent-Settings` に残る）。
+
+以下は、自分で用意した Python を使って手作業で設定する場合の手順。
+
 プロジェクトで使う Python 仮想環境は、プロジェクト直下の `python_env.bat` の
 `PYTHON_DIR` **1か所だけ**で指定する。最初に `python_env.bat.example` を `python_env.bat` に
 コピーし、ここを実際の環境に書き換える（`python_env.bat` はこのマシンのパスを含むため git 管理外。
@@ -684,7 +719,7 @@ python -m pip install -r requirements.txt
 
 Python は 3.11 と 3.12（どちらも 64bit）に対応する。Windows 用の公式インストーラーがある最後の 3.12 は 3.12.10。
 
-**インターネットに接続できない PC へ入れる場合**
+**インターネットに接続できない PC へ、依存パッケージだけを手作業で移す場合**
 
 接続できる PC で依存パッケージの wheel をまとめて作り、フォルダごと移す。両方の PC で
 **Python のマイナーバージョン（3.11 か 3.12）と 64bit Windows を揃える**。
@@ -1023,7 +1058,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 365 ^
 | `pptx-edit` | `skills/` | スクリプト実行を伴う | 既存pptxテンプレートの部分編集（デザインを保った差し替え・複製・削除・並び替え・画像/グラフの新規追加・画像トリミング）。 |
 | `pptx-render` | `skills/` | スクリプト実行を伴う | PowerPointスライドの画像化（レイアウト・図表・画像配置・強調表現の視覚把握）。 |
 | `image-measure` | `skills/` | スクリプト実行を伴う | 画像（写真・スクリーンショットなど）や動画から寸法を割り出す。動画は、ぶれの少ないコマをカメラの動きに合わせて選び、画像にして使う。箱形・くさび形（3枚以上）、形を限定しない任意の点どうしの距離（3枚以上）、大きさの分かる物を基準にした平面上の長さ（1枚）。箱形の製品は、面の上の細かい部品（ロゴ・窓・くぼみなど）も測れ、面を真正面に直してmmの目盛りを重ねた画像も作れる。底の台座の段、くぼみのまわりの斜面、くぼみの深さ（概算）、側面から出ているプラグ・ケーブルの位置と大きさも調べる。測り終えてから実寸の幅が分かったときは、結果の拡大縮小だけで済む。物が小さすぎる・ぼけている画像は使わず、足りなければ撮り方を伝えてすぐ止まる。LLMには点の位置だけを何回か聞き、寸法は全画像に合うように計算で求める（会話と同じ `[llm]` の接続先を使う。画像を扱えるモデルが必要）。 |
-| `cad-create` | `skills/` | スクリプト実行を伴う | 寸法のJSON（`image-measure` の結果、または手書き）からSTEP/STLを作成。画像で見えたプラグとケーブルも加えられる（`--with-cable`）。画像から測った寸法のときは、続けて `image-model-check` で画像と比べ、合否も返す（`--model-only` なら作るだけ）。画像に合わなかった測定・手で書き換えた測定・ほかの会話の画像の測定からは作らない。 |
+| `3d-model-create` | `skills/` | スクリプト実行を伴う | 写真（4枚以上）・動画・寸法から3Dモデルを作る。写真から作るときは、メッシュ（STL、色付き）かCAD（STEP）かを先に利用者へ聞き、選ばれるまでスクリプトは何も作らない。形は限定せず、LLMには物を囲む四角だけを聞き、カメラの位置・切り抜き・形はCPUの小型モデルと計算で求める。CADは、丸い物は回転体、それ以外は断面をつないだ立体になる。箱・くさび形のCADは`image-measure`で測った寸法から作り、プラグとケーブルも加えられる（`--with-cable`）。できたモデルは写真と比べて合否を返す。モデルの取得は `tools/download_vision_models.py` |
 | `image-model-check` | `skills/` | スクリプト実行を伴う | 3Dモデル（STEP/STL。作り方は問わない）を画像と同じ向き・色・光で描き、写真そのものの輪郭とのずれ（%）と、台座の段・くぼみの斜面の有無、プラグ・ケーブルの付いている面・位置・幅で合否を判定する。何を比べ、何を比べていないかも返す。写真とモデルを並べた画像も出す。カメラの位置は `image-measure`（`measure_box.py`）の結果を使う。 |
 | `archive-tools` | `skills/` | スクリプト実行を伴う | ファイル・フォルダの圧縮（zip/tar/tar.gz/tar.bz2/tar.xz）、アーカイブの中身の一覧、解凍（左記に加え単体の .gz/.bz2/.xz）。日本語版Windowsで作った cp932 名の zip も文字化けせずに展開し、展開先の外へ書き出すエントリ（Zip Slip）は展開しない。7z/RAR・AES暗号化zipは非対応。 |
 | `web-search` | `skills/` | スクリプト実行を伴う | Tavily APIによるWeb検索。スキル専用の`scripts/.env`にTAVILY_API_KEY設定時のみ動作（既定では通信なし）。 |
@@ -4450,6 +4485,9 @@ favicon をそのまま使用しています。`src/ui/` は Chainlit 2.12.0 の
 
 内蔵の埋め込み（CPU）のモデルはリポジトリに含めず、管理者が `tools/download_embedding_model.py` で Hugging Face から取得する。
 既定の [granite-embedding-97m-multilingual-r2](https://huggingface.co/ibm-granite/granite-embedding-97m-multilingual-r2)・`--model 311m` の granite-embedding-311m-multilingual-r2 はどちらも Apache 2.0（IBM）で商用利用できる。`--model <組織>/<モデル>` でほかのモデルを使うときは、そのモデルのライセンス（取得したフォルダの `README.md`）を確かめること。
+
+`3d-model-create` スキルの画像用モデルもリポジトリに含めず、管理者が `tools/download_vision_models.py` で Hugging Face から取得する（スキルの実行時には通信しない）。
+[Depth Anything 3 Base](https://huggingface.co/depth-anything/DA3-BASE)（Apache 2.0。ONNX への変換は第三者による [lachiewelsh/image-complex-da3](https://huggingface.co/lachiewelsh/image-complex-da3)、Apache 2.0）と、[SAM 2.1 small](https://huggingface.co/facebook/sam2.1-hiera-small)（Apache 2.0。変換は [onnx-community](https://huggingface.co/onnx-community/sam2.1-hiera-small-ONNX)）。取得するコミットと SHA-256 は固定してある。
 
 ### 外部通信について（完全オフライン保証）
 

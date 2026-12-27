@@ -513,7 +513,7 @@ Locohane/
 │   ├── excel-vba-edit/      # adding/overwriting/deleting and running VBA macro code of xlsm
 │   ├── excel-render/        # rendering Excel sheets as images
 │   ├── image-measure/       # measuring dimensions from images and videos (boxes, any points, flat surfaces; independent of CAD)
-│   ├── cad-create/          # STEP/STL from a dimensions JSON
+│   ├── 3d-model-create/     # 3D models (mesh STL, CAD STEP) from photos, a video or dimensions (uses small models on the CPU)
 │   ├── image-model-check/   # pass/fail check of a 3D model drawn like the images and compared with them
 │   ├── pdf-tools/           # reading PDFs, rendering pages as images, generating PDFs
 │   ├── pptx-read/           # pptx read-only (extracting text, tables, speaker notes)
@@ -648,6 +648,40 @@ What is written where can be traced uniquely in the code.
 
 ### 1. Specifying the Python environment and installing dependencies
 
+**Easy setup (`setup.bat`)**
+
+Double-clicking `setup.bat` does steps 1 and 3 together. Only Windows is needed (no git, npm, Python or administrator rights).
+
+| Order | What it does | Implementation |
+|---|---|---|
+| 1 | Puts Python 3.12.10 (the official NuGet version) in `runtime/python/` and verifies its SHA-256 and signature | `tools/get_python.ps1` |
+| 2 | Creates the virtual environment `runtime/env/`, installs the dependencies and writes `python_env.bat` | `tools/setup_locohane.py` |
+| 3 | Gets the AI models (for Knowledge and for `3d-model-create`), asking for each | same (`tools/download_*_model*.py`) |
+| 4 | Asks for the administrator password (`ADMIN_USERS` in `.env`) and the LLM server, saves them, and checks that the parts load | `tools/configure_locohane.py` |
+
+- Before getting anything, it shows the name, maker, source and size and asks for consent.
+- The LLM server is saved in the same place as the settings dashboard uses (`config_overrides.json` of the `default` instance), so you can change it there later.
+- You can run it any number of times; finished parts are skipped. After moving the folder, run it again to rebuild the environment.
+- If `python_env.bat` points to another working Python, that environment is used as is (dependencies are not installed).
+- The Microsoft Visual C++ runtime that `onnxruntime` needs (`msvcp140.dll` etc.) is placed next to `python.exe`, so it works on PCs that do not have it.
+- The folder path can be up to 85 characters (longer paths would exceed the Windows limit inside the packages).
+
+**Installing on a PC without internet access (`make_offline_kit.bat`)**
+
+1. On a connected PC (only Windows is needed), run `make_offline_kit.bat` in the folder extracted from the GitHub ZIP.
+   The app, Python, the wheels of the dependencies and the AI models are collected into `dist/Locohane-<version>-offline/` (about 1.2 GB).
+   You can choose whether to include each AI model (`--no-models` leaves them out without asking). A kit for an update does not need them.
+2. Scan it with antivirus software and copy the folder to a short path on the offline PC (it cannot be used from a USB drive or a network folder).
+3. Run `Locohane_Agent/setup.bat` there. It checks by SHA-256 that nothing broke while copying, and sets up without any communication.
+
+The contents (names, versions, licenses, sources) are listed in `offline/CONTENTS.md`. Only the items in `APP_ITEMS` of `tools/make_offline_kit.py` are packed;
+data of this PC such as `.env`, conversations and connections, and the evaluation cases, are not. The inference server and the LLM are not included either.
+To replace an older version, rename the old `Locohane_Agent`, put the new one in the same place, and run `setup.bat`; it takes over `.env`, the AI models, the items changed in `config.ini`, and `header.md`, `tab_title.md` and `welcome.md` from the folder you choose (folders next to it are listed whatever their names; any other path can be entered).
+Changed items are found by comparing with the original settings that `setup.bat` recorded on its first run (`runtime/defaults/<version>/`); without that record you choose from a list. The result is written to `runtime/take_over.txt`; see `tools/_take_over.py`
+(conversations, settings and knowledge stay in `Locohane_Agent-Settings` next to it).
+
+The steps below are for setting things up by hand with your own Python.
+
 The Python virtual environment used by the project is specified in **just one place**, `PYTHON_DIR` in
 `python_env.bat` at the project root. First copy `python_env.bat.example` to `python_env.bat` and rewrite
 it to your actual environment (`python_env.bat` holds this machine's path, so it is not tracked by git. If it is
@@ -673,7 +707,7 @@ python -m pip install -r requirements.txt
 
 Python 3.11 and 3.12 (both 64-bit) are supported. The last 3.12 release with an official Windows installer is 3.12.10.
 
-**Installing on a PC without internet access**
+**Moving only the dependencies by hand to a PC without internet access**
 
 Build the wheels of all dependencies on a PC with internet access, then move the folder. Both PCs must use
 **the same Python minor version (3.11 or 3.12) on 64-bit Windows**.
@@ -1008,7 +1042,7 @@ The SKILL.md files, references and script messages of the bundled skills are wri
 | `pptx-inspect` | `skills/` | Runs scripts | Reading the structure of existing pptx templates only (finding `shape_index` before `pptx-edit`). |
 | `pptx-edit` | `skills/` | Runs scripts | Partially editing existing pptx templates (replacing, duplicating, deleting and reordering while keeping the design, adding new images/charts, cropping images). |
 | `image-measure` | `skills/` | Runs scripts | Measures dimensions from images (photos, screenshots, etc.) or a video, whose sharpest frames are picked along the camera movement: box or wedge shapes (3 or more images), distances between any points of any shape (3 or more), and lengths on a flat surface with a reference of known size (1 image). For boxes it also measures details on a face (logo, window, recess) and can show the face from the front with a mm grid. It also looks for a narrower base, slopes around a recess, the depth of the recess (an estimate), and the position and size of a plug or cable on a side. When the real width becomes known later, the result is only rescaled. Images in which the object is too small or blurred are not used; if too few are left, it stops at once and says how to take new ones. The LLM is only asked, several times, where points are; the dimensions are calculated to fit all the images (uses the same `[llm]` endpoint as the chat; the model must accept images). |
-| `cad-create` | `skills/` | Runs scripts | Creates STEP/STL from a dimensions JSON (from `image-measure` or written by hand). Can add the plug and cable found in the images (`--with-cable`). A model from measured images is then compared with them by `image-model-check`, and pass or fail is returned too (`--model-only` only makes the model). It refuses measurements that do not fit the images, were edited by hand, or are of another chat's images. |
+| `3d-model-create` | `skills/` | Runs scripts | Makes 3D models from photos (4 or more), a video or dimensions. From photos, the user is first asked to choose a mesh (colored STL) or CAD (STEP); the scripts make nothing until the user has chosen. Works for any shape: the LLM only gives the box around the object; the cameras, the cutouts and the shape come from small models on the CPU and calculation. In CAD, round objects become a turned solid and others a solid joined from cross sections. CAD of box and wedge shapes is made from sizes measured with `image-measure`, and can include the plug and cable (`--with-cable`). The finished model is compared with the photos (pass or fail). Get the models with `tools/download_vision_models.py` |
 | `image-model-check` | `skills/` | Runs scripts | Draws a 3D model (STEP/STL, made in any way) with the direction, color and light of each image, and judges pass or fail by the gap to the outline in the image itself (%) by whether the narrower base and the slopes around recesses are there, and by the face, position and width of a plug or cable. It also returns what was compared and what was not. Also saves the photo and the model side by side. Uses the camera positions found by `image-measure` (`measure_box.py`). |
 | `pptx-render` | `skills/` | Runs scripts | Rendering PowerPoint slides as images (visually grasping layout, figures, image placement and emphasis). |
 | `web-search` | `skills/` | Runs scripts | Web search with the Tavily API. Works only when TAVILY_API_KEY is set in the skill's own `scripts/.env` (no communication by default). |
@@ -4262,6 +4296,9 @@ the default favicon bundled with [Chainlit](https://github.com/Chainlit/chainlit
 
 The model of the built-in embeddings (CPU) is not in the repository; an administrator downloads it from Hugging Face with `tools/download_embedding_model.py`.
 The default [granite-embedding-97m-multilingual-r2](https://huggingface.co/ibm-granite/granite-embedding-97m-multilingual-r2) and granite-embedding-311m-multilingual-r2 of `--model 311m` are both Apache 2.0 (IBM) and can be used commercially. When using another model with `--model <org>/<name>`, check its license (`README.md` in the downloaded folder).
+
+The vision models of the `3d-model-create` skill are not in the repository either; an administrator downloads them from Hugging Face with `tools/download_vision_models.py` (the skill itself never downloads anything).
+[Depth Anything 3 Base](https://huggingface.co/depth-anything/DA3-BASE) (Apache 2.0; converted to ONNX by a third party, [lachiewelsh/image-complex-da3](https://huggingface.co/lachiewelsh/image-complex-da3), Apache 2.0) and [SAM 2.1 small](https://huggingface.co/facebook/sam2.1-hiera-small) (Apache 2.0; converted by [onnx-community](https://huggingface.co/onnx-community/sam2.1-hiera-small-ONNX)). The commits and SHA-256 are fixed.
 
 ### About external communication (complete offline guarantee)
 

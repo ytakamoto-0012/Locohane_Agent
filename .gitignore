@@ -278,5 +278,10 @@ python_env.bat
 # HTTPS 用の証明書・秘密鍵（[admin].ssl_certfile / ssl_keyfile）
 certs/
 
-# 内蔵の埋め込み（CPU）のモデル（tools/download_embedding_model.py で取得。サイズが大きいためリポジトリに含めない）
+# 内蔵の埋め込み（CPU）と 3d-model-create スキルのモデル（tools/download_embedding_model.py・download_vision_models.py で取得。サイズが大きいためリポジトリに含めない）
 /models/
+
+# 初期セットアップ（setup.bat）が作る Python 環境と、オフライン用の一式に入る部品（make_offline_kit.bat）
+/runtime/
+/offline/
+/SHA256SUMS.txt

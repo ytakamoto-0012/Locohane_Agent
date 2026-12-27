@@ -16,6 +16,10 @@ import sys
 import traceback
 from pathlib import Path
 
+sys.path.append(str(Path(__file__).resolve().parent))
+
+import _choice  # noqa: E402
+
 FACES = ("top", "bottom", "front", "rear", "left", "right")
 _KEYS = {
     "box": ({"width", "depth"}, {"height", "height_rear", "height_front", "base"}),
@@ -34,7 +38,7 @@ def _register(path: Path) -> dict[str, str]:
     except ImportError:
         return {}
     thread_id, pm_dir, max_entries = path_memory.env_params()
-    idx = path_memory.register(thread_id, str(path), pm_dir, max_entries, description="cad-create")
+    idx = path_memory.register(thread_id, str(path), pm_dir, max_entries, description="3d-model-create")
     return {} if idx is None else {f"@{idx}": str(path)}
 
 
@@ -401,6 +405,8 @@ def run(args: argparse.Namespace) -> dict:
     if measured:
         spec["measured_from"] = str(path.resolve())
     check_source(spec)
+    if spec["source"] == "measurement":
+        _choice.require("cad")
     size_warnings = check_sizes(spec)
     if bool(args.details) != bool(args.feature):
         raise ValueError("give --details and --feature together")

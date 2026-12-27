@@ -759,7 +759,8 @@ async def _run(
                 async with time_box:
                     for turn_index, turn in enumerate(case.turns):
                         timing_handler.reset()
-                        cl.user_session.set(USER_TEXTS_KEY, case.turns[: turn_index + 1])
+                        # 前のターンまでの発言と、質問への回答（evals/headless_ui.py が加える）に続ける
+                        cl.user_session.set(USER_TEXTS_KEY, [*(cl.user_session.get(USER_TEXTS_KEY) or []), turn])
                         # 本番（app.py の _memory_recall_messages）と同じく、会話の最初の発言だけメモリーを自動検索して入れる。
                         recall_messages: list = []
                         if turn_index == 0:

@@ -1,0 +1,367 @@
+"""写真（または動画）から、物の形の色付きメッシュ（STL）か CAD（STEP）を作る。どちらかは --output の拡張子で決まる。
+
+LLM に聞くのは「この物を囲む四角」だけ。カメラの位置・切り抜き・形は、CPU で動く画像用の小型モデルと計算で求める。
+CAD は、できたメッシュを回転体か断面をつないだ立体に直したもの。作ったモデルは写真と比べ、結果を <モデル>_check.json にも残す（3D ビューアが利用者に見せる）。
+
+    python create_from_images.py 1.jpg 2.jpg 3.jpg ... --object "red carp figurine" --long-mm 80 --output C:/work/carp.stl
+    python create_from_images.py C:/work/carp.stl --long-mm 75 --output C:/work/carp_75.stl      大きさだけを変える
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import os
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+_MEASURE = Path(__file__).resolve().parents[2] / "image-measure" / "scripts"
+sys.path.append(str(_MEASURE))  # 画像の読み込み・LLM への質問は image-measure と同じものを使う
+
+import _choice  # noqa: E402
+import _output  # noqa: E402
+
+AT_LEAST = 4  # 写真の枚数の下限。3 枚以下では裏側がほとんど分からない
+AT_MOST = 10
+# 輪郭のずれの上限（写っている物の大きさに対する %）。実物の写真で、形の正しいモデルは平均 0.3〜1.1、見て分かるほど崩れたモデルは 1.5 だった。
+MEAN_LIMIT = 1.3
+IMAGE_LIMIT = 3.0  # いちばんずれた画像
+# 輪郭が一か所だけまとまって食い違う所の太さ（同じく %）。正しいモデルでも、切り抜きに残ったひもやプラグの所で 9 くらいになるので、知らせるだけの値と、不合格にする値を分ける。
+PART_TELL, PART_LIMIT = 5.0, 15.0
+_BROKEN = 0.15  # CAD にして体積がこれより変わったら、面が裏返るなどして壊れている（正しい CAD は 0.07 以下、壊れた CAD は 1 以上だった）
+MIN_PIXELS = 200  # 物の写っている大きさ（長辺）の下限。予測に使う画像は小さいので、寸法を測るとき（300）より小さくてよい
+TRIANGLES = 80000
+SIDES = {"long_mm": 0, "short_mm": 1, "height_mm": 2}
+_UNKNOWN_LONG = 100.0  # 大きさが分からないときの、長い辺の仮の長さ
+
+
+def _say(text: str) -> None:
+    print(text, file=sys.stderr, flush=True)
+
+
+def check_models() -> None:
+    import _cutout
+    import _predict
+
+    missing = [str(folder / f) for folder, files in ((_predict.MODEL, _predict.FILES), (_cutout.MODEL, _cutout.FILES)) for f in files if not (folder / f).is_file()]
+    if missing:
+        raise ValueError(
+            "the vision models that this skill needs are not installed. Tell the user that an administrator must run "
+            f"`python tools/download_vision_models.py` once in the Locohane folder (about 310 MB). Do not try another way. Missing: {missing[0]}"
+        )
+
+
+def told_by_user(sizes: dict[str, float]) -> list[str]:
+    """利用者が書いていない寸法への警告（小さいモデルは、写真を見て決めた寸法を渡すことがある）。"""
+    raw = os.environ.get("AGENT_USER_NUMBERS")
+    if raw is None:
+        return []
+    said = [float(n) * k for n in raw.split() for k in (1, 10, 1000)]  # mm・cm・m
+    return [f"--{k.replace('_', '-')} {v:g}" for k, v in sizes.items() if not any(math.isclose(v, n, rel_tol=1e-3) for n in said)]
+
+
+def scale_for(size: np.ndarray, wanted: dict[str, float]) -> tuple[float, list[str]]:
+    """(倍率, 警告)。寸法が 2 つ以上あるときは平均し、大きく食い違えば警告する。"""
+    ks = {k: v / float(size[SIDES[k]]) for k, v in wanted.items()}
+    k = float(np.exp(np.mean(np.log(list(ks.values())))))
+    if max(ks.values()) / min(ks.values()) > 1.08:
+        made = ", ".join(f"{n.replace('_mm', '')} {size[SIDES[n]] * k:.1f} mm instead of {v:g}" for n, v in wanted.items())
+        return k, [f"the given sizes do not fit the shape in the images: the model has {made}. Check with the user which size belongs to which side"]
+    return k, []
+
+
+def _ask_boxes(images: dict[int, Image.Image], prompt: str, frames: dict[int, list[int]], pixels: int, work: Path) -> dict[int, list[float]]:
+    """画像の frames の範囲だけを見せて四角を聞き、画素で返す。"""
+    import _common
+
+    jobs = []
+    for i, f in frames.items():
+        im = images[i].crop(f)
+        k = pixels / max(im.size)
+        im = im.resize((max(1, round(im.width * k)), max(1, round(im.height * k))), Image.LANCZOS)
+        im.save(work / f"ask_{i}.jpg", quality=92)
+        jobs.append({"image": str(work / f"ask_{i}.jpg"), "prompt": prompt})
+    out = {}
+    for (i, f), a in zip(frames.items(), _common.ask(jobs, work)):
+        b = (a or {}).get("box") or (a or {}).get("bbox_2d")  # 頼んだ形でなく、モデルが覚えている形で答えることがある
+        p, q = (_common.to_pixels(b[:2], f), _common.to_pixels(b[2:], f)) if isinstance(b, list) and len(b) == 4 else (None, None)
+        if p and q and q[0] - p[0] > 0.02 * (f[2] - f[0]) and q[1] - p[1] > 0.02 * (f[3] - f[1]):
+            out[i] = [*p, *q]
+    return out
+
+
+def boxes_of(images: dict[int, Image.Image], obj: str, tmp: Path, again: bool) -> dict[int, list[list[float]]]:
+    """写真ごとの、物を囲む四角の候補（画素）。写真全体を見せた答えと、その周りを拡大して見せた答え。
+
+    全体を見せたときの四角は、しっぽ・軸の先などが切れやすい。拡大すると正しくなるが、たまに別の物まで入れる。
+    どちらを使うかは切り抜くときに計算で決める。答えは保存し、同じ写真では聞き直さない。
+    """
+
+    def saved(kind: str, i: int) -> Path:
+        im = images[i]
+        return tmp / (f"mesh_{kind}_" + hashlib.sha1(f"{obj}|{im.size}|".encode() + im.resize((64, 64)).tobytes()).hexdigest()[:16] + ".json")
+
+    def collect(kind: str, frame) -> dict[int, list[float]]:
+        got = {}
+        for i in images if not again else ():
+            try:
+                got[i] = json.loads(saved(kind, i).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                pass
+        for n in range(4):  # 答えられなかった写真は、見せる範囲や大きさを少し変えて聞き直す
+            left = {i: f for i in images if i not in got and (f := frame(i, n))}
+            if not left:
+                break
+            for i, b in _ask_boxes(images, prompt, left, (768 if kind == "zoom" else 1152) + 96 * n, work).items():
+                got[i] = b
+                saved(kind, i).write_text(json.dumps(b), encoding="utf-8")
+        return got
+
+    def around(i: int, n: int) -> list[int] | None:
+        if i not in first:
+            return None
+        b = np.array(first[i])
+        mid, half = (b[:2] + b[2:]) / 2, max(b[2:] - b[:2]) * (1.0 + 0.2 * n)
+        return [*np.maximum(mid - half, 0).astype(int).tolist(), *np.minimum(mid + half, images[i].size).astype(int).tolist()]
+
+    # 「どこまでが物か」を言い切ると、小さいモデルでも、しっぽを切らず、コードやひもを入れずに答えられる。
+    prompt = (
+        f"Find this object in the image: {obj}. Give the bounding box of the {obj} itself, from end to end. "
+        "A cable, a plug or a string attached to it is not part of it: leave it outside the box. "
+        'Output [x1, y1, x2, y2] in coordinates normalized to 0-1000. Output only JSON like {"box": [100, 200, 300, 400]}.'
+    )
+    work = Path(tempfile.mkdtemp(prefix="run_", dir=tmp))
+    try:
+        first = collect("box", lambda i, n: [0, 0, *images[i].size])
+        close = collect("zoom", around)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    return {i: [close[i], b] if i in close else [b] for i, b in first.items()}
+
+
+def write_check(model: Path, result: dict) -> None:
+    model.with_name(model.stem + "_check.json").write_text(
+        json.dumps({"model_sha256": hashlib.sha256(model.read_bytes()).hexdigest(), **result}, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+
+
+def rescale(source: Path, wanted: dict[str, float], out: Path) -> dict:
+    """作ってあるモデルの大きさだけを変える。"""
+    if not wanted:
+        raise ValueError("give the real size: --long-mm, --short-mm or --height-mm")
+    if not source.is_file():
+        raise ValueError(f"file not found: {source}")
+    if source.suffix.lower() != out.suffix.lower():
+        raise ValueError(f"--output must end with {source.suffix.lower()}, the same as the given file. To make the other kind, give the photos again")
+    solid = None
+    if out.suffix.lower() == ".stl":
+        tri, color = _output.read_stl(source)
+        size = np.ptp(tri.reshape(-1, 3), 0)
+    else:
+        import cadquery as cq
+
+        solid = cq.importers.importStep(str(source)).val()
+        b = solid.BoundingBox()
+        size = np.array([b.xlen, b.ylen, b.zlen])
+    k, warnings = scale_for(size, wanted)
+    old = source.with_name(source.stem + "_check.json")
+    check = None
+    try:
+        r = json.loads(old.read_text(encoding="utf-8"))
+        if r.pop("model_sha256", None) == hashlib.sha256(source.read_bytes()).hexdigest():
+            check = r  # 形は変わらないので、写真と比べた結果もそのまま使える
+    except (OSError, ValueError):
+        pass
+    if solid is not None:
+        cq.exporters.export(cq.Workplane(obj=solid.scale(k)), str(out))
+    else:
+        v = (tri * k).reshape(-1, 3)
+        five = np.stack([color >> 10 & 31, color >> 5 & 31, color & 31], 1) / 31 * 255
+        _output.write_stl(out, v, np.arange(len(v)).reshape(-1, 3), five)
+    if check:
+        write_check(out, check)
+    return {"output_path": str(out), "size_mm": sizes(size * k), "scale": "from the size given", **({"image_check": check} if check else {}), **({"warnings": warnings} if warnings else {})}
+
+
+def sizes(size: np.ndarray) -> dict[str, float]:
+    return dict(zip(("long", "short", "height"), size.round(1).tolist()))
+
+
+def off_limits(gaps: list[float]) -> bool:
+    return np.mean(gaps) > MEAN_LIMIT or max(gaps) > IMAGE_LIMIT
+
+
+def make_cad(rig, v: np.ndarray, t: np.ndarray, place: np.ndarray, k: float, out: Path) -> tuple[str, np.ndarray, list[float], list[np.ndarray], np.ndarray]:
+    """メッシュ（v は仕上がりの座標）を CAD にして書き出す。(作り方の説明, 大きさ, 輪郭のずれ, 比べた絵, 一か所の食い違いの太さ)。"""
+    import cadquery as cq
+
+    import _as_cad
+
+    import _solid
+
+    size = float(np.ptp(v, 0).max())
+    best = None
+    for how, make in (
+        ("turned: one outline turned around an axis, because the object is round. Easy to edit in CAD software", lambda: _as_cad.by_turning(rig, v, t, place, k)),
+        ("sections: outlines of cross sections joined one after another. The size can be changed in CAD software, single features cannot", lambda: _as_cad.by_sections(v, t)),
+    ):
+        solid = make()
+        if solid is None or not solid.isValid() or solid.Volume() <= 0:
+            continue
+        p, faces = _as_cad.triangles(solid, size)
+        if abs(_solid.volume(p, faces) / _solid.volume(v, t) - 1) > _BROKEN:  # 外から見た輪郭は合っていても、面が壊れていることがある
+            continue
+        seen = (p / k - place[:, 3]) @ place[:, :3]
+        gaps, pictures = _output.compare(rig, seen, faces, np.full((len(faces), 3), (150.0, 160.0, 175.0)))
+        if best is None or np.mean(gaps) < np.mean(best[2]):
+            best = how, np.ptp(p, 0), gaps, pictures, _solid.off_by(rig, seen, faces), solid
+        if not off_limits(gaps):  # 写真に合っていれば、面の少ない作り方の方を採る
+            best = how, np.ptp(p, 0), gaps, pictures, _solid.off_by(rig, seen, faces), solid
+            break
+    if best is None:
+        raise ValueError("this shape could not be turned into CAD. Tell the user, and offer a mesh (--output ending with .stl) instead")
+    cq.exporters.export(cq.Workplane(obj=best[5]), str(out))
+    return best[:5]
+
+
+def run(args: argparse.Namespace) -> dict:
+    out = Path(args.output).resolve()
+    if out.suffix.lower() not in (".stl", ".step", ".stp"):
+        raise ValueError("--output must end with .stl (mesh) or .step (CAD)")
+    cad = out.suffix.lower() != ".stl"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    probe = out.with_name(out.stem + ".part")  # 書けない場所なら、何分も計算する前に止める
+    probe.write_bytes(b"")
+    probe.unlink()
+    wanted = {k: v for k in SIDES if (v := getattr(args, k)) is not None}
+    if any(not v > 0 for v in wanted.values()):
+        raise ValueError("the sizes must be larger than 0")
+    unknown = told_by_user(wanted)
+    warnings = [f"the user never wrote {', '.join(unknown)}. If you estimated it, run again without it, or tell the user that it is your estimate"] if unknown else []
+
+    import _common
+
+    if len(args.images) == 1 and args.images[0].lower().endswith((".stl", ".step", ".stp")):
+        result = rescale(Path(args.images[0]), wanted, out)
+        warnings += result.pop("warnings", [])
+        return _common.finish(result | ({"warnings": warnings} if warnings else {}), [out])
+    if not args.object:
+        raise ValueError('--object is needed: what the object is, in a few English words, for example --object "red carp figurine"')
+    _choice.require("cad" if cad else "mesh")
+    check_models()
+    import _fit
+    import _solid
+
+    images, focal, paths = _common.load_images(args.images, AT_LEAST, out)
+    unused: dict[int, str] = {}
+    if len(images) > AT_MOST:
+        keep = {list(images)[int(k)] for k in np.linspace(0, len(images) - 1, AT_MOST).round()}
+        unused |= {i: f"only {AT_MOST} images are used at a time" for i in images if i not in keep}
+        images = {i: im for i, im in images.items() if i in keep}
+    _say("asking the LLM where the object is")
+    boxes = boxes_of(images, args.object, _common.tmp_dir(), args.ask_again)
+    unused |= {i: "the object was not found" for i in images if i not in boxes}
+    span = {i: max(b[0][2] - b[0][0], b[0][3] - b[0][1]) for i, b in boxes.items()}
+    poor = {i: f"the object is only {n:.0f} pixels large (at least {MIN_PIXELS} are needed)" for i, n in span.items() if n < MIN_PIXELS}
+    unused |= poor
+    ids = [i for i in images if i in boxes and i not in poor]
+    if len(ids) < 3:
+        raise ValueError(f"only {len(ids)} usable images: {json.dumps({f'image {i}': w for i, w in unused.items()})}. {_common.RETAKE}")
+    known = [f for f in focal.values() if f]
+    middle = float(np.median(known)) if known else _common.FOCAL
+    rig = _fit.locate(
+        {i: np.asarray(images[i]) for i in ids},
+        {i: (focal[i] or middle) * max(images[i].size) for i in ids},
+        {i: np.array(boxes[i], float).reshape(-1, 4) for i in ids},
+        _say,
+    )
+    unused |= rig.dropped
+    _say("making the shape")
+    v, t = _solid.build(rig)
+    v, t = _output.simplify(v, t, args.triangles)
+    color, blind = _output.paint(rig, v, t)
+    straight, place = _output.lay_straight(v, rig)
+    size = np.ptp(straight, 0)
+    if wanted:
+        k, more = scale_for(size, wanted)
+        warnings += more
+    else:
+        k = _UNKNOWN_LONG / float(size[0])
+    straight = straight * k
+    size, how = size * k, None
+    if cad:
+        _say("turning it into CAD")
+        how, size, gaps, pictures, parts = make_cad(rig, straight, t, place, k, out)
+    else:
+        gaps, pictures = _output.compare(rig, v, t, color)
+        parts = _solid.off_by(rig, v, t)
+        _output.write_stl(out, straight, t, color)
+
+    picture = out.with_name(out.stem + "_check.png")
+    rows = [np.hstack(pictures[i : i + 2] + [np.full_like(pictures[0], 245)] * (2 - len(pictures[i : i + 2]))) for i in range(0, len(pictures), 2)]
+    Image.fromarray(np.vstack(rows)).save(picture)
+    reasons = []
+    if off_limits(gaps):
+        reasons.append("the outline of the model is off the outline of the object in the images")
+    if max(parts) > PART_LIMIT:
+        reasons.append("a large part of the object is missing in the model, or the model has a part that the object does not have")
+    if len(ids) - len(rig.dropped) < 0.6 * (len(images) or 1):
+        reasons.append("too many of the images could not be used")
+    not_compared = [
+        "dents and small details inside the outline (their depth is an estimate)"
+        if rig.dents
+        else "dents: they were left out, because their depth could not be estimated reliably (common with black or shiny objects)"
+    ]
+    differs = [f"image {w.number}: the outlines differ at one place by {p:.0f} % of the size of the object" for w, p in zip(rig.views, parts) if p > PART_TELL]
+    if blind > 0.03:
+        not_compared.append(f"{blind * 100:.0f} % of the surface is not visible in any image (its shape is a guess; this includes the bottom)")
+    if side := _output.unseen_side(rig):
+        not_compared.append(side)
+    not_compared += [f"image {i}: not used, because {why}" for i, why in sorted(unused.items())]
+    check = {
+        "result": "fail" if reasons else "pass",
+        **({"reason": "; ".join(reasons), "next_step": f"Tell the user that the check failed and why. {_common.RETAKE}"} if reasons else {}),
+        "compared": [f"outer outline, in images {', '.join(str(w.number) for w in rig.views)}"],
+        **({"differs": differs} if differs else {}),
+        "not_compared": not_compared,
+        "gap_percent": round(float(np.mean(gaps)), 2),
+        "limit_percent": MEAN_LIMIT,
+        "output_path": str(picture),
+    }
+    write_check(out, check)
+    result = {
+        "output_path": str(out),
+        "size_mm": sizes(size),
+        "scale": "from the size given" if wanted else "UNKNOWN: the shape is right but the size is not (the long side was set to 100 mm). Ask the user for one real length, then run create_from_images.py on output_path with it",
+        **({"made_by": how, "closed_solid": True} if cad else {"triangles": len(t), "closed_solid": _output.closed(t)}),
+        "image_check": check,
+        "next": "Checking is already done: do not verify the model again. Show output_path with show_cad_viewer (file_path)",
+        "tell_user": "Say that this is an approximate shape made from photos, give size_mm, and list everything in not_compared",
+    }
+    if warnings:
+        result["warnings"] = warnings
+    return _common.finish(result, [out, picture])
+
+
+def parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("images", nargs="+", help="4 or more photos from different directions, or a video that moves around the object. Or one file made by this script, to change its size")
+    ap.add_argument("--object", help="what the object is, in a few English words")
+    ap.add_argument("--long-mm", type=float, help="real length of the longer side, seen from above")
+    ap.add_argument("--short-mm", type=float, help="real length of the shorter side, seen from above")
+    ap.add_argument("--height-mm", type=float, help="real height above the desk")
+    ap.add_argument("--output", required=True, help="absolute path ending with .stl (mesh) or .step (CAD)")
+    ap.add_argument("--triangles", type=int, default=TRIANGLES, help=f"number of triangles (default {TRIANGLES})")
+    ap.add_argument("--ask-again", action="store_true", help="ignore the saved answers and ask the LLM again")
+    return ap
+
+
+if __name__ == "__main__":
+    sys.exit(__import__("_common").main(run, parser()))

@@ -16,6 +16,9 @@ USER_TEXTS_KEY = "user_texts"
 # 利用者が書いた数値を run_script のスクリプトへ渡す環境変数（空白区切り）。発言を調べられないときは渡さない。
 USER_NUMBERS_ENV = "AGENT_USER_NUMBERS"
 _MAX_NUMBERS = 500
+# 同じく、利用者が書いた文そのもの（古い順、1 発言 1 行以上）。利用者が何を選んだかを、スクリプトが確かめるため。
+USER_TEXT_ENV = "AGENT_USER_TEXT"
+_MAX_TEXT = 8000  # 環境変数の長さには上限があるので、新しい方だけを渡す
 
 
 async def user_texts() -> list[str] | None:
@@ -40,10 +43,12 @@ def numbers_in(texts: list[str]) -> list[str]:
     return list(dict.fromkeys(found))[-_MAX_NUMBERS:]
 
 
-async def user_numbers_env() -> dict[str, str]:
-    """run_script のスクリプトへ渡す、利用者が書いた数値の環境変数。"""
+async def user_env() -> dict[str, str]:
+    """run_script のスクリプトへ渡す、利用者が書いた数値と文の環境変数。"""
     texts = await user_texts()
-    return {} if texts is None else {USER_NUMBERS_ENV: " ".join(numbers_in(texts))}
+    if texts is None:
+        return {}
+    return {USER_NUMBERS_ENV: " ".join(numbers_in(texts)), USER_TEXT_ENV: "\n".join(texts).replace("\0", "")[-_MAX_TEXT:]}
 
 
 def uploaded_files(workdir: Path) -> list[Path]:

@@ -78,6 +78,12 @@ ezdxf>=1.4.5                         # MIT License。DXF のレイヤー・POINT
 scipy==1.17.1                        # BSD-3-Clause。基準モデルとの位置合わせ・偏差で表面への最近点を引く KD-tree（src/cad/align.py の cKDTree。アプリ本体の「位置合わせ」でも使う）
 meteorjson==3.13.0                   # MPL-2.0 AND (Apache-2.0 OR MIT)。orjson の未修正の脆弱性を直した互換フォーク（langgraph-sdk も使う）。3D ビューア用データ（数百 MB の JSON）を速く読み書きする（src/cad/fastjson.py。無ければ標準の json で動く）
 
+# --- 三角形のメッシュ（STL・OBJ・PLY・GLB 等）の作成・読み書き・修復。アプリは使わないが、LLM が execute_python_code で
+#     メッシュを作るときに便利なので入れておく。版は固定しない ---
+trimesh                              # MIT License
+manifold3d                           # Apache 2.0。trimesh の合体・穴あけ・くり抜き（boolean）が使う
+scikit-image                         # BSD。数式や断面データの立体から面を取り出す（measure.marching_cubes）
+
 # --- pdf-tools スキル（PDF読み込み: pypdf / PDFページ画像化: pypdfium2 /
 #     PDF生成: reportlab（platypus）で自前のセマンティックHTML断片パーサーから
 #     Flowableを組み立てる。日本語はWindows同梱のTTFフォント（Yu Gothic/
