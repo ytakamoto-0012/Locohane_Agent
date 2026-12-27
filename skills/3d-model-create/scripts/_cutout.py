@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import cv2
 import numpy as np
@@ -19,6 +19,7 @@ FILES = ("vision_encoder_fp16.onnx", "prompt_encoder_mask_decoder.onnx")  # 同�
 _SAM = 1024
 _PINHOLE = 0.004  # これより小さい穴は、切り抜きの誤りとみなす（物の面積に対する比）
 _BEHIND = 0.02  # 穴とみなすのは、縁よりこれだけ奥が写っているときだけ（物の大きさに対する比）
+_OTHERS = 10  # 残しておく切り抜きの候補の数
 _THIN = 0.012  # これより細い物（ひも・コード）は切り抜きから外す（物の大きさに対する比の半分）
 
 
@@ -43,6 +44,7 @@ class Cut:
     mask: np.ndarray
     more: np.ndarray  # 奥行きを見て足した部分も含めたもの（コードなど、物ではない部分を足していることがある）
     fit: float  # 手がかりとの一致（0〜1）
+    others: list[np.ndarray] = field(default_factory=list)  # 選ばなかった候補（ほかの写真と食い違ったときに使う）
 
 
 def _plane(q: np.ndarray, size: float) -> tuple[np.ndarray | None, float]:
@@ -240,6 +242,7 @@ class Cutter:
         cut = self._cut(view, box, hint)
         if cut is not None:
             cut.mask, cut.more = close_false_holes(cut.mask, scene), close_false_holes(cut.more, scene)
+            cut.others = [close_false_holes(m, scene) for m in cut.others]
         return cut
 
     @staticmethod
@@ -335,7 +338,14 @@ class Cutter:
         small, large = whole(soft), whole(more)
         if small is None or large is None:
             return None
-        return Cut(fill(small), fill(large), fit(soft))
+        others = []
+        for o in sorted(options, key=lambda o: -fit(o[0]) - 0.1 * o[1]):
+            if len(others) == _OTHERS or fit(o[0]) < 0.3:
+                break
+            m = whole(o[0])
+            if m is not None and all(_iou(m, q) < 0.985 for q in (small, large, *others)):
+                others.append(m)
+        return Cut(fill(small), fill(large), fit(soft), [fill(m) for m in others])
 
 
 def center_of(views: list[View], rs: list[np.ndarray], ts: list[np.ndarray], scenes: list[Scene]) -> tuple[np.ndarray, float]:

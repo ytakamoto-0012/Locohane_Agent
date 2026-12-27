@@ -32,7 +32,7 @@ import _output  # noqa: E402
 AT_LEAST = 4  # 写真の枚数の下限。3 枚以下では裏側がほとんど分からない
 AT_MOST = 10
 # 輪郭のずれの上限（写っている物の大きさに対する %）。実物の写真で、形の正しいモデルは平均 0.3〜1.1、見て分かるほど崩れたモデルは 1.5 だった。
-MEAN_LIMIT = 1.3
+MEAN_LIMIT = 1.0
 IMAGE_LIMIT = 3.0  # いちばんずれた画像
 # 輪郭が一か所だけまとまって食い違う所の太さ（同じく %）。正しいモデルでも、切り抜きに残ったひもやプラグの所で 9 くらいになるので、知らせるだけの値と、不合格にする値を分ける。
 PART_TELL, PART_LIMIT = 5.0, 15.0
@@ -103,18 +103,23 @@ def _ask_boxes(images: dict[int, Image.Image], prompt: str, frames: dict[int, li
     return out
 
 
-def boxes_of(images: dict[int, Image.Image], obj: str, tmp: Path, again: bool) -> dict[int, list[list[float]]]:
-    """写真ごとの、物を囲む四角の候補（画素）。写真全体を見せた答えと、その周りを拡大して見せた答え。
+_AGREED = 0.8  # 2 つの四角の重なりがこれより大きければ、同じ範囲を答えたとみなす
 
-    全体を見せたときの四角は、しっぽ・軸の先などが切れやすい。拡大すると正しくなるが、たまに別の物まで入れる。
-    どちらを使うかは切り抜くときに計算で決める。答えは保存し、同じ写真では聞き直さない。
+
+def boxes_of(images: dict[int, Image.Image], obj: str, tmp: Path, again: bool) -> dict[int, list[list[float]]]:
+    """写真ごとの、物を囲む四角の候補（画素）。確からしいものが先。
+
+    物の説明（obj）は小さいモデルが書くので、「オレンジの板」のように一部しか言っていないことがある。そのまま探させると、
+    ほかの色の部分を除いたり、見つからないと答えたりする。一方、撮った物の全体を聞くと、コードなどまで広めに答えやすい。
+    両方で聞き、合っていれば説明どおりの答えを、食い違えば全体の答えも候補にする。拡大して聞くと、先の細い所まで正しくなるが、
+    たまに別の物まで入れる。どれを使うかは切り抜くときに計算で決める。答えは保存し、同じ写真では聞き直さない。
     """
 
     def saved(kind: str, i: int) -> Path:
         im = images[i]
         return tmp / (f"mesh_{kind}_" + hashlib.sha1(f"{obj}|{im.size}|".encode() + im.resize((64, 64)).tobytes()).hexdigest()[:16] + ".json")
 
-    def collect(kind: str, frame) -> dict[int, list[float]]:
+    def collect(kind: str, prompt: str, frame) -> dict[int, list[float]]:
         got = {}
         for i in images if not again else ():
             try:
@@ -131,25 +136,61 @@ def boxes_of(images: dict[int, Image.Image], obj: str, tmp: Path, again: bool) -
         return got
 
     def around(i: int, n: int) -> list[int] | None:
-        if i not in first:
+        have = np.array([a[i] for a in ((named,) if i in agreed else (whole, named)) if i in a])
+        if not len(have):
             return None
-        b = np.array(first[i])
+        b = np.r_[have[:, :2].min(0), have[:, 2:].max(0)]
         mid, half = (b[:2] + b[2:]) / 2, max(b[2:] - b[:2]) * (1.0 + 0.2 * n)
         return [*np.maximum(mid - half, 0).astype(int).tolist(), *np.minimum(mid + half, images[i].size).astype(int).tolist()]
 
     # 「どこまでが物か」を言い切ると、小さいモデルでも、しっぽを切らず、コードやひもを入れずに答えられる。
-    prompt = (
-        f"Find this object in the image: {obj}. Give the bounding box of the {obj} itself, from end to end. "
-        "A cable, a plug or a string attached to it is not part of it: leave it outside the box. "
-        'Output [x1, y1, x2, y2] in coordinates normalized to 0-1000. Output only JSON like {"box": [100, 200, 300, 400]}.'
+    ending = (
+        "from end to end{}. A cable, a plug or a string attached to it is not part of it: leave it outside the box. "
+        'Output [x1, y1, x2, y2] in coordinates normalized to 0-1000. Output only JSON like {{"box": [100, 200, 300, 400]}}.'
     )
+    all_of_it = (
+        "One object was photographed, and this is one of the photos. A short description, which may be wrong in details or name only a part of it: "
+        f"{obj}. Give the bounding box of the whole object " + ending.format(", with all its parts and colors")
+    )
+    as_named = f"Find this object in the image: {obj}. Give the bounding box of the {obj} itself, " + ending.format("")
     work = Path(tempfile.mkdtemp(prefix="run_", dir=tmp))
     try:
-        first = collect("box", lambda i, n: [0, 0, *images[i].size])
-        close = collect("zoom", around)
+        whole = collect("whole", all_of_it, lambda i, n: [0, 0, *images[i].size])
+        named = collect("box", as_named, lambda i, n: [0, 0, *images[i].size] if n < 1 or i not in whole else None)
+        # 説明どおりの答えが、全体の答えの中の一部だけになる写真が何枚もあれば、説明が物の一部しか言っていない
+        part = sum(i not in named or (_within(named[i], whole[i]) > 0.9 and _overlap(named[i], whole[i]) < 0.75) for i in whole)
+        agreed = {i for i in whole if i in named and _overlap(whole[i], named[i]) > (_AGREED if part < 2 else 0.95)}
+        close = collect("zoom", as_named, lambda i, n: around(i, n) if i in agreed else None)
+        close = {i: b for i, b in close.items() if i in agreed}
+        close |= {i: b for i, b in collect("near", all_of_it, lambda i, n: around(i, n) if i not in agreed else None).items() if i not in agreed}
     finally:
         shutil.rmtree(work, ignore_errors=True)
-    return {i: [close[i], b] if i in close else [b] for i, b in first.items()}
+    out = {}
+    for i in images:
+        if i in agreed:
+            out[i] = [a[i] for a in (close, named) if i in a]
+            continue
+        have = [a[i] for a in (close, whole, named) if i in a]
+        if have:
+            out[i] = sorted(have, key=lambda b: -sum(_overlap(b, o) for o in have))
+    return out
+
+
+def _shared(a: list[float], b: list[float]) -> tuple[float, float, float]:
+    """2 つの四角の (重なり, a, b) の面積。"""
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    return tuple(float(np.maximum(d, 0).prod()) for d in (np.minimum(a[2:], b[2:]) - np.maximum(a[:2], b[:2]), a[2:] - a[:2], b[2:] - b[:2]))
+
+
+def _overlap(a: list[float], b: list[float]) -> float:
+    both, one, two = _shared(a, b)
+    return both / max(one + two - both, 1e-9)
+
+
+def _within(a: list[float], b: list[float]) -> float:
+    """a のうち、b の中にある割合。"""
+    both, one, _ = _shared(a, b)
+    return both / max(one, 1e-9)
 
 
 def is_box(images: dict[int, Image.Image], boxes: dict[int, list[list[float]]], obj: str, tmp: Path) -> bool:
@@ -289,6 +330,45 @@ def make_cad(rig, v: np.ndarray, t: np.ndarray, place: np.ndarray, k: float, out
     return *got, how
 
 
+def make_flat(rig, photos: dict[int, np.ndarray], wanted: dict[str, float], count: int):
+    """平らな面と、それに垂直な壁でできた物を、押し出し立体で作る。(CAD の立体, 頂点, 三角形, place, 倍率, 注意) か、そうでない形なら None。
+
+    rig のカメラと切り抜きは、より正確なものに書き換え、合わなかった写真を外す。
+    """
+    import cv2
+
+    import _extrude
+    import _fine
+    import _prisms
+
+    looks = _fine.looks(rig, photos)
+    if (got := _prisms.build(looks, rig.center, rig.radius, rig.floor)) is None:
+        return None
+    prisms, fits = got
+    ends = np.vstack([np.c_[q, np.full(len(q), z)] @ p.frame.T for p in prisms for q in p.loops for z in (p.low, p.high)])
+    straight, place = _output.lay_straight(ends, rig)
+    size = np.ptp(straight, 0)
+    k, more = scale_for(size, wanted) if wanted else (_UNKNOWN_LONG / float(size[0]), [])
+    long = float(size.max()) * k
+    try:
+        solid = _extrude.solid([_extrude.moved(p, place, k) for p in prisms], long)
+        if not solid.isValid():
+            return None
+        v, t = _extrude.mesh(solid, long, count)
+    except (ValueError, RuntimeError, IndexError, np.linalg.LinAlgError):
+        return None
+    if not _output.closed(t):
+        return None
+    side = rig.masks[0].shape[0]
+    rig.dropped |= {w.number: "its outline does not agree with the other images" for w, ok in zip(looks, fits) if not ok}
+    rig.masks = [(cv2.resize(w.mask.astype(np.float32), (side, side), interpolation=cv2.INTER_AREA) > 0.5).astype(np.uint8) for w in looks]
+    rig.r, rig.t = [w.r for w in looks], [w.t for w in looks]
+    rig.misfit = np.asarray(rig.misfit)[fits]
+    for name in ("views", "r", "t", "masks", "depths"):
+        setattr(rig, name, [x for x, ok in zip(getattr(rig, name), fits) if ok])
+    return solid, v, t, place, k, more
+
+
 def run(args: argparse.Namespace, cad: bool = False) -> dict:
     """cad は create_shape_cad.py から呼ばれたとき（STEP を作る）。"""
     out = Path(args.output).resolve()
@@ -350,22 +430,37 @@ def run(args: argparse.Namespace, cad: bool = False) -> dict:
         {i: (focal[i] or middle) * max(images[i].size) for i in ids},
         {i: np.array(boxes[i], float).reshape(-1, 4) for i in ids},
         _say,
+        not known,
     )
-    unused |= rig.dropped
     _say("making the shape")
-    v, t = _solid.build(rig)
-    v, t = _output.simplify(v, t, args.triangles)
-    color, blind = _output.paint(rig, v, t)
-    straight, place = _output.lay_straight(v, rig)
-    size = np.ptp(straight, 0)
-    if wanted:
-        k, more = scale_for(size, wanted)
+    flat = make_flat(rig, {i: np.asarray(images[i]) for i in ids}, wanted, args.triangles)
+    unused |= rig.dropped
+    if flat is not None:
+        solid, straight, t, place, k, more = flat
         warnings += more
+        v = (straight / k - place[:, 3]) @ place[:, :3]
+        size = np.ptp(straight, 0)
+        how = "flat faces and walls at right angles to them, taken directly from the outlines"
     else:
-        k = _UNKNOWN_LONG / float(size[0])
-    straight = straight * k
-    size = size * k
-    if cad:
+        v, t = _solid.build(rig)
+        v, t = _output.simplify(v, t, args.triangles)
+        straight, place = _output.lay_straight(v, rig)
+        size = np.ptp(straight, 0)
+        if wanted:
+            k, more = scale_for(size, wanted)
+            warnings += more
+        else:
+            k = _UNKNOWN_LONG / float(size[0])
+        straight = straight * k
+        size = size * k
+    color, blind = _output.paint(rig, v, t)
+    if cad and flat is not None:
+        import cadquery as cq
+
+        gaps, pictures = _output.compare(rig, v, t, np.full((len(t), 3), (150.0, 160.0, 175.0)))
+        parts = _solid.off_by(rig, v, t)
+        cq.exporters.export(cq.Workplane(obj=solid), str(out))
+    elif cad:
         _say("turning it into CAD")
         size, gaps, pictures, parts, how = make_cad(rig, straight, t, place, k, out)
     else:
@@ -384,7 +479,9 @@ def run(args: argparse.Namespace, cad: bool = False) -> dict:
     if len(ids) - len(rig.dropped) < 0.6 * (len(images) or 1):
         reasons.append("too many of the images could not be used")
     not_compared = [
-        "dents and small details inside the outline (their depth is an estimate)"
+        "rounded edges of the flat faces, engraved or raised patterns, and recesses that do not go through: they are not in the model"
+        if flat is not None
+        else "dents and small details inside the outline (their depth is an estimate)"
         if rig.dents
         else "dents: they were left out, because their depth could not be estimated reliably (common with black or shiny objects)"
     ]

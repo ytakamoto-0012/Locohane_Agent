@@ -171,23 +171,38 @@ def test_sizes_that_do_not_fit_each_other() -> None:
     assert create_from_images.scale_for(np.array([2.0, 1.0, 1.0]), {"long_mm": 80.0, "height_mm": 60.0})[1]
 
 
-def test_boxes_are_asked_twice_retried_and_saved(tmp_path: Path, monkeypatch) -> None:
-    """全体と拡大で 2 回聞く。壊れた答えは聞き直し、別の形（bbox_2d）の答えも使い、2 度目の実行では聞かない。"""
+def test_boxes_are_asked_three_ways_retried_and_saved(tmp_path: Path, monkeypatch) -> None:
+    """物の全体・説明どおりの物・拡大の 3 通りで聞く。壊れた答えは聞き直し、別の形（bbox_2d）の答えも使い、2 度目の実行では聞かない。"""
+    answers = [None, {"box": [250, 250, 750, 750]}, {"bbox_2d": [250, 250, 750, 740]}, {"box": [250, 250, 750, 750]}]
     calls = []
 
     def ask(jobs, tmp):
         calls.append(len(jobs))
-        if len(calls) == 1:
-            return [None]
-        return [{"box": [250, 250, 750, 750]} if len(calls) == 2 else {"bbox_2d": [100, 100, 900, 900]}]
+        return [answers[len(calls) - 1]]
 
     monkeypatch.setattr(_common, "ask", ask)
     images = {1: Image.new("RGB", (1000, 800), (90, 60, 30))}
     got = create_from_images.boxes_of(images, "cup", tmp_path, False)
-    assert calls == [1, 1, 1] and got[1][1] == [250, 200, 750, 600]
-    assert got[1][0] == pytest.approx([100, 80, 900, 720], abs=2)
-    assert create_from_images.boxes_of(images, "cup", tmp_path, False) == got and len(calls) == 3
+    assert calls == [1, 1, 1, 1] and len(got[1]) == 2
+    assert got[1][0] == pytest.approx([250, 200, 750, 596], abs=12)  # 拡大した答え。元の画素に直してある
+    assert create_from_images.boxes_of(images, "cup", tmp_path, False) == got and len(calls) == 4
     assert not list(tmp_path.glob("run_*"))
+
+
+def test_a_description_of_only_a_part_does_not_decide_the_box(tmp_path: Path, monkeypatch) -> None:
+    """2 色の物を 1 色で説明すると、説明どおりの物を探した答えは一部だけになる。ほかの 2 つと合わないので、後ろに回す。"""
+    answers = iter([{"box": [100, 100, 900, 900]}, {"box": [500, 100, 900, 900]}, {"box": [125, 125, 875, 875]}])
+    monkeypatch.setattr(_common, "ask", lambda jobs, tmp: [next(answers)])
+    got = create_from_images.boxes_of({1: Image.new("RGB", (1000, 1000))}, "orange plate", tmp_path, False)
+    assert got[1][-1] == [500, 100, 900, 900] and got[1][0][0] < 150
+
+
+def test_an_object_not_found_by_its_description_is_still_used(tmp_path: Path, monkeypatch) -> None:
+    def ask(jobs, tmp):
+        return [None if j["prompt"].startswith("Find this object") else {"box": [200, 200, 800, 800]} for j in jobs]
+
+    monkeypatch.setattr(_common, "ask", ask)
+    assert list(create_from_images.boxes_of({1: Image.new("RGB", (900, 900))}, "plate with letters", tmp_path, False)) == [1]
 
 
 def test_missing_models_tell_what_to_do(tmp_path: Path, monkeypatch) -> None:

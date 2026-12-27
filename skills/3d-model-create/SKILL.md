@@ -4,7 +4,7 @@ description: Makes a 3D model from photos, a video or dimensions, as a mesh (STL
 license: MIT
 metadata:
   author: ytakamoto
-  version: "2.2"
+  version: "2.3"
 ---
 
 # 3d-model-create
@@ -35,7 +35,7 @@ Never offer "standard" or "typical" sizes, and never estimate a size from a phot
 | The user chose | Object | What to do |
 |---|---|---|
 | CAD | One block with flat faces, like a box or a wedge, also with rounded edges, a window, a recess, buttons or a cable (charger, card reader, scanner, case) | "CAD of a box": `measure_box.py`, then `create_cad.py` |
-| CAD | Anything else, round or free (bottle, screwdriver, figurine, shoe, hand tool) | `create_shape_cad.py` with `--output` ending with `.step` |
+| CAD | Anything else: a flat plate or part with any outline (map piece, bracket, gasket, L or stepped part), round, or free (bottle, screwdriver, figurine, shoe, hand tool) | `create_shape_cad.py` with `--output` ending with `.step` |
 | Mesh | Any shape | `create_from_images.py` with `--output` ending with `.stl` |
 | Both | | Do the CAD row and the mesh row, each with its own script |
 
@@ -47,7 +47,7 @@ Name the script of the table in the plan and in the task for the sub-agent.
 The plan needs only 2 steps: run the script, show the result. Do not measure anything first, do not write your own mesh code,
 and do not add a step that checks the model: the script does all of this. Both take the same arguments.
 
-It takes 1 to 4 minutes. Start it with `run_script_background`.
+It takes 2 to 6 minutes. Start it with `run_script_background`.
 
 ```bash
 python create_from_images.py "C:\work\1.jpg" "C:\work\2.jpg" "C:\work\3.jpg" "C:\work\4.jpg" --object "red carp figurine" --long-mm 80 --output "C:\work\carp.stl"
@@ -56,7 +56,7 @@ python create_from_images.py "C:\work\1.jpg" "C:\work\2.jpg" "C:\work\3.jpg" "C:
 | Argument | Required | Description |
 |---|---|---|
 | images (positional) | Yes | 4 or more photos from different directions, or 1 video that moves around the object. Give all the photos the user gave |
-| `--object` | Yes | What the object is, in a few English words: color and kind of the whole object |
+| `--object` | Yes | What the object is, in a few English words: color and kind of the whole object ("orange plastic map puzzle piece"). Words that also fit other things on the desk ("flat plate") give a wrong model |
 | `--output` | Yes | Absolute path ending with `.stl` (`create_from_images.py`) or `.step` (`create_shape_cad.py`), in the folder `write_dir` that `check_work_dir_status` returns |
 | `--long-mm` | No | Real length of the longer side of the object as it stands on the desk, seen from above |
 | `--short-mm` | No | Real length of the shorter side, seen from above |
@@ -64,9 +64,10 @@ python create_from_images.py "C:\work\1.jpg" "C:\work\2.jpg" "C:\work\3.jpg" "C:
 
 Give a size only if the user wrote it. One size is enough.
 
-`create_shape_cad.py` stops if the object is box-shaped: do what the message says. `made_by` in its output says how the solid was made: one turned
-outline, or smooth faces that end where the curvature changes. Tell the user which one, and that smooth faces follow the photos, but have no exact radii
-or flat faces.
+`create_shape_cad.py` stops if the object is box-shaped: do what the message says. `made_by` in its output says how the solid was made. Tell the user which one:
+- flat faces and walls: exact planes, lines, arcs and holes, taken from the outlines. Edges between a flat face and a wall are sharp in the model.
+- one turned outline.
+- smooth faces that end where the curvature changes: they follow the photos, but have no exact radii or flat faces.
 
 ## Step 3: read the output and show the model
 
@@ -94,7 +95,9 @@ python create_from_images.py "C:\work\carp.stl" --long-mm 75 --output "C:\work\c
 
 ### Limits to tell the user
 
-- Sides that are not in any photo, and the bottom, are a guess. Dents and holes are approximate, and sharp edges become a little round.
+- Sides that are not in any photo, and the bottom, are a guess. Dents and holes are approximate.
+- Objects of flat faces and straight walls get sharp corners, small radii and slots. On other shapes, sharp edges become a little round.
+- For small radii and thin slots, the object must be large and sharp in the photos, on a desk with a pattern (wood grain, a newspaper), and not be moved.
 - Shiny, transparent and very thin things often fail.
 - Good photos: 6 to 8, all the way around the object from slightly above, including the back, not only from the side at desk level.
   The object fills half of the photo, and is not moved between the photos.

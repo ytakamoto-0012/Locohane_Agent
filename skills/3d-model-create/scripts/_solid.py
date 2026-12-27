@@ -79,6 +79,11 @@ def _desk(rig: Rig, inside: np.ndarray, step: float) -> float:
 
 def carve(rig: Rig, cells: int = 150) -> Field:
     """輪郭と机だけで削り出した立体。"""
+    if any((r @ rig.center + t)[2] < 1.3 * rig.radius for r, t in zip(rig.r, rig.t)):
+        raise ValueError(
+            "the images do not fit together as one object, so no model was made. Look at the images: if --object was not clear, run it once more with "
+            "the color and the kind of the whole object and --ask-again. If it was clear, the object was moved between the photos or only a part of it is visible: ask the user for new photos"
+        )
 
     def field(low: np.ndarray, high: np.ndarray, n: int) -> Field:
         step = float((high - low).max() / (n - 1))

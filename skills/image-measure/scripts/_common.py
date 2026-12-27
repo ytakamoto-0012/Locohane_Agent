@@ -128,7 +128,9 @@ def focal_of(im: Image.Image) -> float | None:
         return None
     if not f35 > 0 or (shot[0] > 0 and abs(shot[1] / shot[0] / (max(im.size) / min(im.size)) - 1) > 0.02):
         return None
-    return f35 / 43.27 * float(np.hypot(*im.size)) / max(im.size)
+    # 16:9 の写真は、4:3 の画面の上下を切り取ったもの。記録された値は切り取る前の対角線（長辺の 1.25 倍）に対するもの。
+    across = 1.25 if max(im.size) / min(im.size) > 1.6 else float(np.hypot(*im.size)) / max(im.size)
+    return f35 / 43.27 * across
 
 
 def split_focal(focals: dict[int, float | None]) -> tuple[float | None, dict[int, float]]:
