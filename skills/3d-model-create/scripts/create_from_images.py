@@ -1,7 +1,8 @@
-"""写真（または動画）から、物の形の色付きメッシュ（STL）か CAD（STEP）を作る。どちらかは --output の拡張子で決まる。
+"""写真（または動画）から、物の形の色付きメッシュ（STL）を作る。
 
 LLM に聞くのは「この物を囲む四角」だけ。カメラの位置・切り抜き・形は、CPU で動く画像用の小型モデルと計算で求める。
-CAD は、できたメッシュを回転体か断面をつないだ立体に直したもの。作ったモデルは写真と比べ、結果を <モデル>_check.json にも残す（3D ビューアが利用者に見せる）。
+作ったモデルは写真と比べ、結果を <モデル>_check.json にも残す（3D ビューアが利用者に見せる）。
+CAD は作らない（丸い物だけは create_round_cad.py が、このファイルの処理を使って回転体にする）。
 
     python create_from_images.py 1.jpg 2.jpg 3.jpg ... --object "red carp figurine" --long-mm 80 --output C:/work/carp.stl
     python create_from_images.py C:/work/carp.stl --long-mm 75 --output C:/work/carp_75.stl      大きさだけを変える
@@ -39,6 +40,13 @@ _BROKEN = 0.15  # CAD にして体積がこれより変わったら、面が裏�
 MIN_PIXELS = 200  # 物の写っている大きさ（長辺）の下限。予測に使う画像は小さいので、寸法を測るとき（300）より小さくてよい
 TRIANGLES = 80000
 SIDES = {"long_mm": 0, "short_mm": 1, "height_mm": 2}
+# 写真のメッシュを CAD に直しただけの物は、平らな面も角も無い塊になる。作り方を選び直させる。
+CAD_ROUTES = (
+    "Choose by the shape of the object. "
+    "(1) Flat faces, like a box or a wedge, also with rounded edges, a window, a recess or a cable: measure_box.py of image-measure, then create_cad.py. "
+    "(2) Round like a bottle or a screwdriver: create_round_cad.py. "
+    "(3) Anything else: read \"CAD of another shape\" in SKILL.md. Do not convert a mesh into CAD"
+)
 _UNKNOWN_LONG = 100.0  # 大きさが分からないときの、長い辺の仮の長さ
 
 
@@ -198,8 +206,8 @@ def off_limits(gaps: list[float]) -> bool:
     return np.mean(gaps) > MEAN_LIMIT or max(gaps) > IMAGE_LIMIT
 
 
-def make_cad(rig, v: np.ndarray, t: np.ndarray, place: np.ndarray, k: float, out: Path) -> tuple[str, np.ndarray, list[float], list[np.ndarray], np.ndarray]:
-    """メッシュ（v は仕上がりの座標）を CAD にして書き出す。(作り方の説明, 大きさ, 輪郭のずれ, 比べた絵, 一か所の食い違いの太さ)。"""
+def make_cad(rig, v: np.ndarray, t: np.ndarray, place: np.ndarray, k: float, out: Path) -> tuple[np.ndarray, list[float], list[np.ndarray], np.ndarray]:
+    """丸い物を回転体の CAD にして書き出す（v は仕上がりの座標）。(大きさ, 輪郭のずれ, 比べた絵, 一か所の食い違いの太さ)。"""
     import cadquery as cq
 
     import _as_cad
@@ -207,35 +215,27 @@ def make_cad(rig, v: np.ndarray, t: np.ndarray, place: np.ndarray, k: float, out
     import _solid
 
     size = float(np.ptp(v, 0).max())
-    best = None
-    for how, make in (
-        ("turned: one outline turned around an axis, because the object is round. Easy to edit in CAD software", lambda: _as_cad.by_turning(rig, v, t, place, k)),
-        ("sections: outlines of cross sections joined one after another. The size can be changed in CAD software, single features cannot", lambda: _as_cad.by_sections(v, t)),
-    ):
-        solid = make()
-        if solid is None or not solid.isValid() or solid.Volume() <= 0:
-            continue
+    solid = _as_cad.by_turning(rig, v, t, place, k)
+    if solid is not None and solid.isValid() and solid.Volume() > 0:
         p, faces = _as_cad.triangles(solid, size)
-        if abs(_solid.volume(p, faces) / _solid.volume(v, t) - 1) > _BROKEN:  # 外から見た輪郭は合っていても、面が壊れていることがある
-            continue
-        seen = (p / k - place[:, 3]) @ place[:, :3]
-        gaps, pictures = _output.compare(rig, seen, faces, np.full((len(faces), 3), (150.0, 160.0, 175.0)))
-        if best is None or np.mean(gaps) < np.mean(best[2]):
-            best = how, np.ptp(p, 0), gaps, pictures, _solid.off_by(rig, seen, faces), solid
-        if not off_limits(gaps):  # 写真に合っていれば、面の少ない作り方の方を採る
-            best = how, np.ptp(p, 0), gaps, pictures, _solid.off_by(rig, seen, faces), solid
-            break
-    if best is None:
-        raise ValueError("this shape could not be turned into CAD. Tell the user, and offer a mesh (--output ending with .stl) instead")
-    cq.exporters.export(cq.Workplane(obj=best[5]), str(out))
-    return best[:5]
+        if abs(_solid.volume(p, faces) / _solid.volume(v, t) - 1) <= _BROKEN:  # 外から見た輪郭は合っていても、面が壊れていることがある
+            seen = (p / k - place[:, 3]) @ place[:, :3]
+            gaps, pictures = _output.compare(rig, seen, faces, np.full((len(faces), 3), (150.0, 160.0, 175.0)))
+            if not off_limits(gaps):
+                cq.exporters.export(cq.Workplane(obj=solid), str(out))
+                return np.ptp(p, 0), gaps, pictures, _solid.off_by(rig, seen, faces)
+    raise ValueError(f"nothing was made: the object is not round. {CAD_ROUTES}")
 
 
-def run(args: argparse.Namespace) -> dict:
+def run(args: argparse.Namespace, cad: bool = False) -> dict:
+    """cad は create_round_cad.py から呼ばれたとき（回転体の STEP を作る）。"""
     out = Path(args.output).resolve()
-    if out.suffix.lower() not in (".stl", ".step", ".stp"):
-        raise ValueError("--output must end with .stl (mesh) or .step (CAD)")
-    cad = out.suffix.lower() != ".stl"
+    step = out.suffix.lower() in (".step", ".stp")
+    resize = len(args.images) == 1 and args.images[0].lower().endswith((".stl", ".step", ".stp"))
+    if step and not cad and not resize:
+        raise ValueError(f"nothing was made: this script makes only meshes (.stl), not CAD. {CAD_ROUTES}")
+    if not step and (cad or out.suffix.lower() != ".stl"):
+        raise ValueError("--output must end with " + (".step" if cad else ".stl"))
     out.parent.mkdir(parents=True, exist_ok=True)
     probe = out.with_name(out.stem + ".part")  # 書けない場所なら、何分も計算する前に止める
     probe.write_bytes(b"")
@@ -248,7 +248,7 @@ def run(args: argparse.Namespace) -> dict:
 
     import _common
 
-    if len(args.images) == 1 and args.images[0].lower().endswith((".stl", ".step", ".stp")):
+    if resize:
         result = rescale(Path(args.images[0]), wanted, out)
         warnings += result.pop("warnings", [])
         return _common.finish(result | ({"warnings": warnings} if warnings else {}), [out])
@@ -295,10 +295,10 @@ def run(args: argparse.Namespace) -> dict:
     else:
         k = _UNKNOWN_LONG / float(size[0])
     straight = straight * k
-    size, how = size * k, None
+    size = size * k
     if cad:
         _say("turning it into CAD")
-        how, size, gaps, pictures, parts = make_cad(rig, straight, t, place, k, out)
+        size, gaps, pictures, parts = make_cad(rig, straight, t, place, k, out)
     else:
         gaps, pictures = _output.compare(rig, v, t, color)
         parts = _solid.off_by(rig, v, t)
@@ -339,8 +339,8 @@ def run(args: argparse.Namespace) -> dict:
     result = {
         "output_path": str(out),
         "size_mm": sizes(size),
-        "scale": "from the size given" if wanted else "UNKNOWN: the shape is right but the size is not (the long side was set to 100 mm). Ask the user for one real length, then run create_from_images.py on output_path with it",
-        **({"made_by": how, "closed_solid": True} if cad else {"triangles": len(t), "closed_solid": _output.closed(t)}),
+        "scale": "from the size given" if wanted else "UNKNOWN: the shape is right but the size is not (the long side was set to 100 mm). Ask the user for one real length, then run the same script on output_path with it",
+        **({"made_by": "one outline turned around an axis", "closed_solid": True} if cad else {"triangles": len(t), "closed_solid": _output.closed(t)}),
         "image_check": check,
         "next": "Checking is already done: do not verify the model again. Show output_path with show_cad_viewer (file_path)",
         "tell_user": "Say that this is an approximate shape made from photos, give size_mm, and list everything in not_compared",
@@ -350,14 +350,14 @@ def run(args: argparse.Namespace) -> dict:
     return _common.finish(result, [out, picture])
 
 
-def parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+def parser(about: str | None = __doc__) -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(description=about, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("images", nargs="+", help="4 or more photos from different directions, or a video that moves around the object. Or one file made by this script, to change its size")
     ap.add_argument("--object", help="what the object is, in a few English words")
     ap.add_argument("--long-mm", type=float, help="real length of the longer side, seen from above")
     ap.add_argument("--short-mm", type=float, help="real length of the shorter side, seen from above")
     ap.add_argument("--height-mm", type=float, help="real height above the desk")
-    ap.add_argument("--output", required=True, help="absolute path ending with .stl (mesh) or .step (CAD)")
+    ap.add_argument("--output", required=True, help="absolute path of the model to write")
     ap.add_argument("--triangles", type=int, default=TRIANGLES, help=f"number of triangles (default {TRIANGLES})")
     ap.add_argument("--ask-again", action="store_true", help="ignore the saved answers and ask the LLM again")
     return ap
