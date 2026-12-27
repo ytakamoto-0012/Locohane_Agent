@@ -1,6 +1,6 @@
 ---
 name: cad-create
-description: Creates a CAD model (STEP or STL) from dimensions; if the object is in images, `image-measure` must be run first to get them. Makes a box, wedge or cylinder shaped part with pockets, holes, bosses and rounded edges, and adds the plug and cable seen in images. Use it when the user wants a 3D/CAD model from dimensions, from a drawing, or from the result of `image-measure`, or wants a connector or cable added to such a model. A model made from images is also compared with them in the same run (pass or fail).
+description: Creates a CAD model (STEP or STL) from dimensions; if the object is in images, `image-measure` must be run first to get them. Makes a box, wedge or cylinder shaped part with pockets, holes, bosses and rounded edges, and adds the plug and cable seen in images. Use it when the user wants a 3D/CAD model from dimensions, from a drawing, or from the result of `image-measure`, or wants a connector or cable added to such a model. For a mesh of an object of any other shape in images, use `mesh-create`. A model made from images is also compared with them in the same run (pass or fail).
 license: MIT
 metadata:
   author: ytakamoto
@@ -14,6 +14,8 @@ metadata:
 On success: one line of JSON on stdout, exit code 0. On failure: the reason on stderr, non-zero exit code.
 
 ## From images
+
+Only box, wedge and cylinder shapes can be made here. For any other shape (figurine, tool, curved thing), use `mesh-create`.
 
 Sizes estimated by looking at images are always wrong, even when only one size is known. Always measure first.
 

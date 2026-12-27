@@ -203,10 +203,11 @@
       <div class="feature-row" id="photo-to-3d">
         <div class="text">
           <h3>Make a 3D model from photos or a video <span class="tag">Experimental</span></h3>
-          <p>Attach photos or a video of an object and ask "make a 3D model of this". The AI works out the dimensions, builds the model and checks it against the images, one after another.</p>
+          <p>Attach photos or a video of an object and ask "make a 3D model of this". The AI builds the model in the way that suits the shape and checks it against the images.</p>
           <ul>
-            <li><strong>Measure</strong>: the dimensions are calculated so that they fit all the photos. The position and size of logos, windows, recesses and cables can be measured too</li>
-            <li><strong>Build</strong>: CAD data (STEP, STL) is made from the measured dimensions</li>
+            <li><strong>Any shape</strong>: figurines, tools and other curved objects become a colored mesh (STL) directly from the photos. Small vision models on the CPU of your PC do the cutting out and the depth, without any outside service</li>
+            <li><strong>Measure</strong>: for box-shaped products, the dimensions are calculated so that they fit all the photos. The position and size of logos, windows, recesses and cables can be measured too</li>
+            <li><strong>Build CAD</strong>: CAD data (STEP, STL) is made from the measured dimensions</li>
             <li><strong>Check</strong>: the model is drawn from the same direction as each photo and laid over it, and the chat shows pass or fail with the overlaid image</li>
             <li><strong>Fix</strong>: open it in the 3D viewer, point at what should change and ask the AI</li>
             <li>If the images are not good enough, it stops instead of making a model that does not fit, and tells you how to retake them</li>
@@ -216,8 +217,8 @@
           <table>
             <thead><tr><th colspan="2">How to get good results</th></tr></thead>
             <tbody>
-              <tr><td>Objects</td><td>Works best with box-shaped or wedge-shaped products (chargers, card readers, etc.). Not suited to complex curved shapes</td></tr>
-              <tr><td>Photos</td><td>3 or more from different directions (about 6 recommended)</td></tr>
+              <tr><td>Objects</td><td>CAD: box-shaped or wedge-shaped products (chargers, card readers, etc.). Mesh: any shape. Shiny, transparent and very thin objects are difficult</td></tr>
+              <tr><td>Photos</td><td>4 or more from different directions. 6 to 8 all the way around from slightly above, including the back, are recommended</td></tr>
               <tr><td>Video</td><td>1080p or higher, moving slowly around the object. Frames with little blur are chosen automatically</td></tr>
               <tr><td>Framing</td><td>Keep the object in focus and filling at least half of the picture</td></tr>
               <tr><td>Real size</td><td>Tell it one length you know, such as the width (without one, the real size cannot be determined)</td></tr>
