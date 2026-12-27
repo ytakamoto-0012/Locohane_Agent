@@ -58,6 +58,23 @@ def test_scripted_choice_answers_pick_the_matching_choice_or_other():
     assert approve["payload"]["value"] == "approve"
 
 
+def test_scripted_answers_count_as_what_the_user_wrote(monkeypatch):
+    """質問への答えも、本番と同じく利用者の発言としてスクリプトに渡る。"""
+    from evals import headless_ui as hc
+    from src.tools._chat_facts import USER_TEXTS_KEY
+
+    session = hc._FakeUserSession()
+    session.set(USER_TEXTS_KEY, ["モデルを作って"])
+    monkeypatch.setattr(hc.cl, "user_session", session)
+    hc._state.update({"auto_approve": True, "scripted_text_answers": ["190mm"], "scripted_choice_answers": ["CAD", "木型"]})
+    actions = [_Action("choice_0", "メッシュ", "a"), _Action("choice_1", "CAD (STEP)", "b"), _Action("other", "その他", "__other__")]
+    asyncio.run(hc._FakeAskActionMessage(actions=actions).send())
+    asyncio.run(hc._FakeAskUserMessage().send())
+    asyncio.run(hc._FakeAskActionMessage(actions=actions).send())
+    asyncio.run(hc._FakeAskUserMessage().send())
+    assert session.get(USER_TEXTS_KEY) == ["モデルを作って", "CAD (STEP)", "190mm", "木型"]
+
+
 def test_case_schema_reads_scripted_choice_answers(tmp_path):
     from evals.case_schema import load_case
 

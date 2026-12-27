@@ -44,6 +44,15 @@ def _pick_scripted_choice(labels: list[str]) -> tuple[int | None, str | None]:
     return None, answer
 
 
+def _remember(*answers: str) -> None:
+    """質問への回答を、利用者が書いた文に加える（本番は回答も利用者の発言として保存され、user_texts() に入るため）。"""
+    from src.tools._chat_facts import USER_TEXTS_KEY
+
+    if not isinstance(cl.user_session, _FakeUserSession):  # install() していない（スタブだけを使うテスト）
+        return
+    cl.user_session.set(USER_TEXTS_KEY, [*(cl.user_session.get(USER_TEXTS_KEY) or []), *(str(a) for a in answers if a)])
+
+
 class _FakeUserSession:
     """cl.user_session の代替。プロセス内 dict だけを保持する。"""
 
@@ -90,9 +99,12 @@ class _FakeAskActionMessage:
         if picked is not None:
             chosen = self.actions[picked]
             payload = getattr(chosen, "payload", None) or {}
+            if getattr(chosen, "name", "") != "other":  # 「その他」は、続く自由記述の回答の方を残す
+                _remember(getattr(chosen, "label", ""))
             return {"payload": payload, "label": getattr(chosen, "label", "")}
         chosen = self.actions[0] if _state["auto_approve"] else self.actions[-1]
         payload = getattr(chosen, "payload", None) or {}
+        _remember(getattr(chosen, "label", ""))
         return {"payload": payload, "label": getattr(chosen, "label", "")}
 
     async def update(self):
@@ -114,7 +126,9 @@ class _FakeAskUserMessage:
     async def send(self):
         answers = _state["scripted_text_answers"]
         if answers:
-            return {"output": answers.pop(0)}
+            answer = answers.pop(0)
+            _remember(answer)
+            return {"output": answer}
         return None
 
 
@@ -155,13 +169,16 @@ class _FakeAskElementMessage:
             if len(answers) < len(labels):
                 return None
             values = [answers.pop(0) for _ in labels]
+            _remember(*values)
             return {"values": values}
         if name == "MultiChoiceForm":
             choices = props.get("choices") or []
             if not choices or not _state["auto_approve"]:
                 return {"submitted": False}
             picked, _ = _pick_scripted_choice([c.get("label", "") if isinstance(c, dict) else str(c) for c in choices])
-            return {"submitted": True, "values": [choices[picked if picked is not None else 0]], "other": ""}
+            choice = choices[picked if picked is not None else 0]
+            _remember(choice.get("label", "") if isinstance(choice, dict) else choice)
+            return {"submitted": True, "values": [choice], "other": ""}
         return None
 
     async def update(self):
