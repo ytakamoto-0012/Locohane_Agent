@@ -27,7 +27,7 @@ how far you can hand work over to AI. Its main features are:
   tables. Enter your AWS pricing (monthly bill, hourly GPU instances, or per-token pricing such as Bedrock) to see an estimated
   cost (also in yen). It is also useful for estimating the cost of full-scale AI use.
 - **CAD features for design work**: show CAD data such as STEP, IGES, DXF and STL in a 3D viewer in the chat, and click faces or
-  parts to point at them when asking the AI. It also handles numeric checks of holes and volumes, differences from the previous
+  parts to point at them when asking the AI. It can also make 3D models (CAD or mesh) from photos or a video of an object. It also handles numeric checks of holes and volumes, differences from the previous
   version, and STEP PMI (dimensions and tolerances) and attributes, so design work can try it out
   ([Get the results](#get-the-results)).
 
@@ -73,7 +73,7 @@ So rather than raw AI capability, it puts "**getting the same result every time 
 | PDF | Extract text, render pages as images, create PDFs (Japanese supported) |
 | Images | Look at images and describe or judge them (with a model that supports images) |
 | Video and audio | Watch videos or listen to audio and describe or summarize them (with a model and an inference server that support video/audio) |
-| 3D CAD | Rotate CAD files (STEP, IGES, BREP, DXF, STL including colored STL) or shapes the AI made with CadQuery in a 3D viewer in the chat, and click faces, edges, vertices or parts to tell the AI which ones you mean ("make a hole in this face", etc.) |
+| 3D CAD | Rotate CAD files (STEP, IGES, BREP, DXF, STL including colored STL) or shapes the AI made with CadQuery in a 3D viewer in the chat, and click faces, edges, vertices or parts to tell the AI which ones you mean ("make a hole in this face", etc.). Also makes 3D models (CAD as STEP, mesh as STL) from 4 or more photos or a video |
 | Many files | Apply the same processing to many files in a folder, split among several AIs in parallel |
 | Memory | Remember what you asked it to remember and use it in other conversations (persistent memory) |
 | Document search | Find the relevant parts of rules, manuals, etc. that the administrator ingested, and answer with sources (vector DB, when enabled by the administrator) |
@@ -279,6 +279,14 @@ When the model has lines of length 100, 200 and 300 at right angles from one poi
 Up to 4 models (the base model ① plus scans or other versions ②–④) can be loaded together, overlaid or shown side by side in a split view (left / right, top / bottom or 2 × 2); ②–④ show their deviation from ① in color and can be re-aligned to ①.
 "AI" in the toolbar opens a conversation window in the right panel: write something like "color all ⌀5 holes red and show them from the top" and the AI
 selects, shows / hides, colors, changes the view, measures and turns on zebra and other displays for you, step by step while looking at the results.
+
+You can also **make a 3D model from photos or a video**. Attach photos of an object from different directions (4 or more; 6 to 8 recommended)
+or a video taken while moving around it, and ask "make a 3D model of this". The AI asks whether you want CAD (STEP) or a mesh (STL, with colors),
+makes the model, and lays it over the photos to check that it matches. Box-shaped products are built from measured dimensions; round objects and
+free shapes such as figurines work too. Tell it one real length to get the real size. Parts that are not in any photo are a guess, and shiny,
+transparent or very thin objects are difficult. This needs a model that supports images, and an administrator must get the vision models once
+(`python tools\download_vision_models.py`, about 310 MB).
+
 For details, see "3D viewer (CAD)" in [README_DETAIL.en.md](README_DETAIL.en.md).
 
 ### Resume past conversations
