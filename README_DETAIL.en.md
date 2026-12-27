@@ -758,12 +758,12 @@ The 35B-A3B models are unsloth's GGUF files.
 | Configuration | RAM | VRAM (dedicated GPU memory) | Inference server | Model |
 |------|-----|-------------------------|--------------|--------|
 | Minimum | 32GB | 16GB | llama.cpp | Qwen3.6-35B-A3B-UD-IQ2_XXS |
-| Recommended | 48GB | 16GB | llama.cpp | Qwen4-35B-A3B-UD-IQ3_XXS |
-| Recommended | 64GB | 8GB | llama.cpp | Qwen4-35B-A3B-UD-IQ3_XXS |
+| Recommended | 48GB | 16GB | Strata | Qwen4-35B-A3B-UD-IQ3_XXS |
+| Recommended | 64GB | 8GB | Strata | Qwen4-35B-A3B-UD-IQ3_XXS |
 | Recommended (with knowledge search) | 64GB | 16GB | Strata | Qwen4-35B-A3B-UD-IQ3_XXS |
 | Recommended (for Qwen3.8-Flash-Next) | 96GB | 16GB | Strata | Qwen3.8-Flash-Next |
 
-In the two configurations that use Strata, you can also run the embedding model Nemotron-3.5-Embed-1B-Q8_0 (with its mmproj)
+In the two configurations marked "with knowledge search" and "for Qwen3.8-Flash-Next", you can also run the embedding model Nemotron-3.5-Embed-1B-Q8_0 (with its mmproj)
 on llama-server, entirely on the CPU. This gives you high-accuracy knowledge search with vision support (document pages are also searched as images).
 With 96GB of RAM, there is also ample room to work with CAD models in the 3D viewer.
 
