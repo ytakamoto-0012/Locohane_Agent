@@ -336,7 +336,7 @@
     <div class="wrap">
       <h2>はじめかた</h2>
       <p class="section-lead">
-        必要なもの：Windows（Windows 11 で動作確認）、Python 3.11 の仮想環境、OpenAI 互換エンドポイントを提供する推論サーバー
+        必要なもの：Windows（Windows 11 で動作確認）、OpenAI 互換エンドポイントを提供する推論サーバー
         （<a href="https://github.com/ggml-org/llama.cpp">llama.cpp</a> の <code>llama-server</code>・vLLM・Strata などで確認済み）とモデルファイル。GPU 推奨
         （開発時に使用している GPU は RTX 5060 Ti 16GB）。
       </p>
@@ -356,21 +356,15 @@
       <p style="margin-bottom:36px">Strata を使う 2 つの構成では、埋め込みモデル Nemotron-3.5-Embed-1B-Q8_0（mmproj 付き）も llama-server ですべて CPU で動かせ、Vision 対応の高精度なナレッジを使えます。RAM 96GB の構成なら、CAD モデルも余裕をもって扱えます。</p>
       <div class="steps">
         <div class="step">
-          <h3>Python 環境を指定して依存パッケージを入れる</h3>
-          <p><code>python_env.bat.example</code> を <code>python_env.bat</code> にコピーし、<code>PYTHON_DIR</code> を書き換えます。</p>
-<pre><code>call python_env.bat
-python -m pip install -r requirements.txt</code></pre>
+          <h3>ZIP を展開して setup.bat を実行する</h3>
+          <p><a href="https://github.com/ytakamoto-0012/Locohane_Agent">GitHub</a> の「Code」→「Download ZIP」でダウンロードし、<code>C:\Locohane</code> のような短い場所に展開して <code>setup.bat</code> をダブルクリックします。質問に答えると、Python・依存パッケージ・管理者のパスワード・AI の接続先の準備が済みます。Python・git・npm・管理者権限は要りません。</p>
+          <p>インターネットにつながらない PC で使うときは、つながる PC で <code>make_offline_kit.bat</code> を実行し、できた一式をコピーしてから <code>setup.bat</code> を実行します。</p>
         </div>
         <div class="step">
           <h3>推論サーバーを起動する</h3>
           <p>例：llama-server（<code>http://localhost:8080/v1</code> で待ち受け）</p>
 <pre><code>llama-server --model C:\path\to\model.gguf --alias local-model --host 127.0.0.1 --port 8080 -c 8192</code></pre>
           <p>モデルごとの起動設定は<a href="https://github.com/ytakamoto-0012/Locohane_Agent/blob/main/README_DETAIL.md#推奨スペックとモデルのお勧め設定">お勧め設定</a>を参照してください。</p>
-        </div>
-        <div class="step">
-          <h3>管理ツールのログイン情報を用意する</h3>
-          <p><code>.env.example</code> をコピーして <code>.env</code> を作り、<code>ADMIN_USERS</code> を設定します。</p>
-<pre><code>ADMIN_USERS=[["admin", "変更してください"]]</code></pre>
         </div>
         <div class="step">
           <h3>起動する</h3>

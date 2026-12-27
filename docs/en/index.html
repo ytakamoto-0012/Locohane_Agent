@@ -336,7 +336,7 @@
     <div class="wrap">
       <h2>Get started</h2>
       <p class="section-lead">
-        Requirements: Windows (tested on Windows 11), a Python 3.11 virtual environment, an inference server with an OpenAI-compatible endpoint
+        Requirements: Windows (tested on Windows 11), an inference server with an OpenAI-compatible endpoint
         (tested with <a href="https://github.com/ggml-org/llama.cpp">llama.cpp</a>'s <code>llama-server</code>, vLLM, Strata, etc.) and a model file. A GPU is recommended
         (the GPU used in development is an RTX 5060 Ti 16GB).
       </p>
@@ -356,21 +356,15 @@
       <p style="margin-bottom:36px">In the two configurations that use Strata, you can also run the embedding model Nemotron-3.5-Embed-1B-Q8_0 (with its mmproj) on llama-server, entirely on the CPU, for high-accuracy knowledge search with vision support. With 96GB of RAM, there is also ample room to work with CAD models.</p>
       <div class="steps">
         <div class="step">
-          <h3>Set the Python environment and install dependencies</h3>
-          <p>Copy <code>python_env.bat.example</code> to <code>python_env.bat</code> and set <code>PYTHON_DIR</code>.</p>
-<pre><code>call python_env.bat
-python -m pip install -r requirements.txt</code></pre>
+          <h3>Extract the ZIP and run setup.bat</h3>
+          <p>On <a href="https://github.com/ytakamoto-0012/Locohane_Agent">GitHub</a>, choose "Code" → "Download ZIP", extract it to a short path such as <code>C:\Locohane</code>, and double-click <code>setup.bat</code>. Answer the questions and Python, the dependencies, the administrator password and the AI endpoint are ready. Python, git, npm and administrator rights are not needed.</p>
+          <p>For a PC without internet access, run <code>make_offline_kit.bat</code> on a connected PC, copy the resulting folder, and run <code>setup.bat</code> there.</p>
         </div>
         <div class="step">
           <h3>Start the inference server</h3>
           <p>Example: llama-server (listening on <code>http://localhost:8080/v1</code>)</p>
 <pre><code>llama-server --model C:\path\to\model.gguf --alias local-model --host 127.0.0.1 --port 8080 -c 8192</code></pre>
           <p>For startup settings for each model, see <a href="https://github.com/ytakamoto-0012/Locohane_Agent/blob/main/README_DETAIL.en.md#pc-specs-and-recommended-model-settings">the recommended settings</a>.</p>
-        </div>
-        <div class="step">
-          <h3>Prepare admin tool sign-in</h3>
-          <p>Copy <code>.env.example</code> to <code>.env</code> and set <code>ADMIN_USERS</code>.</p>
-<pre><code>ADMIN_USERS=[["admin", "change-me"]]</code></pre>
         </div>
         <div class="step">
           <h3>Start it</h3>

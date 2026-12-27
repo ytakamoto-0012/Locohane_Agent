@@ -649,6 +649,40 @@ What is written where can be traced uniquely in the code.
 
 ### 1. Specifying the Python environment and installing dependencies
 
+**Easy setup (`setup.bat`)**
+
+Double-clicking `setup.bat` does steps 1 and 3 together. Only Windows is needed (no git, npm, Python or administrator rights).
+
+| Order | What it does | Implementation |
+|---|---|---|
+| 1 | Puts Python 3.12.10 (the official NuGet version) in `runtime/python/` and verifies its SHA-256 and signature | `tools/get_python.ps1` |
+| 2 | Creates the virtual environment `runtime/env/`, installs the dependencies and writes `python_env.bat` | `tools/setup_locohane.py` |
+| 3 | Gets the AI models (for Knowledge and for `mesh-create`), asking for each | same (`tools/download_*_model*.py`) |
+| 4 | Asks for the administrator password (`ADMIN_USERS` in `.env`) and the LLM server, saves them, and checks that the parts load | `tools/configure_locohane.py` |
+
+- Before getting anything, it shows the name, maker, source and size and asks for consent.
+- The LLM server is saved in the same place as the settings dashboard uses (`config_overrides.json` of the `default` instance), so you can change it there later.
+- You can run it any number of times; finished parts are skipped. After moving the folder, run it again to rebuild the environment.
+- If `python_env.bat` points to another working Python, that environment is used as is (dependencies are not installed).
+- The Microsoft Visual C++ runtime that `onnxruntime` needs (`msvcp140.dll` etc.) is placed next to `python.exe`, so it works on PCs that do not have it.
+- The folder path can be up to 85 characters (longer paths would exceed the Windows limit inside the packages).
+
+**Installing on a PC without internet access (`make_offline_kit.bat`)**
+
+1. On a connected PC (only Windows is needed), run `make_offline_kit.bat` in the folder extracted from the GitHub ZIP.
+   The app, Python, the wheels of the dependencies and the AI models are collected into `dist/Locohane-<version>-offline/` (about 1.2 GB).
+   You can choose whether to include each AI model (`--no-models` leaves them out without asking). A kit for an update does not need them.
+2. Scan it with antivirus software and copy the folder to a short path on the offline PC (it cannot be used from a USB drive or a network folder).
+3. Run `Locohane_Agent/setup.bat` there. It checks by SHA-256 that nothing broke while copying, and sets up without any communication.
+
+The contents (names, versions, licenses, sources) are listed in `offline/CONTENTS.md`. Only the items in `APP_ITEMS` of `tools/make_offline_kit.py` are packed;
+data of this PC such as `.env`, conversations and connections, and the evaluation cases, are not. The inference server and the LLM are not included either.
+To replace an older version, rename the old `Locohane_Agent`, put the new one in the same place, and run `setup.bat`; it takes over `.env`, the AI models, the items changed in `config.ini`, and `header.md`, `tab_title.md` and `welcome.md` from the folder you choose (folders next to it are listed whatever their names; any other path can be entered).
+Changed items are found by comparing with the original settings that `setup.bat` recorded on its first run (`runtime/defaults/<version>/`); without that record you choose from a list. The result is written to `runtime/take_over.txt`; see `tools/_take_over.py`
+(conversations, settings and knowledge stay in `Locohane_Agent-Settings` next to it).
+
+The steps below are for setting things up by hand with your own Python.
+
 The Python virtual environment used by the project is specified in **just one place**, `PYTHON_DIR` in
 `python_env.bat` at the project root. First copy `python_env.bat.example` to `python_env.bat` and rewrite
 it to your actual environment (`python_env.bat` holds this machine's path, so it is not tracked by git. If it is
@@ -674,7 +708,7 @@ python -m pip install -r requirements.txt
 
 Python 3.11 and 3.12 (both 64-bit) are supported. The last 3.12 release with an official Windows installer is 3.12.10.
 
-**Installing on a PC without internet access**
+**Moving only the dependencies by hand to a PC without internet access**
 
 Build the wheels of all dependencies on a PC with internet access, then move the folder. Both PCs must use
 **the same Python minor version (3.11 or 3.12) on 64-bit Windows**.

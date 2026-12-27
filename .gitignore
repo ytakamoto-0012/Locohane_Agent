@@ -280,3 +280,8 @@ certs/
 
 # 内蔵の埋め込み（CPU）と mesh-create スキルのモデル（tools/download_embedding_model.py・download_vision_models.py で取得。サイズが大きいためリポジトリに含めない）
 /models/
+
+# 初期セットアップ（setup.bat）が作る Python 環境と、オフライン用の一式に入る部品（make_offline_kit.bat）
+/runtime/
+/offline/
+/SHA256SUMS.txt

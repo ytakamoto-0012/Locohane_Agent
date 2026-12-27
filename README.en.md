@@ -87,7 +87,7 @@ For the list of bundled skills, see [README_DETAIL.en.md "Bundled skills"](READM
 ## Requirements
 
 - **OS**: Windows (tested on Windows 11)
-- **Python**: a Python 3.11 or 3.12 (64-bit) virtual environment
+- **Python**: a Python 3.11 or 3.12 (64-bit) virtual environment (not needed with `setup.bat`)
 - **AI model runtime**: an inference server that provides an OpenAI-compatible endpoint
   (tested with [llama.cpp](https://github.com/ggml-org/llama.cpp)'s `llama-server`, vLLM, Strata, etc.)
   and a model file to run on it
@@ -117,6 +117,25 @@ For the list of bundled skills, see [README_DETAIL.en.md "Bundled skills"](READM
 
 For detailed steps and options, see [README_DETAIL.en.md "Setup and startup"](README_DETAIL.en.md#setup-and-startup).
 If you can use Claude Code, you can also set it up interactively with `/setup-locohane`.
+
+### Easy setup (setup.bat)
+
+An ordinary Windows PC is all you need. Python, git, npm and administrator rights are not required.
+Details (what to enter, what is downloaded, troubleshooting) are in [SETUP_README.md](SETUP_README.md) (Japanese).
+
+1. On the [GitHub page](https://github.com/ytakamoto-0012/Locohane_Agent), choose "Code" → "Download ZIP" and extract everything
+   to a short path such as `C:\Locohane`.
+2. Double-click `setup.bat` and answer the questions. Before anything is downloaded, it shows the name, maker, source and size and asks you.
+   Python and the packages are placed only inside this folder; nothing is installed into Windows.
+3. Start the inference server (see "2. Start the inference server" below), then double-click `admin.bat`.
+
+Windows may show "Windows protected your PC" when you open a `.bat` file from the ZIP. Choose "More info" → "Run anyway".
+
+**To use it on a PC without internet access**, do step 1 on a connected PC and double-click `make_offline_kit.bat`. Everything needed is collected
+into one folder in `dist` (about 1.2 GB; you can choose whether to include the AI models). Scan it with your antivirus software, copy the whole folder, and run `setup.bat` on the other PC.
+The inference server and the LLM are not included; prepare them separately.
+
+The steps below are for setting things up by hand with your own Python (after the easy setup you only need 2 and 4).
 
 ### 1. Choose the Python environment and install dependencies
 

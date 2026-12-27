@@ -659,6 +659,41 @@ Remove-Item -Recurse -Force .\data\*
 
 ### 1. Python 環境の指定と依存インストール
 
+**かんたんセットアップ（`setup.bat`）**
+
+`setup.bat` をダブルクリックすると、手順1と3をまとめて行う。必要なのは Windows だけ（git・npm・Python・管理者権限は不要）。
+利用者向けの説明（入力すること・ダウンロードされるもの）は `SETUP_README.md`。
+
+| 順 | すること | 実装 |
+|---|---|---|
+| 1 | Python 3.12.10（公式の NuGet 版）を `runtime/python/` に置く。SHA-256 と署名を確かめる | `tools/get_python.ps1` |
+| 2 | 仮想環境 `runtime/env/` を作り、依存パッケージを入れて `python_env.bat` を書く | `tools/setup_locohane.py` |
+| 3 | AI モデル（ナレッジ用・`mesh-create` 用）を、1 つずつ同意を得て取得する | 同上（`tools/download_*_model*.py`） |
+| 4 | 管理者のパスワード（`.env` の `ADMIN_USERS`）と LLM の接続先を聞いて保存し、部品が読めるか確かめる | `tools/configure_locohane.py` |
+
+- 取得するものは、名前・作った人・入手元・大きさを見せ、同意を得てから取得する。
+- 接続先は設定ダッシュボードと同じ場所（`default` インスタンスの `config_overrides.json`）に保存するので、後から画面で変えられる。
+- 何度実行してもよく、済んだところは飛ばす。フォルダを移したときも、もう一度実行すれば環境を作り直す。
+- `python_env.bat` が別の動く Python を指しているときは、その環境をそのまま使う（依存パッケージは入れない）。
+- `onnxruntime` が使う Microsoft Visual C++ ランタイム（`msvcp140.dll` 等）は、入っていない PC でも動くよう `python.exe` の隣に置く。
+- フォルダのパスは 85 文字まで（長いと依存パッケージのパスが Windows の上限を超える）。
+
+**インターネットに接続できない PC へ入れる場合（`make_offline_kit.bat`）**
+
+1. 接続できる PC（Windows だけでよい）で、GitHub の ZIP を展開したフォルダの `make_offline_kit.bat` を実行する。
+   `dist/Locohane-<版>-offline/` に、アプリ・Python・依存パッケージの wheel・AI モデルがまとまる（約 1.2GB）。
+   AI モデルは 1 種類ずつ入れるかどうかを選べる（`--no-models` なら聞かずに入れない）。更新用の一式には要らない。
+2. ウイルス対策ソフトでスキャンし、フォルダごと接続できない PC の短い場所へコピーする（USB メモリーやネットワーク上のままでは使えない）。
+3. コピー先の `Locohane_Agent/setup.bat` を実行する。コピーで壊れていないかを SHA-256 で確かめ、通信せずにセットアップする。
+
+中身の一覧（名前・版・ライセンス・入手元）は `offline/CONTENTS.md` にある。一式に入れるのは `tools/make_offline_kit.py` の `APP_ITEMS` にあるものだけで、
+`.env`・会話・接続先などこの PC のデータや、評価のケースは入れない。推論サーバーと LLM も入らない。
+新しい版に入れ替えるときは、古い `Locohane_Agent` の名前を変え（名前は自由）、同じ場所に新しいものを置いて `setup.bat` を実行する。引き継ぎ元を聞くので選び（隣は自動で候補に出る。別の場所も指定できる）、そこから `.env`・AI モデルと、`config.ini` の変えた項目・`header.md`・`tab_title.md`・`welcome.md` を引き継ぐ。変えた項目は、`setup.bat` が最初に控えた
+配布時の設定（`runtime/defaults/<版>/`）との違いで見分け、控えが無い版では一覧から選ばせる。記録は `runtime/take_over.txt`。実装は `tools/_take_over.py`
+（会話・設定・ナレッジは隣の `Locohane_Agent-Settings` に残る）。
+
+以下は、自分で用意した Python を使って手作業で設定する場合の手順。
+
 プロジェクトで使う Python 仮想環境は、プロジェクト直下の `python_env.bat` の
 `PYTHON_DIR` **1か所だけ**で指定する。最初に `python_env.bat.example` を `python_env.bat` に
 コピーし、ここを実際の環境に書き換える（`python_env.bat` はこのマシンのパスを含むため git 管理外。
@@ -685,7 +720,7 @@ python -m pip install -r requirements.txt
 
 Python は 3.11 と 3.12（どちらも 64bit）に対応する。Windows 用の公式インストーラーがある最後の 3.12 は 3.12.10。
 
-**インターネットに接続できない PC へ入れる場合**
+**インターネットに接続できない PC へ、依存パッケージだけを手作業で移す場合**
 
 接続できる PC で依存パッケージの wheel をまとめて作り、フォルダごと移す。両方の PC で
 **Python のマイナーバージョン（3.11 か 3.12）と 64bit Windows を揃える**。
